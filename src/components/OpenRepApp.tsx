@@ -13,6 +13,7 @@ import {
   emptyWeek,
   monday,
   muscleAccounts,
+  replaceExercise,
   setExerciseSets,
   volumeFor,
   volumeSummary,
@@ -54,6 +55,9 @@ const GOAL_FIELD_LABEL = { current: "actual", target: "meta" } as const;
 const subscribeToNothing = () => () => {};
 const readCurrentWeek = () => monday();
 const readServerWeek = () => null;
+// `true` solo en el navegador ya hidratado: lo que depende de `localStorage` espera a esto.
+const readHydrated = () => true;
+const readNotHydrated = () => false;
 
 interface UndoStep {
   weekKey: string;
@@ -68,6 +72,7 @@ export function OpenRepApp() {
     readCurrentWeek,
     readServerWeek,
   );
+  const hydrated = useSyncExternalStore(subscribeToNothing, readHydrated, readNotHydrated);
   const [pickedWeek, setPickedWeek] = useState<string | null>(null);
   const [selected, setSelected] = useState<MuscleId>("pectoral");
   const [mode, setMode] = useState<VolumeMode>("direct");
@@ -112,6 +117,9 @@ export function OpenRepApp() {
 
   const setExercise = (id: ExerciseId, sets: Reading, label: string) =>
     commit({ ...week, exercises: setExerciseSets(week.exercises, id, sets) }, label);
+
+  const swapExercise = (from: ExerciseId, to: ExerciseId, label: string) =>
+    commit({ ...week, exercises: replaceExercise(week.exercises, from, to) }, label);
 
   const undoLast = () => {
     if (!undo) return;
@@ -209,7 +217,13 @@ export function OpenRepApp() {
               disabled={!ready}
               onSet={(value, label) => setVolume(muscle.id, value, label)}
             />
-            <QuickSession disabled={!ready} onApply={applyPlan} />
+            {/* La clave cambia al hidratar: el componente se monta de nuevo y lee su borrador. */}
+            <QuickSession
+              key={hydrated ? "client" : "server"}
+              restore={hydrated}
+              disabled={!ready}
+              onApply={applyPlan}
+            />
           </div>
         </div>
 
@@ -219,6 +233,7 @@ export function OpenRepApp() {
             disabled={!ready}
             onAdd={addExercise}
             onSet={setExercise}
+            onReplace={swapExercise}
           />
           <StrengthCalculator />
         </div>

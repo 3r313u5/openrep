@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import {
+  EQUIPMENT,
+  EQUIPMENT_LABELS,
   EXERCISES,
   EXERCISE_SETS_MAX,
   estimateOneRepMax,
@@ -11,6 +13,7 @@ import {
   repsToFailure,
   roundLoadDown,
   rpeFromRir,
+  substitutesFor,
 } from "./training-exercises.ts";
 import {
   MUSCLES,
@@ -20,6 +23,7 @@ import {
   emptyWeek,
   muscleAccounts,
   normalizeWeekReport,
+  replaceExercise,
   setExerciseSets,
   volumeFor,
   volumeSummary,
@@ -199,6 +203,98 @@ describe("contabilidad por grupo: Directo / Total contable (1 + 0,5)", () => {
     muscleAccounts(week);
     volumeFor(week, "countable");
     assert.equal(JSON.stringify(week), before);
+  });
+});
+
+describe("sustituciones deterministas", () => {
+  const ids = (id: string, options?: Parameters<typeof substitutesFor>[1]) =>
+    substitutesFor(id, options).map((item) => item.exercise.id);
+
+  test("todo el material del catálogo tiene nombre", () => {
+    assert.deepEqual([...new Set(EXERCISES.map((exercise) => exercise.equipment))].sort(), [...EQUIPMENT].sort());
+    for (const equipment of EQUIPMENT) assert.ok(EQUIPMENT_LABELS[equipment]);
+  });
+
+  test("primero mismo grupo y mismo patrón, con otro material por delante", () => {
+    const options = substitutesFor("press_banca");
+    assert.deepEqual(
+      options.map((item) => [item.exercise.id, item.match]),
+      [
+        ["press_inclinado_mancuernas", "pattern"],
+        ["press_pecho_maquina", "pattern"],
+        ["fondos", "pattern"],
+        ["aperturas_polea", "group"],
+      ],
+    );
+    for (const { exercise } of options) assert.equal(exercise.primaryGroup, "pectoral");
+  });
+
+  test("nunca propone el propio ejercicio, ni los excluidos, ni material no disponible", () => {
+    for (const exercise of EXERCISES) {
+      assert.equal(ids(exercise.id, { limit: 50 }).includes(exercise.id), false, exercise.id);
+    }
+    assert.deepEqual(ids("press_banca", { unavailable: ["mancuernas", "maquina"] }), ["fondos", "aperturas_polea"]);
+    assert.deepEqual(
+      ids("press_banca", { exclude: ["fondos", "press_pecho_maquina"] }),
+      ["press_inclinado_mancuernas", "aperturas_polea"],
+    );
+    // Sin el material del original, tampoco se propone otro ejercicio con ese material.
+    for (const { exercise } of substitutesFor("sentadilla", { unavailable: ["barra"], limit: 50 })) {
+      assert.notEqual(exercise.equipment, "barra");
+    }
+  });
+
+  test("solo recurre a ejercicios de apoyo si no queda ninguno directo, y lo dice", () => {
+    // Trapecio solo tiene un ejercicio de principal: los sustitutos lo trabajan de secundario.
+    const options = substitutesFor("encogimientos");
+    assert.ok(options.length > 0);
+    for (const { exercise, match } of options) {
+      assert.equal(match, "secondary");
+      assert.ok(exercise.secondaryGroups.includes("trapecio"));
+      assert.notEqual(exercise.primaryGroup, "trapecio");
+    }
+    // Con sustitutos directos disponibles, los de apoyo no aparecen.
+    assert.ok(substitutesFor("press_banca", { limit: 50 }).every((item) => item.match !== "secondary"));
+    // Aducción en máquina: nada más la trabaja de principal y solo la sentadilla de apoyo.
+    assert.deepEqual(
+      substitutesFor("aduccion_maquina").map((item) => [item.exercise.id, item.match]),
+      [["sentadilla", "secondary"]],
+    );
+  });
+
+  test("es determinista, respeta el límite y no falla con entradas raras", () => {
+    for (const exercise of EXERCISES) {
+      assert.deepEqual(substitutesFor(exercise.id), substitutesFor(exercise.id));
+      assert.ok(substitutesFor(exercise.id).length <= 4);
+    }
+    assert.equal(substitutesFor("press_banca", { limit: 2 }).length, 2);
+    assert.deepEqual(substitutesFor("press_banca", { limit: 0 }), []);
+    assert.deepEqual(substitutesFor("inventado"), []);
+    assert.deepEqual(substitutesFor(null), []);
+    assert.deepEqual(substitutesFor("abduccion_maquina"), [], "sin alternativa, lista vacía");
+  });
+
+  test("sustituir mueve las series y no pierde ninguna", () => {
+    const log = { press_banca: 4, fondos: 2, sentadilla: 5 };
+    assert.deepEqual(replaceExercise(log, "press_banca", "press_pecho_maquina"), {
+      press_pecho_maquina: 4, fondos: 2, sentadilla: 5,
+    });
+    assert.deepEqual(replaceExercise(log, "press_banca", "fondos"), { fondos: 6, sentadilla: 5 }, "se suman");
+    assert.equal(replaceExercise(log, "dominadas", "jalon_al_pecho"), log, "lo no registrado no se mueve");
+    assert.equal(replaceExercise(log, "fondos", "fondos"), log);
+    assert.deepEqual(log, { press_banca: 4, fondos: 2, sentadilla: 5 }, "no muta la entrada");
+    const full = { press_banca: 4, fondos: 58 };
+    assert.equal(replaceExercise(full, "press_banca", "fondos"), full, "si no caben todas, no se mueve ninguna");
+
+    // El total físico de la semana no cambia al sustituir dentro del mismo grupo.
+    const week = emptyWeek();
+    week.exercises = log;
+    const swapped = { ...week, exercises: replaceExercise(log, "press_banca", "press_pecho_maquina") };
+    assert.equal(
+      volumeSummary(volumeFor(swapped, "direct")).total,
+      volumeSummary(volumeFor(week, "direct")).total,
+    );
+    assert.equal(muscleAccounts(swapped).pectoral.direct, muscleAccounts(week).pectoral.direct);
   });
 });
 

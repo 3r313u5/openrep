@@ -389,6 +389,18 @@ export function addExerciseSets(log: ExerciseLog, id: ExerciseId, sets: number):
   return setExerciseSets(log, id, Math.min(EXERCISE_SETS_MAX, (log[id] ?? 0) + added));
 }
 
+/**
+ * Cambia un ejercicio por otro: las series pasan de `from` a `to` (se suman a las que `to` ya
+ * tuviera) y `from` vuelve a «sin registrar». No cambia nada si `from` no está registrado, si
+ * es el mismo ejercicio o si la suma pasaría del tope: sustituir nunca pierde series.
+ */
+export function replaceExercise(log: ExerciseLog, from: ExerciseId, to: ExerciseId): ExerciseLog {
+  const sets = exerciseSets(log[from]);
+  if (sets === null || from === to) return log;
+  if ((log[to] ?? 0) + sets > EXERCISE_SETS_MAX) return log;
+  return addExerciseSets(setExerciseSets(log, from, null), to, sets);
+}
+
 // ───────────────────────────── Contabilidad por grupo: Directo / Total contable ─────────────────────────────
 
 /** Lo que cuenta una serie para un grupo secundario en el «Total contable (1 + 0,5)». */
