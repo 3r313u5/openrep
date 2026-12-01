@@ -39,6 +39,8 @@
     inset 0 1px 0 0 rgba(255, 255, 255, 0.14),
     0 20px 50px -20px rgba(0, 0, 0, 0.7);
   --nav-bg: rgba(10, 15, 29, 0.88);
+  --modal-bg: #0d1322;
+  --modal-backdrop: rgba(3, 5, 12, 0.72);
 
   --fg: #f4f7ff;
   --fg-soft: #9aa7c4;
@@ -91,6 +93,8 @@ html[data-theme="light"] {
     inset 0 1px 0 0 rgba(255, 255, 255, 0.9),
     0 18px 40px -22px rgba(15, 23, 42, 0.3);
   --nav-bg: rgba(255, 255, 255, 0.93);
+  --modal-bg: #ffffff;
+  --modal-backdrop: rgba(15, 23, 42, 0.45);
 
   --fg: #0b1220;
   --fg-soft: #475569;
@@ -192,6 +196,29 @@ html[data-theme="light"] {
     box-shadow: var(--panel-shadow);
   }
 
+  /* Ventana sobre la página (<dialog> nativo). Fondo opaco: detrás queda la app, no un vidrio.
+     El margen automático se repone porque el reinicio de estilos lo pone a cero y descentra. */
+  .modal {
+    width: min(28rem, calc(100% - 1.5rem));
+    max-height: min(90dvh, 100% - 1.5rem);
+    margin: auto;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border: 1px solid var(--panel-border);
+    border-radius: 1.25rem;
+    background: var(--modal-bg);
+    color: var(--fg);
+    box-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.6);
+  }
+  .modal[data-wide] {
+    width: min(56rem, calc(100% - 1.5rem));
+  }
+  .modal::backdrop {
+    background: var(--modal-backdrop);
+    -webkit-backdrop-filter: blur(4px);
+    backdrop-filter: blur(4px);
+  }
+
   .nav-pill {
     background: var(--nav-bg);
     --glass-blur: blur(16px);
@@ -273,6 +300,15 @@ html[data-theme="light"] {
   .btn-icon {
     width: 2.5rem;
     padding: 0;
+  }
+  /* Botón de la barra superior: en pantallas estrechas queda solo el icono, cuadrado. */
+  .bar-btn {
+    min-width: 2.25rem;
+  }
+  @media (max-width: 39.99rem) {
+    .bar-btn {
+      padding: 0 0.55rem;
+    }
   }
 
   /* Chips seleccionables (aria-pressed) */

@@ -19,7 +19,7 @@ function BrandMark() {
 /** `children`: controles a la derecha, antes del conmutador de tema (el acceso a la cuenta). */
 export function Header({ children }: { children?: React.ReactNode }) {
   return (
-    <header className="nav-pill flex items-center gap-2 px-2.5 py-2 sm:gap-3 sm:px-4">
+    <header className="nav-pill flex items-center gap-1.5 px-2 py-2 sm:gap-3 sm:px-4">
       <div className="flex min-w-0 items-center gap-2">
         <BrandMark />
         <span className="font-display truncate text-base font-bold tracking-tight sm:text-lg">
@@ -27,7 +27,7 @@ export function Header({ children }: { children?: React.ReactNode }) {
         </span>
       </div>
 
-      <div className="ml-auto flex flex-none items-center gap-2">
+      <div className="ml-auto flex flex-none items-center gap-1.5 sm:gap-2">
         {children}
         <ThemeToggle />
       </div>
