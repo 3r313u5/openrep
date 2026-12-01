@@ -87,7 +87,7 @@ export function OpenRepApp() {
   const setGoal = (id: GoalId, field: keyof GoalEntry, value: Reading) =>
     commit(
       { ...week, goals: { ...week.goals, [id]: { ...week.goals[id], [field]: value } } },
-      `Objetivo actualizado (${GOAL_FIELD_LABEL[field]})`,
+      `Pilar actualizado (${GOAL_FIELD_LABEL[field]})`,
     );
 
   const applyPlan = (plan: SessionPlan, label: string) =>
@@ -129,8 +129,8 @@ export function OpenRepApp() {
           </h1>
           <p className="mt-4 max-w-2xl text-base leading-relaxed text-fg-soft sm:text-lg">
             Anota series efectivas sobre el mapa corporal, registra una sesión en un clic y
-            compara tu semana con seis objetivos de equilibrio. Lo que no has registrado no cuenta
-            como cero.
+            compara tu semana con seis pilares de salud y recuperación. Lo que no has registrado
+            no cuenta como cero.
           </p>
         </section>
 
@@ -153,7 +153,11 @@ export function OpenRepApp() {
             <TriangleAlert aria-hidden className="notice-title h-5 w-5 flex-none" />
             <div className="min-w-0 flex-1 basis-64">
               <p className="notice-title text-sm font-semibold">
-                {state.blocked ? "Datos guardados dañados" : "Almacenamiento no disponible"}
+                {state.blocked
+                  ? "Datos guardados dañados"
+                  : state.migrated
+                    ? "Datos de una versión anterior"
+                    : "Almacenamiento no disponible"}
               </p>
               <p className="mt-1 text-sm">{state.warning}</p>
             </div>
@@ -192,7 +196,7 @@ export function OpenRepApp() {
       <footer className="mt-10 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-1 text-sm text-fg-soft">
         <p>
           <span className="font-semibold text-fg">OpenRep</span> · demo de seguimiento semanal
-          de volumen y equilibrio. Tus datos no salen de este navegador.
+          de volumen y pilares de salud. Tus datos no salen de este navegador.
         </p>
         <p>
           <a

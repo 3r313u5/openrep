@@ -74,7 +74,7 @@ export function TechPanel() {
           <p>
             La interfaz solo conoce este contrato. Hoy lo cumple{" "}
             <code className="code">localStorage</code> (clave{" "}
-            <code className="code">openrep.v1</code>). Cada guardado relee lo que hay y solo
+            <code className="code">openrep.v2</code>). Cada guardado relee lo que hay y solo
             escribe encima las semanas que has tocado, así que dos pestañas no se pisan. Si lo
             guardado está dañado, el repositorio se bloquea: avisa y no escribe nada hasta que
             pulsas «Guardar y sustituir», y antes conserva una copia verificada del original.

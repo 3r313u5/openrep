@@ -14,8 +14,10 @@ export interface TrainingState {
   /** `false` hasta que termina la primera lectura del repositorio. */
   ready: boolean;
   weeks: Weeks;
-  /** Aviso de lectura (datos dañados o almacenamiento no disponible). */
+  /** Aviso de lectura (datos dañados, formato anterior o almacenamiento no disponible). */
   warning: string;
+  /** Lo que se ve viene del formato anterior y todavía no se ha guardado en el actual. */
+  migrated: boolean;
   /** Hay datos dañados guardados: no se escribe nada hasta `confirmOverwrite()`. */
   blocked: boolean;
   /** No había nada guardado al cargar y todavía no se ha hecho ningún cambio. */
@@ -28,6 +30,7 @@ export const INITIAL_STATE: TrainingState = Object.freeze({
   ready: false,
   weeks: Object.freeze({}) as Weeks,
   warning: "",
+  migrated: false,
   blocked: false,
   firstVisit: false,
   save: "idle",
@@ -77,7 +80,14 @@ export function createTrainingStore(
     if (result.ok) {
       // Una semana reeditada mientras se guardaba sigue pendiente.
       for (const key of sentKeys) if (state.weeks[key] === sent[key]) dirty.delete(key);
-      emit({ ...state, weeks: withDirty(result.weeks), save: "saved", blocked: false, warning: "" });
+      emit({
+        ...state,
+        weeks: withDirty(result.weeks),
+        save: "saved",
+        blocked: false,
+        warning: "",
+        migrated: false,
+      });
     } else if (result.reason === "blocked") {
       emit({ ...state, blocked: true });
     } else if (result.reason === "backup-failed") {
@@ -95,6 +105,7 @@ export function createTrainingStore(
       ready: true,
       weeks: withDirty(loaded.weeks),
       warning: loaded.warning,
+      migrated: loaded.migrated,
       blocked: loaded.corrupt,
       firstVisit: loaded.empty && dirty.size === 0,
     });

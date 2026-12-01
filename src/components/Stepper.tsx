@@ -4,7 +4,7 @@ import { adjustReading, formatReading } from "@/lib/training-model";
 import type { Reading } from "@/lib/training-model";
 
 interface StepperProps {
-  /** Nombre del dato, usado en las etiquetas accesibles: «actual de Descanso». */
+  /** Nombre del dato, usado en las etiquetas accesibles: «actual de Sueño». */
   name: string;
   value: Reading;
   max: number;
