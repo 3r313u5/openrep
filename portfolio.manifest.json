@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "openrep",
+  "kind": "product",
+  "order": 2,
+  "featured": true,
+  "title": "OpenRep",
+  "subtitle": "Entrenamiento, mapa SVG y 6 pilares de salud",
+  "tagline": "Hub de entrenamiento y salud sobre mapa SVG propio con semántica estricta null !== 0",
+  "category": "Micro-SaaS · Entrenamiento y Salud",
+  "phase": "Fase 1 en vivo · Multiusuario y 6 pilares",
+  "status": "En vivo · Fase 1",
+  "statusTone": "cyan",
+  "visual": "openrep",
+  "demoUrl": "https://openrep.51.170.62.89.sslip.io",
+  "repoUrl": "https://github.com/3r313u5/openrep",
+  "summary": "Hub de entrenamiento y salud sobre siluetas SVG propias de 15 grupos (null !== 0), catálogo de 38 ejercicios, vista Directo / Total contable (1 + 0,5), calculadora e1RM/RIR, sustituciones sin red y 6 pilares de salud; funciona sin cuenta o multiusuario en PostgreSQL y Valkey.",
+  "liveNow": [
+    "Fase 1 en vivo: siluetas SVG frontal/trasera (15 grupos, null !== 0), 38 ejercicios con vista Directo / 1+0,5, sustituciones offline, calculadora e1RM/RIR, borrador local, PWA instalable y 6 pilares de salud.",
+    "Capa servidor multiusuario en PostgreSQL y Redis/Valkey con sesiones validadas sin caché, X-OpenRep-User, cuota semanal atómica y Panel Dev (modo demo sin cuenta intacto)."
+  ],
+  "nextUp": [
+    "Fase 2: sesión en vivo móvil-first (1 toque + temporizador + Wake Lock), nutrición por anclas y puente API directo con TimeTuck + exportación .ics.",
+    "Fases 3–4: entrevista guiada de 9 bloques, cápsula HUD voz/texto, HealthConnector (Oura, Fitbit, móvil) y cola offline persistente en IndexedDB."
+  ],
+  "highlights": [
+    "Batería automatizada con node:test cubriendo dominio null !== 0, ejercicios, sustituciones, borrador, integración con PostgreSQL/PGlite, cifrado y contraste WCAG AA ≥ 4.5:1.",
+    "Maniquí SVG artesanal sin runtime 3D ni analítica; contabilidad muscular transparente sin doble conteo físico.",
+    "Contrato asíncrono TrainingRepository desacoplado: mismo dominio en localStorage (v2) y en API PostgreSQL."
+  ],
+  "stack": ["Next.js 16", "TypeScript", "PostgreSQL", "Redis / Valkey", "SVG", "Docker"],
+  "ecosystemRole": "Vertical de entrenamiento, recuperación y salud del ecosistema: exportará sesiones planificadas y completadas hacia TimeTuck sin duplicar Google OAuth.",
+  "connectsTo": ["timetuck"],
+  "liveHint": "Subdominio HTTPS propio · Fase 1 desplegada"
+}
