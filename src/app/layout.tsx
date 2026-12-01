@@ -23,14 +23,14 @@ const mono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: "OpenRep · Volumen semanal y pilares de salud",
   description:
-    "Registra las series efectivas de 15 grupos musculares sobre un mapa corporal interactivo y compara tu semana con seis pilares de salud y recuperación. Sin cuenta: los datos se quedan en tu navegador.",
+    "Registra las series efectivas de 15 grupos musculares sobre un mapa corporal interactivo y compara tu semana con seis pilares de salud y recuperación. Funciona sin cuenta, con los datos en tu navegador.",
   applicationName: "OpenRep",
   // iOS: nombre bajo el icono al añadirla a la pantalla de inicio y apertura sin barra de Safari.
   appleWebApp: { capable: true, title: "OpenRep" },
   openGraph: {
     title: "OpenRep · Volumen semanal y pilares de salud",
     description:
-      "Mapa corporal SVG interactivo, sesiones rápidas y seis pilares de salud. Sin cuenta: los datos se quedan en tu navegador.",
+      "Mapa corporal SVG interactivo, sesiones rápidas y seis pilares de salud. Funciona sin cuenta, con los datos en tu navegador.",
     type: "website",
     locale: "es_ES",
   },

@@ -24,6 +24,8 @@ export interface TrainingState {
   firstVisit: boolean;
   /** Resultado del último intento de guardado. */
   save: "idle" | "saved" | "failed";
+  /** La última lectura de un repositorio remoto falló: no se sabe qué hay guardado. */
+  offline: boolean;
 }
 
 export const INITIAL_STATE: TrainingState = Object.freeze({
@@ -34,6 +36,7 @@ export const INITIAL_STATE: TrainingState = Object.freeze({
   blocked: false,
   firstVisit: false,
   save: "idle",
+  offline: false,
 });
 
 export interface TrainingStore {
@@ -44,9 +47,11 @@ export interface TrainingStore {
   setWeek(weekKey: string, week: WeekData): void;
   /** La persona acepta sustituir los datos dañados por lo que hay en pantalla. */
   confirmOverwrite(): Promise<void>;
+  /** Vuelve a leer el repositorio (por ejemplo, tras un fallo de conexión). */
+  reload(): Promise<void>;
 }
 
-/** Origen de los eventos `storage` (en el navegador, `window`). */
+/** Origen de los eventos `storage` y `online` (en el navegador, `window`). */
 export type StorageEvents = Pick<EventTarget, "addEventListener" | "removeEventListener">;
 
 const browserEvents = (): StorageEvents | null => (typeof window === "undefined" ? null : window);
@@ -55,6 +60,11 @@ export function createTrainingStore(
   repository: TrainingRepository,
   /** `null` en servidor y en tests sin navegador: no se escucha nada. */
   events: StorageEvents | null = browserEvents(),
+  /**
+   * `false` para un repositorio que no vive en `localStorage` (una cuenta): lo que cambie otra
+   * pestaña en el almacenamiento local no le afecta.
+   */
+  watchLocalStorage: boolean = true,
 ): TrainingStore {
   let state = INITIAL_STATE;
   const listeners = new Set<() => void>();
@@ -100,6 +110,12 @@ export function createTrainingStore(
   /** Lee el repositorio: al arrancar y cada vez que otra pestaña cambia lo guardado. */
   const sync = async () => {
     const loaded = await repository.load();
+    if (loaded.unavailable) {
+      // No se ha podido leer: se conserva lo que hubiera en pantalla. Si era la primera lectura,
+      // el almacén sigue sin estar listo y no se puede editar a ciegas sobre datos no vistos.
+      emit({ ...state, warning: loaded.warning, offline: true });
+      return;
+    }
     emit({
       ...state,
       ready: true,
@@ -108,14 +124,22 @@ export function createTrainingStore(
       migrated: loaded.migrated,
       blocked: loaded.corrupt,
       firstVisit: loaded.empty && dirty.size === 0,
+      offline: false,
     });
     // Si otra pestaña ha dejado sano lo guardado, lo pendiente de aquí ya se puede fusionar.
     if (!loaded.corrupt && dirty.size > 0) void persist(false);
   };
 
   const onStorage = (event: Event) => {
+    if (!watchLocalStorage) return;
     const { key } = event as StorageEvent;
     if (key === STORAGE_KEY || key === null) void sync(); // `null`: se vació todo el almacenamiento
+  };
+
+  /** Vuelve la conexión: se reintenta la lectura fallida o el guardado que quedó pendiente. */
+  const onOnline = () => {
+    if (state.offline) void sync();
+    else if (state.ready && !state.blocked && dirty.size > 0) void persist(false);
   };
 
   return {
@@ -123,12 +147,16 @@ export function createTrainingStore(
       if (listeners.size === 0) {
         // Primera lectura, o puesta al día de lo que cambió mientras nadie escuchaba.
         events?.addEventListener("storage", onStorage);
+        events?.addEventListener("online", onOnline);
         void sync();
       }
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
-        if (listeners.size === 0) events?.removeEventListener("storage", onStorage);
+        if (listeners.size === 0) {
+          events?.removeEventListener("storage", onStorage);
+          events?.removeEventListener("online", onOnline);
+        }
       };
     },
     getSnapshot: () => state,
@@ -142,5 +170,6 @@ export function createTrainingStore(
     async confirmOverwrite() {
       if (state.ready) await persist(true);
     },
+    reload: sync,
   };
 }

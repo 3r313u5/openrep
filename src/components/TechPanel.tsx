@@ -72,32 +72,38 @@ export function TechPanel() {
             <code>{CONTRACT}</code>
           </pre>
           <p>
-            La interfaz solo conoce este contrato. Hoy lo cumple{" "}
+            La interfaz solo conoce este contrato. Lo cumplen dos repositorios: sin cuenta,{" "}
             <code className="code">localStorage</code> (clave{" "}
-            <code className="code">openrep.v2</code>). Cada guardado relee lo que hay y solo
-            escribe encima las semanas que has tocado, así que dos pestañas no se pisan. Si lo
-            guardado está dañado, el repositorio se bloquea: avisa y no escribe nada hasta que
-            pulsas «Guardar y sustituir», y antes conserva una copia verificada del original.
+            <code className="code">openrep.v2</code>); con sesión iniciada, la API de la cuenta.
+            Cada guardado solo escribe las semanas que has tocado, así que dos pestañas no se
+            pisan. Si lo guardado en el navegador está dañado, el repositorio se bloquea: avisa y
+            no escribe nada hasta que pulsas «Guardar y sustituir», y antes conserva una copia
+            verificada del original.
           </p>
         </Card>
 
-        <Card title="Evolución planificada">
+        <Card title="Cuentas y servidor">
           <ul className="list-disc space-y-1.5 pl-5">
             <li>
-              <strong className="font-semibold text-fg">PostgreSQL</strong>: una fila por usuario,
-              semana y grupo, con columnas que admiten <code className="code">NULL</code> para
-              conservar la misma semántica.
+              <strong className="font-semibold text-fg">PostgreSQL</strong>: una fila por cuenta,
+              semana y grupo. «Sin dato» es que no hay fila y el <code className="code">0</code>{" "}
+              se guarda como <code className="code">0</code>: la misma semántica que en el
+              navegador.
             </li>
             <li>
-              <strong className="font-semibold text-fg">Redis</strong>: caché de los resúmenes
-              semanales y límite de peticiones por sesión.
+              <strong className="font-semibold text-fg">Sesiones</strong>: un token opaco en una
+              cookie <code className="code">HttpOnly</code>. La base guarda solo su huella y cada
+              petición se valida contra PostgreSQL, sin caché de sesión.
             </li>
             <li>
-              <strong className="font-semibold text-fg">Auth</strong>: sesión por usuario; el
-              repositorio pasa a llamar a una API y los componentes no cambian, porque el contrato
-              ya es asíncrono.
+              <strong className="font-semibold text-fg">Redis</strong>: freno de intentos de acceso
+              y reflejo de la cuota semanal. Si falta, se usa la memoria del proceso.
             </li>
           </ul>
+          <p>
+            Un despliegue sin base de datos configurada funciona entero en modo local: no ofrece
+            cuentas y nada sale del navegador.
+          </p>
           <p>
             Dominio puro en TypeScript con tests en <code className="code">node:test</code>, que
             también verifican el contraste AA de la paleta en ambos temas.

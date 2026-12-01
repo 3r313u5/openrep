@@ -1,8 +1,9 @@
 "use client";
 
-import { useState, useSyncExternalStore } from "react";
-import { Sparkles, TriangleAlert } from "lucide-react";
+import { useMemo, useState, useSyncExternalStore } from "react";
+import { CircleUserRound, Sparkles, TriangleAlert } from "lucide-react";
 
+import { createApiRepository } from "@/lib/api-repository";
 import { browserStorage, createLocalStorageRepository } from "@/lib/storage";
 import type { ExerciseId } from "@/lib/training-exercises";
 import {
@@ -27,10 +28,13 @@ import type {
   VolumeMode,
   WeekData,
 } from "@/lib/training-model";
-import { createTrainingStore } from "@/lib/training-store";
+import { INITIAL_STATE, createTrainingStore } from "@/lib/training-store";
+import type { TrainingStore } from "@/lib/training-store";
 
+import { AccountPanel } from "./AccountPanel";
 import { BalancePanel } from "./BalancePanel";
 import { BodyMap } from "./BodyMap";
+import { DevPanel } from "./DevPanel";
 import { ExercisePanel } from "./ExercisePanel";
 import { Header, PORTFOLIO_URL } from "./Header";
 import { MuscleInspector } from "./MuscleInspector";
@@ -39,12 +43,26 @@ import { StrengthCalculator } from "./StrengthCalculator";
 import { SummaryStats } from "./SummaryStats";
 import { TechPanel } from "./TechPanel";
 import { WeekBar } from "./WeekBar";
+import { api, useSession } from "./use-session";
+import type { Session } from "./use-session";
 
 /**
- * Único punto donde se decide la persistencia. Para pasar a una API (PostgreSQL + Redis +
- * Auth) basta con sustituir este repositorio por otro que cumpla `TrainingRepository`.
+ * Único punto donde se decide la persistencia. Sin sesión, los datos viven en `localStorage`;
+ * con sesión, en la cuenta, a través de la API. Los dos repositorios cumplen el mismo contrato
+ * `TrainingRepository`, así que el resto de la interfaz no distingue uno de otro.
  */
-const store = createTrainingStore(createLocalStorageRepository(browserStorage));
+const localRepository = createLocalStorageRepository(browserStorage);
+const localStore = createTrainingStore(localRepository);
+
+/** Mientras no se sabe si hay sesión no se enseña ningún dato: ni los locales ni los de la cuenta. */
+const pendingStore: TrainingStore = {
+  subscribe: () => () => {},
+  getSnapshot: () => INITIAL_STATE,
+  getServerSnapshot: () => INITIAL_STATE,
+  setWeek: () => {},
+  confirmOverwrite: async () => {},
+  reload: async () => {},
+};
 
 const DEMO_WEEK = demoWeek();
 const EMPTY_WEEK = emptyWeek();
@@ -66,6 +84,39 @@ interface UndoStep {
 }
 
 export function OpenRepApp() {
+  const session = useSession();
+  const userId = session.user?.id ?? null;
+  // Un almacén por cuenta: al cambiar de cuenta no queda en memoria nada de la anterior.
+  const accountStore = useMemo(
+    () => (userId ? createTrainingStore(createApiRepository(api), undefined, false) : null),
+    [userId],
+  );
+  const store = session.status === "loading" ? pendingStore : (accountStore ?? localStore);
+  // Vive fuera del espacio de trabajo para sobrevivir al cambio de cuenta que anuncia.
+  const [accountNotice, setAccountNotice] = useState("");
+  // La clave monta de nuevo el espacio de trabajo al entrar o salir de una cuenta: semana
+  // elegida, «Deshacer» y paneles abiertos no pasan de una cuenta a otra.
+  return (
+    <Workspace
+      key={userId ?? "local"}
+      store={store}
+      session={session}
+      accountNotice={accountNotice}
+      onAccountNotice={setAccountNotice}
+    />
+  );
+}
+
+interface WorkspaceProps {
+  store: TrainingStore;
+  session: Session;
+  /** Resultado de la última acción de cuenta (entrar, crear, salir), para enseñarlo. */
+  accountNotice: string;
+  onAccountNotice: (message: string) => void;
+}
+
+function Workspace({ store, session, accountNotice, onAccountNotice }: WorkspaceProps) {
+  const { user } = session;
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
   const currentWeek = useSyncExternalStore<string | null>(
     subscribeToNothing,
@@ -78,6 +129,8 @@ export function OpenRepApp() {
   const [mode, setMode] = useState<VolumeMode>("direct");
   const [undo, setUndo] = useState<UndoStep | null>(null);
   const [announcement, setAnnouncement] = useState("");
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [devOpen, setDevOpen] = useState(false);
 
   const weekKey = pickedWeek ?? currentWeek;
   const ready = state.ready && weekKey !== null;
@@ -133,25 +186,66 @@ export function OpenRepApp() {
     setUndo(null);
   };
 
-  const status: { text: string; tone: "soft" | "ok" | "warn" } = !ready
-    ? { text: "Cargando tus datos…", tone: "soft" }
-    : state.blocked
-      ? { text: "Cambios sin guardar: hay datos anteriores dañados", tone: "warn" }
-      : state.save === "failed"
-        ? { text: "No se pudo guardar en este navegador", tone: "warn" }
-        : showingDemo
-          ? { text: "Semana demo: se guardará cuando cambies algo", tone: "soft" }
-          : state.save === "saved"
-            ? { text: "Guardado en este navegador", tone: "ok" }
-            : { text: "Datos de este navegador", tone: "soft" };
+  const place = user ? "tu cuenta" : "este navegador";
+  const status: { text: string; tone: "soft" | "ok" | "warn" } = state.offline && !state.ready
+    ? { text: "Sin conexión con tu cuenta", tone: "warn" }
+    : !ready
+      ? { text: "Cargando tus datos…", tone: "soft" }
+      : state.blocked
+        ? { text: "Cambios sin guardar: hay datos anteriores dañados", tone: "warn" }
+        : state.save === "failed"
+          ? { text: `No se pudo guardar en ${place}`, tone: "warn" }
+          : showingDemo
+            ? { text: "Semana demo: se guardará cuando cambies algo", tone: "soft" }
+            : state.save === "saved"
+              ? { text: `Guardado en ${place}`, tone: "ok" }
+              : { text: `Datos de ${place}`, tone: "soft" };
 
   return (
     <div className="mx-auto w-full max-w-6xl px-3 pb-16 pt-3 sm:px-6 sm:pt-5">
-      <Header />
+      <Header>
+        {/* Sin servidor de datos no hay cuentas: la cabecera queda como en la demo local. */}
+        {session.backendConfigured && (
+          <button
+            type="button"
+            className="btn btn-sm max-w-[9.5rem]"
+            aria-expanded={accountOpen}
+            aria-controls="account-area"
+            onClick={() => {
+              setAccountOpen(!accountOpen);
+              onAccountNotice("");
+            }}
+          >
+            <CircleUserRound aria-hidden className="h-4 w-4 flex-none" />
+            <span className="truncate">{user ? user.displayName : "Entrar"}</span>
+          </button>
+        )}
+      </Header>
+
+      <div id="account-area" className="mt-4 space-y-4 empty:hidden sm:space-y-5">
+        {session.backendConfigured && accountOpen && (
+          <AccountPanel
+            user={user}
+            loadLocal={() => localRepository.load()}
+            devOpen={devOpen}
+            onToggleDev={() => setDevOpen(!devOpen)}
+            onNotice={onAccountNotice}
+            onClose={() => setAccountOpen(false)}
+          />
+        )}
+        {accountNotice && (
+          <p role="status" className="px-1 text-sm text-fg-soft">
+            {accountNotice}
+          </p>
+        )}
+        {user?.role === "developer" && devOpen && <DevPanel selfId={user.id} />}
+      </div>
 
       <main className="mt-8 space-y-4 sm:mt-12 sm:space-y-5">
         <section className="px-1 pb-2 sm:pb-4">
-          <p className="label">Seguimiento semanal · sin cuenta, en tu navegador</p>
+          <p className="label">
+            {user ? "Seguimiento semanal · en tu cuenta" : "Seguimiento semanal · sin cuenta, en tu navegador"}
+          </p>
           <h1 className="mt-3 max-w-3xl text-[clamp(2rem,4vw+1rem,3.5rem)] font-bold leading-[1.05]">
             Tu volumen de la semana, músculo a músculo.
           </h1>
@@ -181,18 +275,26 @@ export function OpenRepApp() {
             <TriangleAlert aria-hidden className="notice-title h-5 w-5 flex-none" />
             <div className="min-w-0 flex-1 basis-64">
               <p className="notice-title text-sm font-semibold">
-                {state.blocked
-                  ? "Datos guardados dañados"
-                  : state.migrated
-                    ? "Datos de una versión anterior"
-                    : "Almacenamiento no disponible"}
+                {state.offline
+                  ? "Sin conexión con tu cuenta"
+                  : state.blocked
+                    ? "Datos guardados dañados"
+                    : state.migrated
+                      ? "Datos de una versión anterior"
+                      : "Almacenamiento no disponible"}
               </p>
               <p className="mt-1 text-sm">{state.warning}</p>
             </div>
-            {state.blocked && (
-              <button type="button" className="btn" onClick={() => void store.confirmOverwrite()}>
-                Guardar y sustituir
+            {state.offline ? (
+              <button type="button" className="btn" onClick={() => void store.reload()}>
+                Reintentar
               </button>
+            ) : (
+              state.blocked && (
+                <button type="button" className="btn" onClick={() => void store.confirmOverwrite()}>
+                  Guardar y sustituir
+                </button>
+              )
             )}
           </div>
         )}
@@ -244,7 +346,8 @@ export function OpenRepApp() {
       <footer className="mt-10 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-1 text-sm text-fg-soft">
         <p>
           <span className="font-semibold text-fg">OpenRep</span> · demo de seguimiento semanal
-          de volumen y pilares de salud. Tus datos no salen de este navegador.
+          de volumen y pilares de salud.{" "}
+          {user ? "Tus datos se guardan en tu cuenta." : "Tus datos no salen de este navegador."}
         </p>
         <p>
           <a
