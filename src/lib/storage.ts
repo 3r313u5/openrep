@@ -7,15 +7,24 @@
  *
  * Garantía central: si lo guardado no se puede leer con fidelidad, **no se sobrescribe ni
  * se borra** hasta que la persona lo pide de forma explícita (`save(…, { overwrite: true })`).
+ *
+ * Formatos: el actual (`openrep.v2`, seis pilares de salud) y el anterior (`openrep.v1`, seis
+ * objetivos de equilibrio). El anterior solo se lee, para traer sus series; nunca se escribe.
  */
 
 import { normalizeWeek, normalizeWeekReport, weekFromInput } from "./training-model.ts";
 import type { Weeks } from "./training-model.ts";
 
-export const STORAGE_KEY = "openrep.v1";
+export const STORAGE_KEY = "openrep.v2";
 /** Copia del contenido ilegible que se guarda justo antes de sustituirlo a petición del usuario. */
-export const BACKUP_KEY = "openrep.v1.backup";
-export const SCHEMA_VERSION = 1;
+export const BACKUP_KEY = "openrep.v2.backup";
+export const SCHEMA_VERSION = 2;
+/**
+ * Clave del formato anterior. Mientras no exista `STORAGE_KEY` se lee para migrar; como nunca
+ * se escribe ni se borra, hace de copia intacta de lo que había antes del cambio.
+ */
+export const LEGACY_STORAGE_KEY = "openrep.v1";
+const LEGACY_SCHEMA_VERSION = 1;
 
 /** Lo mínimo que se necesita de `Storage`: así los tests usan un doble en memoria. */
 export type StorageLike = Pick<Storage, "getItem" | "setItem">;
@@ -29,6 +38,8 @@ export interface LoadResult {
   corrupt: boolean;
   /** `true` si no había nada guardado (primera visita). */
   empty: boolean;
+  /** `true` si lo leído viene del formato anterior (`LEGACY_STORAGE_KEY`) y aún no se ha guardado. */
+  migrated: boolean;
 }
 
 const WARNING_UNREADABLE =
@@ -41,36 +52,66 @@ export const WARNING_BACKUP_FAILED =
 const warningPartial = (count: number) =>
   `${count === 1 ? "Un dato guardado no era válido y se muestra" : `${count} datos guardados no eran válidos y se muestran`} como «sin dato». No se ha modificado nada: lo guardado seguirá intacto hasta que pulses «Guardar y sustituir».`;
 
+const LEGACY_KEPT = "Lo anterior sigue guardado, sin cambios, en este navegador.";
+const WARNING_LEGACY_GOALS =
+  "OpenRep ha sustituido los seis objetivos de equilibrio por seis pilares de salud. Tus series se conservan; los valores de los objetivos antiguos no se trasladan a los pilares.";
+const WARNING_LEGACY_UNREADABLE = `Los datos de una versión anterior de OpenRep no se pueden leer. ${LEGACY_KEPT} Lo que registres ahora se guarda aparte.`;
+const warningLegacyPartial = (count: number) =>
+  `${count === 1 ? "Un dato de la versión anterior no era válido y se muestra" : `${count} datos de la versión anterior no eran válidos y se muestran`} como «sin dato».`;
+
+const isProvided = (value: unknown): boolean => value !== null && value !== undefined;
+
+const firstVisit = (): LoadResult => ({
+  weeks: {},
+  warning: "",
+  corrupt: false,
+  empty: true,
+  migrated: false,
+});
+const unreadable = (): LoadResult => ({
+  weeks: {},
+  warning: WARNING_UNREADABLE,
+  corrupt: true,
+  empty: false,
+  migrated: false,
+});
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Lee y valida lo guardado. Nunca escribe en `storage`. */
 export function loadTraining(storage: StorageLike | null | undefined): LoadResult {
-  let text: string | null;
   try {
     if (!storage) throw new Error("sin almacenamiento");
-    text = storage.getItem(STORAGE_KEY);
+    return readStored(storage).result;
   } catch {
-    return { weeks: {}, warning: WARNING_UNAVAILABLE, corrupt: false, empty: true };
+    return { ...firstVisit(), warning: WARNING_UNAVAILABLE };
   }
-  return parseTraining(text);
+}
+
+/**
+ * Lo guardado en este instante: el formato actual si existe su clave y, si no, el anterior
+ * migrado en memoria. Puede lanzar si el navegador no deja leer.
+ */
+function readStored(storage: StorageLike): { text: string | null; result: LoadResult } {
+  const text = storage.getItem(STORAGE_KEY);
+  if (text !== null) return { text, result: parseTraining(text) };
+  return { text, result: parseLegacy(storage.getItem(LEGACY_STORAGE_KEY)) };
 }
 
 /**
  * Valida el texto guardado bajo `STORAGE_KEY`. Solo `null` (la clave no existe) es primera
  * visita: una clave que existe pero está vacía es contenido ilegible, no «nada guardado».
  */
-function parseTraining(text: string | null): LoadResult {
-  if (text === null) return { weeks: {}, warning: "", corrupt: false, empty: true };
-
+function parseTraining(text: string): LoadResult {
   let data: unknown;
   try {
     data = JSON.parse(text);
   } catch {
-    return { weeks: {}, warning: WARNING_UNREADABLE, corrupt: true, empty: false };
+    return unreadable();
   }
   if (!isRecord(data) || data.version !== SCHEMA_VERSION || !isRecord(data.weeks)) {
-    return { weeks: {}, warning: WARNING_UNREADABLE, corrupt: true, empty: false };
+    return unreadable();
   }
 
   const weeks: Weeks = {};
@@ -86,8 +127,72 @@ function parseTraining(text: string | null): LoadResult {
     discarded += report.discarded;
   }
   return discarded > 0
-    ? { weeks, warning: warningPartial(discarded), corrupt: true, empty: false }
-    : { weeks, warning: "", corrupt: false, empty: false };
+    ? { weeks, warning: warningPartial(discarded), corrupt: true, empty: false, migrated: false }
+    : { weeks, warning: "", corrupt: false, empty: false, migrated: false };
+}
+
+/**
+ * Migra en memoria el formato anterior. Las series se traen tal cual (`null` sigue siendo
+ * `null` y `0` sigue siendo `0`); los objetivos de equilibrio no tienen pilar equivalente y
+ * no se trasladan.
+ *
+ * Nunca bloquea: guardar escribe en `STORAGE_KEY` y deja `LEGACY_STORAGE_KEY` como estaba, así
+ * que nada de lo anterior se puede perder. Lo que no se pueda traer se explica en el aviso.
+ */
+function parseLegacy(text: string | null): LoadResult {
+  if (text === null) return firstVisit();
+
+  const failed: LoadResult = {
+    weeks: {},
+    warning: WARNING_LEGACY_UNREADABLE,
+    corrupt: false,
+    empty: false,
+    migrated: true,
+  };
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return failed;
+  }
+  if (!isRecord(data) || data.version !== LEGACY_SCHEMA_VERSION || !isRecord(data.weeks)) {
+    return failed;
+  }
+
+  const weeks: Weeks = {};
+  let lost = Object.keys(data).filter((key) => key !== "version" && key !== "weeks").length;
+  let hadGoals = false;
+  for (const [key, value] of Object.entries(data.weeks)) {
+    if (weekFromInput(key) !== key) {
+      lost += 1;
+      continue;
+    }
+    let rest: unknown = value;
+    if (isRecord(value)) {
+      const { goals, ...others } = value;
+      rest = others;
+      hadGoals ||= isRecord(goals)
+        ? Object.values(goals).some((entry) =>
+            isRecord(entry) ? Object.values(entry).some(isProvided) : isProvided(entry),
+          )
+        : isProvided(goals);
+    }
+    const report = normalizeWeekReport(rest);
+    weeks[key] = report.week;
+    lost += report.discarded;
+  }
+
+  const notes = [
+    hadGoals ? WARNING_LEGACY_GOALS : "",
+    lost > 0 ? warningLegacyPartial(lost) : "",
+  ].filter(Boolean);
+  return {
+    weeks,
+    warning: notes.length > 0 ? [...notes, LEGACY_KEPT].join(" ") : "",
+    corrupt: false,
+    empty: false,
+    migrated: true,
+  };
 }
 
 /** Solo semanas con clave de lunes válida, ya normalizadas: exactamente lo que se escribe. */
@@ -159,13 +264,14 @@ export function createLocalStorageRepository(
     async save(weeks, options) {
       const storage = getStorage();
       let previous: string | null;
+      let current: LoadResult;
       try {
         if (!storage) throw new Error("sin almacenamiento");
-        previous = storage.getItem(STORAGE_KEY);
+        // Sin clave actual, lo «guardado» son las semanas del formato anterior ya migradas.
+        ({ text: previous, result: current } = readStored(storage));
       } catch {
         return { ok: false, reason: "unavailable" };
       }
-      const current = parseTraining(previous);
 
       let next: Weeks;
       if (!current.corrupt) {

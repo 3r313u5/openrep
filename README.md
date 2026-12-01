@@ -1,6 +1,6 @@
 # OpenRep
 
-Seguimiento semanal de **volumen de entrenamiento** y **equilibrio de hábitos**, en una sola pantalla y sin cuenta: los datos se quedan en tu navegador.
+Seguimiento semanal de **volumen de entrenamiento** y **pilares de salud**, en una sola pantalla y sin cuenta: los datos se quedan en tu navegador.
 
 OpenRep es una demo pública de micro-producto: [← Portfolio](https://portfolio.51.170.62.89.sslip.io).
 
@@ -9,7 +9,7 @@ OpenRep es una demo pública de micro-producto: [← Portfolio](https://portfoli
 - **Mapa corporal interactivo.** Dos siluetas SVG propias (frontal y trasera) con los 15 grupos musculares. Cada zona se colorea según su volumen relativo al máximo de la semana y se puede seleccionar con ratón, dedo o teclado.
 - **Inspector del músculo.** Ajustes rápidos (`+0,5`, `+1`, `+2`, `+3`, `−0,5`), «Poner a 0», «Sin dato» y entrada numérica validada.
 - **Sesión rápida.** *Empuje*, *Tirón*, *Pierna* o *Full Body*: un reparto de series editable que se suma a la semana en un clic.
-- **Equilibrio semanal.** Seis objetivos (Descanso, Ocio, Trabajo, Ejercicio, Relaciones, Proyectos propios) de 0 a 10, valor actual frente a meta, con radar y barras.
+- **Salud y recuperación.** Seis pilares (Sueño, Nutrición, Hidratación, Pasos, Movilidad, Energía / Recuperación) de 0 a 10, valor actual frente a meta, con radar y barras.
 - **Semanas.** Anterior / actual / siguiente y selector de fecha; cualquier día se normaliza al lunes ISO de su semana según el reloj de `Europe/Madrid`.
 - **Datos demo.** «Cargar semana demo» rellena la semana con datos genéricos inventados; «Empezar en blanco» la vacía. Hay un «Deshacer» para el último cambio.
 - **Tema oscuro (por defecto) y claro**, sin parpadeo al cargar.
@@ -65,7 +65,7 @@ src/
 │  ├─ body-map-paths.ts       Geometría del maniquí (solo datos)
 │  ├─ MuscleInspector.tsx     Ajustes rápidos y entrada directa
 │  ├─ QuickSession.tsx        Registrador de sesión rápida
-│  ├─ BalancePanel.tsx        Seis objetivos y radar
+│  ├─ BalancePanel.tsx        Seis pilares de salud y radar
 │  ├─ WeekBar.tsx             Navegación de semanas, demo / en blanco, estado de guardado
 │  └─ Header.tsx, ThemeToggle.tsx, TechPanel.tsx, SummaryStats.tsx, Stepper.tsx
 └─ app/                       layout.tsx, page.tsx, globals.css (tokens de ambos temas)
@@ -89,15 +89,17 @@ type SaveResult =
   | { ok: false; reason: "blocked" | "unavailable" | "backup-failed" };
 ```
 
-La interfaz solo conoce este contrato. Hoy lo implementa `localStorage` bajo la clave `openrep.v1`:
+La interfaz solo conoce este contrato. Hoy lo implementa `localStorage` bajo la clave `openrep.v2`:
 
 ```json
-{ "version": 1, "weeks": { "2026-11-30": { "volume": { "pectoral": 12, "abs": 0, "biceps": null }, "goals": { "descanso": { "current": 6, "target": 8 } } } } }
+{ "version": 2, "weeks": { "2026-11-30": { "volume": { "pectoral": 12, "abs": 0, "biceps": null }, "goals": { "sueno": { "current": 6, "target": 8 } } } } }
 ```
 
-**Varias pestañas.** Un guardado normal no vuelca todo lo que hay en memoria: relee `openrep.v1`, escribe encima solo las semanas modificadas en esa pestaña (`dirtyWeeks`) y devuelve la unión, de modo que una pestaña nunca borra las semanas que otra acaba de guardar. Además, el almacén escucha el evento `storage` y se pone al día cuando otra pestaña cambia la clave. Si dos pestañas editan la misma semana, gana la última escritura de esa semana.
+**Varias pestañas.** Un guardado normal no vuelca todo lo que hay en memoria: relee `openrep.v2`, escribe encima solo las semanas modificadas en esa pestaña (`dirtyWeeks`) y devuelve la unión, de modo que una pestaña nunca borra las semanas que otra acaba de guardar. Además, el almacén escucha el evento `storage` y se pone al día cuando otra pestaña cambia la clave. Si dos pestañas editan la misma semana, gana la última escritura de esa semana.
 
-**Datos dañados.** Si el JSON guardado no se puede leer (incluida una clave `openrep.v1` vacía), o contiene valores, semanas o claves que el modelo no reconoce, OpenRep muestra un aviso y el repositorio **se bloquea**: no sobrescribe ni borra nada. Puedes seguir editando en memoria; solo al pulsar «Guardar y sustituir» se escribe, y antes se guarda una copia del contenido original en `openrep.v1.backup` y se comprueba que coincide. Si esa copia no se puede crear (por ejemplo, por falta de espacio), la sustitución se cancela y el original queda intacto. La protección vive en el repositorio, no en los componentes, así que ninguna pantalla puede saltársela por descuido.
+**Datos dañados.** Si el JSON guardado no se puede leer (incluida una clave `openrep.v2` vacía), o contiene valores, semanas o claves que el modelo no reconoce, OpenRep muestra un aviso y el repositorio **se bloquea**: no sobrescribe ni borra nada. Puedes seguir editando en memoria; solo al pulsar «Guardar y sustituir» se escribe, y antes se guarda una copia del contenido original en `openrep.v2.backup` y se comprueba que coincide. Si esa copia no se puede crear (por ejemplo, por falta de espacio), la sustitución se cancela y el original queda intacto. La protección vive en el repositorio, no en los componentes, así que ninguna pantalla puede saltársela por descuido.
+
+**Migración desde `openrep.v1`.** La versión anterior guardaba seis objetivos de equilibrio (Descanso, Ocio, Trabajo, Ejercicio, Relaciones, Proyectos propios) bajo `openrep.v1`. Mientras no exista `openrep.v2`, OpenRep lee esa clave y trae las series tal cual, con `null` y `0` intactos. Los valores de los objetivos antiguos no se trasladan, porque no tienen un pilar equivalente, y un aviso lo explica. El primer cambio se guarda en `openrep.v2`; `openrep.v1` nunca se escribe ni se borra, así que hace de copia de lo anterior. Por eso el formato anterior nunca bloquea el guardado, ni siquiera si está dañado.
 
 ### Evolución planificada
 

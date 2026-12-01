@@ -32,6 +32,7 @@ import {
 } from "./training-model.ts";
 import {
   BACKUP_KEY,
+  LEGACY_STORAGE_KEY,
   STORAGE_KEY,
   WARNING_BACKUP_FAILED,
   createLocalStorageRepository,
@@ -92,11 +93,16 @@ describe("catálogos", () => {
     assert.equal(MUSCLES.filter((m) => m.view === "back").length, 8);
   });
 
-  test("6 objetivos de equilibrio", () => {
+  test("6 pilares de salud y recuperación", () => {
+    assert.deepEqual(
+      GOALS.map((g) => g.id),
+      ["sueno", "nutricion", "hidratacion", "pasos", "movilidad", "energia"],
+    );
     assert.deepEqual(
       GOALS.map((g) => g.label),
-      ["Descanso", "Ocio", "Trabajo", "Ejercicio", "Relaciones", "Proyectos propios"],
+      ["Sueño", "Nutrición", "Hidratación", "Pasos", "Movilidad", "Energía / Recuperación"],
     );
+    for (const goal of GOALS) assert.ok(goal.short && goal.hint, `${goal.id}: nombre corto y ayuda`);
   });
 
   test("las sesiones rápidas solo reparten series válidas a grupos existentes", () => {
@@ -135,15 +141,15 @@ describe("null frente a 0", () => {
   test("normalizeWeek conserva el 0 y no inventa ceros", () => {
     const week = normalizeWeek({
       volume: { pectoral: 0, dorsales: null, biceps: "", gemelos: 7.5 },
-      goals: { descanso: { current: 0, target: null }, ocio: { target: 0 } },
+      goals: { sueno: { current: 0, target: null }, nutricion: { target: 0 } },
     });
     assert.equal(week.volume.pectoral, 0);
     assert.equal(week.volume.dorsales, null);
     assert.equal(week.volume.biceps, null);
     assert.equal(week.volume.gemelos, 7.5);
     assert.equal(week.volume.abs, null, "un grupo ausente queda sin registrar");
-    assert.deepEqual(week.goals.descanso, { current: 0, target: null });
-    assert.deepEqual(week.goals.ocio, { current: null, target: 0 });
+    assert.deepEqual(week.goals.sueno, { current: 0, target: null });
+    assert.deepEqual(week.goals.nutricion, { current: null, target: 0 });
   });
 
   test("guardar y volver a leer mantiene null y 0 tal cual", () => {
@@ -151,11 +157,11 @@ describe("null frente a 0", () => {
     const week = emptyWeek();
     week.volume.pectoral = 0;
     week.volume.dorsales = 12.5;
-    week.goals.trabajo = { current: 0, target: 7 };
+    week.goals.hidratacion = { current: 0, target: 7 };
 
     assert.equal(saveTraining(storage, { [WEEK]: week }), true);
     const raw = JSON.parse(storage.data.get(STORAGE_KEY) ?? "");
-    assert.equal(raw.version, 1);
+    assert.equal(raw.version, 2);
     assert.strictEqual(raw.weeks[WEEK].volume.pectoral, 0);
     assert.strictEqual(raw.weeks[WEEK].volume.abs, null);
 
@@ -300,9 +306,9 @@ describe("normalizeWeek()", () => {
     const { week, discarded } = normalizeWeekReport({
       volume: { pectoral: 12, dorsales: 7.3, biceps: -2, gemelos: "9.5", inventado: 5 },
       goals: {
-        descanso: { current: 8, target: 11 },
-        ocio: "mucho",
-        trabajo: { current: 6.5, target: 7 },
+        sueno: { current: 8, target: 11 },
+        nutricion: "mucho",
+        hidratacion: { current: 6.5, target: 7 },
       },
     });
     assert.equal(week.volume.pectoral, 12);
@@ -310,9 +316,9 @@ describe("normalizeWeek()", () => {
     assert.equal(week.volume.dorsales, null);
     assert.equal(week.volume.biceps, null);
     assert.equal("inventado" in week.volume, false, "no admite grupos desconocidos");
-    assert.deepEqual(week.goals.descanso, { current: 8, target: null });
-    assert.deepEqual(week.goals.ocio, { current: null, target: null });
-    assert.deepEqual(week.goals.trabajo, { current: null, target: 7 });
+    assert.deepEqual(week.goals.sueno, { current: 8, target: null });
+    assert.deepEqual(week.goals.nutricion, { current: null, target: null });
+    assert.deepEqual(week.goals.hidratacion, { current: null, target: 7 });
     assert.equal(discarded, 6, "7.3, -2, «inventado», meta 11, «mucho» y 6.5");
   });
 
@@ -321,8 +327,8 @@ describe("normalizeWeek()", () => {
     const cases: [string, unknown][] = [
       ["raíz", { ...clean, notas: "pierna pesada" }],
       ["volume", { ...clean, volume: { pectoral: 2, desconocido: 7 } }],
-      ["goals", { ...clean, goals: { ...clean.goals, sueno: { current: 7, target: 8 } } }],
-      ["objetivo", { ...clean, goals: { ...clean.goals, ocio: { current: 5, target: 6, nota: 1 } } }],
+      ["goals", { ...clean, goals: { ...clean.goals, ocio: { current: 7, target: 8 } } }],
+      ["pilar", { ...clean, goals: { ...clean.goals, sueno: { current: 5, target: 6, nota: 1 } } }],
       ["valor nulo", { ...clean, volume: { ...clean.volume, desconocido: null } }],
     ];
     for (const [where, raw] of cases) {
@@ -347,9 +353,9 @@ describe("normalizeWeek()", () => {
     assert.deepEqual(once, demo);
     assert.deepEqual(normalizeWeek(once), once);
     once.volume.pectoral = 99;
-    once.goals.ocio.current = 1;
+    once.goals.nutricion.current = 1;
     assert.equal(demo.volume.pectoral, 13);
-    assert.equal(demo.goals.ocio.current, 5);
+    assert.equal(demo.goals.nutricion.current, 5);
   });
 });
 
@@ -459,7 +465,7 @@ describe("sesión rápida", () => {
   });
 });
 
-describe("equilibrio semanal", () => {
+describe("pilares de salud: actual frente a meta", () => {
   test("actual frente a meta, con null si falta un dato", () => {
     assert.equal(goalGap({ current: 6, target: 8 }), -2);
     assert.equal(goalGap({ current: 0, target: 0 }), 0);
@@ -472,9 +478,9 @@ describe("equilibrio semanal", () => {
     assert.equal(goalStatus({ current: null, target: 7 }), "unset");
   });
 
-  test("resumen de equilibrio", () => {
+  test("resumen de los pilares", () => {
     assert.deepEqual(balanceSummary(emptyWeek().goals), { compared: 0, met: 0, meanGap: null });
-    // demo: −2, −1, +1, 0, −3 y un objetivo sin dato actual.
+    // demo: −2, −1, +1, 0, −3 y un pilar sin dato actual.
     assert.deepEqual(balanceSummary(demoWeek().goals), { compared: 5, met: 1, meanGap: 1.4 });
   });
 });
@@ -482,12 +488,12 @@ describe("equilibrio semanal", () => {
 describe("loadTraining(): datos guardados", () => {
   test("sin nada guardado: primera visita, sin avisos", () => {
     assert.deepEqual(loadTraining(memoryStorage()), {
-      weeks: {}, warning: "", corrupt: false, empty: true,
+      weeks: {}, warning: "", corrupt: false, empty: true, migrated: false,
     });
   });
 
   test("JSON corrupto: aviso claro y ni una sola escritura", () => {
-    const broken = '{"version":1,"weeks":{"2026-11-30":{"volume":{"pectoral":12';
+    const broken = '{"version":2,"weeks":{"2026-11-30":{"volume":{"pectoral":12';
     const storage = memoryStorage({ [STORAGE_KEY]: broken });
     const loaded = loadTraining(storage);
     assert.equal(loaded.corrupt, true);
@@ -501,8 +507,8 @@ describe("loadTraining(): datos guardados", () => {
 
   test("formato no reconocido también se trata como corrupción", () => {
     const cases = [
-      "null", "[]", '"texto"', "42", "{}", '{"version":2,"weeks":{}}',
-      '{"version":1}', '{"version":1,"weeks":[]}', '{"version":1,"weeks":null}',
+      "null", "[]", '"texto"', "42", "{}", '{"version":1,"weeks":{}}', '{"version":3,"weeks":{}}',
+      '{"version":2}', '{"version":2,"weeks":[]}', '{"version":2,"weeks":null}',
     ];
     for (const text of cases) {
       const storage = memoryStorage({ [STORAGE_KEY]: text });
@@ -531,11 +537,12 @@ describe("loadTraining(): datos guardados", () => {
   test("claves desconocidas: avisa y protege lo guardado en vez de borrarlas", async () => {
     const week = (extra: object) => ({ volume: { pectoral: 2 }, goals: {}, ...extra });
     const cases: [string, unknown][] = [
-      ["volume", { version: 1, weeks: { [WEEK]: { volume: { pectoral: 2, desconocido: 7 } } } }],
-      ["goals", { version: 1, weeks: { [WEEK]: week({ goals: { sueno: { current: 7 } } }) } }],
-      ["objetivo", { version: 1, weeks: { [WEEK]: week({ goals: { ocio: { current: 5, nota: 1 } } }) } }],
-      ["raíz de la semana", { version: 1, weeks: { [WEEK]: week({ notas: "pierna pesada" }) } }],
-      ["raíz del documento", { version: 1, weeks: { [WEEK]: week({}) }, ajustes: { tema: "claro" } }],
+      ["volume", { version: 2, weeks: { [WEEK]: { volume: { pectoral: 2, desconocido: 7 } } } }],
+      // Un objetivo del formato anterior dentro del formato actual es una clave desconocida más.
+      ["goals", { version: 2, weeks: { [WEEK]: week({ goals: { ocio: { current: 7 } } }) } }],
+      ["pilar", { version: 2, weeks: { [WEEK]: week({ goals: { sueno: { current: 5, nota: 1 } } }) } }],
+      ["raíz de la semana", { version: 2, weeks: { [WEEK]: week({ notas: "pierna pesada" }) } }],
+      ["raíz del documento", { version: 2, weeks: { [WEEK]: week({}) }, ajustes: { tema: "claro" } }],
     ];
     for (const [where, data] of cases) {
       const text = JSON.stringify(data);
@@ -554,7 +561,7 @@ describe("loadTraining(): datos guardados", () => {
 
   test("corrupción parcial: recupera lo válido, avisa y bloquea", () => {
     const text = JSON.stringify({
-      version: 1,
+      version: 2,
       weeks: {
         "2026-11-30": { volume: { pectoral: 12, dorsales: 7.3, abs: 0 }, goals: {} },
         "2026-12-01": { volume: { pectoral: 5 } }, // martes: clave no válida
@@ -624,7 +631,7 @@ describe("TrainingRepository sobre localStorage", () => {
   });
 
   test("«Guardar y sustituir» no toca el original si la copia no cabe (cuota)", async () => {
-    const original = `{"version":1,"weeks":{"${WEEK}":{"notas":"${"x".repeat(4000)}`; // JSON cortado
+    const original = `{"version":2,"weeks":{"${WEEK}":{"notas":"${"x".repeat(4000)}`; // JSON cortado
     const replacement = { [WEEK]: demoWeek() };
     const shorter = serializeTraining(replacement);
     assert.ok(shorter.length < original.length, "el valor nuevo es más corto que el original");
@@ -674,7 +681,7 @@ describe("TrainingRepository sobre localStorage", () => {
     const weekA = demoWeek();
     const weekB = emptyWeek();
     weekB.volume.gemelos = 0;
-    weekB.goals.ocio = { current: 3, target: null };
+    weekB.goals.nutricion = { current: 3, target: null };
 
     // Las dos pestañas cargan antes de que ninguna haya guardado nada.
     assert.equal((await a.load()).empty, true);
@@ -743,6 +750,181 @@ describe("TrainingRepository sobre localStorage", () => {
     const repository = createLocalStorageRepository(() => null);
     await repository.load();
     assert.deepEqual(await repository.save({}), { ok: false, reason: "unavailable" });
+  });
+});
+
+describe("migración desde el formato anterior (openrep.v1)", () => {
+  /** Documento tal como lo escribía la versión con seis objetivos de equilibrio. */
+  const legacyWeek = (volume: object, goals: object = {}) => ({
+    volume: { ...Object.fromEntries(MUSCLES.map(({ id }) => [id, null])), ...volume },
+    goals: {
+      descanso: { current: null, target: null },
+      ocio: { current: null, target: null },
+      trabajo: { current: null, target: null },
+      ejercicio: { current: null, target: null },
+      relaciones: { current: null, target: null },
+      proyectos: { current: null, target: null },
+      ...goals,
+    },
+  });
+  const legacyDoc = (weeks: object) => JSON.stringify({ version: 1, weeks });
+
+  test("trae las series tal cual (null y 0 incluidos) y no bloquea", () => {
+    const text = legacyDoc({
+      [WEEK]: legacyWeek(
+        { pectoral: 12, abs: 0, gemelos: 7.5 },
+        { descanso: { current: 6, target: 8 }, trabajo: { current: 0, target: null } },
+      ),
+    });
+    const storage = memoryStorage({ [LEGACY_STORAGE_KEY]: text });
+    const loaded = loadTraining(storage);
+
+    assert.equal(loaded.corrupt, false, "el formato anterior no es un dato dañado");
+    assert.equal(loaded.empty, false);
+    assert.equal(loaded.migrated, true);
+    const week = emptyWeek();
+    week.volume.pectoral = 12;
+    week.volume.abs = 0;
+    week.volume.gemelos = 7.5;
+    assert.deepEqual(loaded.weeks, { [WEEK]: week }, "series conservadas, pilares sin registrar");
+    assert.strictEqual(loaded.weeks[WEEK].volume.abs, 0, "el 0 explícito sigue siendo 0");
+    assert.strictEqual(loaded.weeks[WEEK].volume.biceps, null, "lo no registrado sigue sin dato");
+    assert.match(loaded.warning, /seis pilares de salud/);
+    assert.match(loaded.warning, /sigue guardado, sin cambios/);
+    assert.deepEqual(storage.writes, [], "leer no escribe");
+  });
+
+  test("ningún objetivo antiguo se convierte en pilar", () => {
+    const storage = memoryStorage({
+      [LEGACY_STORAGE_KEY]: legacyDoc({
+        [WEEK]: legacyWeek({}, { descanso: { current: 9, target: 9 }, ejercicio: { current: 7, target: 7 } }),
+      }),
+    });
+    const { weeks } = loadTraining(storage);
+    for (const { id } of GOALS) assert.deepEqual(weeks[WEEK].goals[id], { current: null, target: null });
+  });
+
+  test("sin valores en los objetivos antiguos, la migración no avisa de nada", () => {
+    const storage = memoryStorage({
+      [LEGACY_STORAGE_KEY]: legacyDoc({ [WEEK]: legacyWeek({ dorsales: 14 }) }),
+    });
+    const loaded = loadTraining(storage);
+    assert.equal(loaded.warning, "");
+    assert.equal(loaded.migrated, true);
+    assert.equal(loaded.weeks[WEEK].volume.dorsales, 14);
+  });
+
+  test("el primer guardado escribe openrep.v2 con todas las semanas y no toca openrep.v1", async () => {
+    const text = legacyDoc({
+      [WEEK]: legacyWeek({ pectoral: 12, abs: 0 }, { ocio: { current: 5, target: 6 } }),
+      [NEXT_WEEK]: legacyWeek({ gluteos: 9 }),
+    });
+    const storage = memoryStorage({ [LEGACY_STORAGE_KEY]: text });
+    const repository = createLocalStorageRepository(() => storage);
+    const loaded = await repository.load();
+
+    // Solo se edita una semana: la otra tiene que llegar igualmente al formato nuevo.
+    const edited = { ...loaded.weeks[WEEK], goals: { ...loaded.weeks[WEEK].goals, sueno: { current: 7, target: 8 } } };
+    const saved = await repository.save({ ...loaded.weeks, [WEEK]: edited }, { dirtyWeeks: [WEEK] });
+    assert.deepEqual(saved, { ok: true, weeks: { [WEEK]: edited, [NEXT_WEEK]: loaded.weeks[NEXT_WEEK] } });
+
+    assert.deepEqual(storage.writes, [STORAGE_KEY], "ni copia ni escritura en la clave anterior");
+    assert.equal(storage.data.get(LEGACY_STORAGE_KEY), text, "openrep.v1 queda byte a byte igual");
+    assert.equal(JSON.parse(storage.data.get(STORAGE_KEY) ?? "").version, 2);
+
+    const reloaded = await repository.load();
+    assert.deepEqual(
+      { warning: reloaded.warning, corrupt: reloaded.corrupt, migrated: reloaded.migrated },
+      { warning: "", corrupt: false, migrated: false },
+      "una vez guardado, se lee el formato nuevo",
+    );
+    assert.deepEqual(reloaded.weeks, saved.ok ? saved.weeks : {});
+    assert.equal(reloaded.weeks[NEXT_WEEK].volume.gluteos, 9);
+  });
+
+  test("datos no válidos en openrep.v1: se avisa, se trae lo válido y no se bloquea", async () => {
+    const text = legacyDoc({
+      [WEEK]: legacyWeek({ pectoral: 12, dorsales: 7.3 }),
+      "2026-12-01": legacyWeek({ pectoral: 5 }), // martes: clave no válida
+    });
+    const storage = memoryStorage({ [LEGACY_STORAGE_KEY]: text });
+    const loaded = loadTraining(storage);
+    assert.equal(loaded.corrupt, false);
+    assert.match(loaded.warning, /^2 datos de la versión anterior no eran válidos/);
+    assert.deepEqual(Object.keys(loaded.weeks), [WEEK]);
+    assert.equal(loaded.weeks[WEEK].volume.pectoral, 12);
+    assert.equal(loaded.weeks[WEEK].volume.dorsales, null, "7.3 no pasa a 0 ni se redondea");
+
+    const repository = createLocalStorageRepository(() => storage);
+    assert.equal((await repository.save(loaded.weeks)).ok, true);
+    assert.equal(storage.data.get(LEGACY_STORAGE_KEY), text, "el original no se pierde");
+  });
+
+  test("openrep.v1 ilegible: se explica y lo nuevo se guarda aparte", async () => {
+    for (const text of ["{roto", "", "[]", '{"version":2,"weeks":{}}', '{"version":1,"weeks":[]}']) {
+      const storage = memoryStorage({ [LEGACY_STORAGE_KEY]: text });
+      const loaded = loadTraining(storage);
+      assert.deepEqual(
+        { weeks: loaded.weeks, corrupt: loaded.corrupt, empty: loaded.empty, migrated: loaded.migrated },
+        { weeks: {}, corrupt: false, empty: false, migrated: true },
+        text,
+      );
+      assert.match(loaded.warning, /versión anterior de OpenRep no se pueden leer/);
+
+      const repository = createLocalStorageRepository(() => storage);
+      assert.deepEqual(await repository.save({ [WEEK]: demoWeek() }), {
+        ok: true,
+        weeks: { [WEEK]: demoWeek() },
+      });
+      assert.deepEqual(storage.writes, [STORAGE_KEY]);
+      assert.equal(storage.data.get(LEGACY_STORAGE_KEY), text, `intacto: ${text}`);
+    }
+  });
+
+  test("si ya existe openrep.v2, manda aunque esté dañado: openrep.v1 no se vuelve a leer", async () => {
+    const legacy = legacyDoc({ [WEEK]: legacyWeek({ pectoral: 12 }, { ocio: { current: 5, target: 6 } }) });
+
+    const healthy = memoryStorage({ [LEGACY_STORAGE_KEY]: legacy });
+    saveTraining(healthy, { [NEXT_WEEK]: demoWeek() });
+    const loaded = loadTraining(healthy);
+    assert.deepEqual(loaded.weeks, { [NEXT_WEEK]: demoWeek() });
+    assert.deepEqual({ warning: loaded.warning, migrated: loaded.migrated }, { warning: "", migrated: false });
+
+    const damaged = memoryStorage({ [LEGACY_STORAGE_KEY]: legacy, [STORAGE_KEY]: "{roto" });
+    assert.equal(loadTraining(damaged).corrupt, true);
+    const repository = createLocalStorageRepository(() => damaged);
+    assert.deepEqual(await repository.save({ [WEEK]: demoWeek() }), { ok: false, reason: "blocked" });
+    assert.deepEqual(damaged.writes, []);
+  });
+
+  test("el almacén enseña el aviso de migración y lo retira al primer guardado", async () => {
+    const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+    const text = legacyDoc({ [WEEK]: legacyWeek({ pectoral: 12 }, { ocio: { current: 5, target: 6 } }) });
+    const storage = memoryStorage({ [LEGACY_STORAGE_KEY]: text });
+    const store = createTrainingStore(createLocalStorageRepository(() => storage));
+    store.subscribe(() => {});
+    await settle();
+
+    let state = store.getSnapshot();
+    assert.deepEqual(
+      { blocked: state.blocked, migrated: state.migrated, firstVisit: state.firstVisit },
+      { blocked: false, migrated: true, firstVisit: false },
+    );
+    assert.match(state.warning, /seis pilares de salud/);
+    assert.equal(state.weeks[WEEK].volume.pectoral, 12);
+    assert.deepEqual(storage.writes, [], "cargar no migra en disco: se espera al primer cambio");
+
+    const next = { ...state.weeks[WEEK], volume: { ...state.weeks[WEEK].volume, pectoral: 13 } };
+    store.setWeek(WEEK, next);
+    await settle();
+    state = store.getSnapshot();
+    assert.deepEqual(
+      { save: state.save, warning: state.warning, migrated: state.migrated },
+      { save: "saved", warning: "", migrated: false },
+    );
+    assert.deepEqual(storage.writes, [STORAGE_KEY]);
+    assert.equal(storage.data.get(LEGACY_STORAGE_KEY), text);
+    assert.deepEqual(loadTraining(storage).weeks, { [WEEK]: next });
   });
 });
 

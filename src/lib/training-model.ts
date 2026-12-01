@@ -44,13 +44,17 @@ export const MUSCLES: readonly Muscle[] = Object.freeze(
   MUSCLE_ROWS.map(([id, label, view]) => Object.freeze({ id, label, view })),
 );
 
+/**
+ * Los seis pilares de salud y recuperación. Cada uno se valora de 0 a 10 (actual frente a
+ * meta); en el código conservan el nombre de «objetivo» (`Goal`, `goals`).
+ */
 const GOAL_ROWS = [
-  ["descanso", "Descanso"],
-  ["ocio", "Ocio"],
-  ["trabajo", "Trabajo"],
-  ["ejercicio", "Ejercicio"],
-  ["relaciones", "Relaciones"],
-  ["proyectos", "Proyectos propios"],
+  ["sueno", "Sueño", "Sueño", "Descanso nocturno percibido y regularidad"],
+  ["nutricion", "Nutrición", "Nutrición", "Adherencia a tus comidas y a la proteína"],
+  ["hidratacion", "Hidratación", "Hidratación", "Hábito diario de líquidos"],
+  ["pasos", "Pasos", "Pasos", "Actividad cotidiana no estructurada"],
+  ["movilidad", "Movilidad", "Movilidad", "Trabajo articular y descarga"],
+  ["energia", "Energía / Recuperación", "Energía", "Cómo te has sentido antes y después"],
 ] as const;
 
 export type GoalId = (typeof GOAL_ROWS)[number][0];
@@ -58,10 +62,14 @@ export type GoalId = (typeof GOAL_ROWS)[number][0];
 export interface Goal {
   readonly id: GoalId;
   readonly label: string;
+  /** Nombre corto para los ejes del radar. */
+  readonly short: string;
+  /** Qué valora la escala de 0 a 10. */
+  readonly hint: string;
 }
 
 export const GOALS: readonly Goal[] = Object.freeze(
-  GOAL_ROWS.map(([id, label]) => Object.freeze({ id, label })),
+  GOAL_ROWS.map(([id, label, short, hint]) => Object.freeze({ id, label, short, hint })),
 );
 
 export const VIEW_LABELS: Readonly<Record<MuscleView, string>> = Object.freeze({
@@ -475,7 +483,7 @@ export function sessionTotals(plan: SessionPlan): { sets: number; groups: number
   return { sets, groups };
 }
 
-// ───────────────────────────── Equilibrio semanal ─────────────────────────────
+// ───────────────────────────── Pilares de salud (actual frente a meta) ─────────────────────────────
 
 export type GoalStatus = "unset" | "met" | "under" | "over";
 
@@ -491,9 +499,9 @@ export function goalStatus(entry: GoalEntry): GoalStatus {
 }
 
 export interface BalanceSummary {
-  /** Objetivos con actual y meta registrados. */
+  /** Pilares con actual y meta registrados. */
   compared: number;
-  /** Objetivos cuyo valor actual coincide con la meta. */
+  /** Pilares cuyo valor actual coincide con la meta. */
   met: number;
   /** Desviación media absoluta respecto a la meta; `null` si no hay nada que comparar. */
   meanGap: Reading;
@@ -538,12 +546,12 @@ export function demoWeek(): WeekData {
     antebrazos: null,
   };
   week.goals = {
-    descanso: { current: 6, target: 8 },
-    ocio: { current: 5, target: 6 },
-    trabajo: { current: 8, target: 7 },
-    ejercicio: { current: 7, target: 7 },
-    relaciones: { current: 4, target: 7 },
-    proyectos: { current: null, target: 6 },
+    sueno: { current: 6, target: 8 },
+    nutricion: { current: 5, target: 6 },
+    hidratacion: { current: 8, target: 7 },
+    pasos: { current: 7, target: 7 },
+    movilidad: { current: 4, target: 7 },
+    energia: { current: null, target: 6 },
   };
   return week;
 }

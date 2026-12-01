@@ -21,14 +21,6 @@ interface BalanceProps {
 
 const CENTER = { x: 150, y: 124 };
 const RADIUS = 78;
-const SHORT: Record<GoalId, string> = {
-  descanso: "Descanso",
-  ocio: "Ocio",
-  trabajo: "Trabajo",
-  ejercicio: "Ejercicio",
-  relaciones: "Relaciones",
-  proyectos: "Proyectos",
-};
 
 /** Punto del eje `index` (0 arriba, sentido horario) a una fracción del radio. */
 function point(index: number, fraction: number) {
@@ -45,7 +37,7 @@ const ring = (fraction: number) =>
     .join(" ") + " Z";
 
 /**
- * Trazo de una serie con huecos: solo se unen ejes contiguos que tienen dato. Un objetivo sin
+ * Trazo de una serie con huecos: solo se unen ejes contiguos que tienen dato. Un pilar sin
  * registrar no se dibuja en el centro, porque eso lo haría pasar por un 0.
  */
 function seriesPath(values: Reading[]) {
@@ -78,10 +70,10 @@ function Radar({ goals }: { goals: Goals }) {
 
   return (
     <svg
-      viewBox="0 0 300 248"
+      viewBox="-12 0 324 248"
       className="mx-auto block h-auto w-full max-w-[22rem]"
       role="img"
-      aria-label="Radar de equilibrio: valor actual (línea continua) frente a meta (línea discontinua) en los seis objetivos. Los mismos datos están en la lista."
+      aria-label="Radar de los seis pilares de salud: valor actual (línea continua) frente a meta (línea discontinua). Los mismos datos están en la lista."
     >
       <path className="radar-grid" d={ring(1)} />
       <path className="radar-grid" d={ring(0.5)} />
@@ -93,7 +85,7 @@ function Radar({ goals }: { goals: Goals }) {
           <g key={goal.id}>
             <path className="radar-grid" d={`M${CENTER.x} ${CENTER.y} L${edge.x} ${edge.y}`} />
             <text className="radar-text" x={label.x} y={label.y + 4} textAnchor={anchor}>
-              {SHORT[goal.id]}
+              {goal.short}
             </text>
           </g>
         );
@@ -117,7 +109,7 @@ function Radar({ goals }: { goals: Goals }) {
   );
 }
 
-// ───────── Lista de objetivos ─────────
+// ───────── Lista de pilares ─────────
 
 function statusTag(entry: GoalEntry): { text: string; tone: "ok" | "warn" | "accent" | "soft" } {
   const gap = goalGap(entry);
@@ -143,9 +135,9 @@ export function BalancePanel({ goals, disabled, onSet }: BalanceProps) {
     <section aria-labelledby="balance-title" className="panel p-4 sm:p-6">
       <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
         <div>
-          <p className="label">Equilibrio semanal</p>
+          <p className="label">Salud y recuperación</p>
           <h2 id="balance-title" className="mt-1 text-xl font-semibold">
-            Seis objetivos, actual frente a meta
+            Seis pilares, actual frente a meta
           </h2>
         </div>
         <p className="text-sm text-fg-soft" aria-live="polite">
@@ -198,6 +190,7 @@ export function BalancePanel({ goals, disabled, onSet }: BalanceProps) {
                     {tag.text}
                   </span>
                 </div>
+                <p className="mt-1 text-xs leading-snug text-fg-soft">{goal.hint}</p>
 
                 <div className="bar mt-3" aria-hidden="true">
                   {entry.current !== null && (
