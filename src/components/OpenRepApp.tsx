@@ -4,12 +4,17 @@ import { useState, useSyncExternalStore } from "react";
 import { Sparkles, TriangleAlert } from "lucide-react";
 
 import { browserStorage, createLocalStorageRepository } from "@/lib/storage";
+import type { ExerciseId } from "@/lib/training-exercises";
 import {
   MUSCLES,
+  addExerciseSets,
   applySession,
   demoWeek,
   emptyWeek,
   monday,
+  muscleAccounts,
+  setExerciseSets,
+  volumeFor,
   volumeSummary,
 } from "@/lib/training-model";
 import type {
@@ -18,15 +23,18 @@ import type {
   MuscleId,
   Reading,
   SessionPlan,
+  VolumeMode,
   WeekData,
 } from "@/lib/training-model";
 import { createTrainingStore } from "@/lib/training-store";
 
 import { BalancePanel } from "./BalancePanel";
 import { BodyMap } from "./BodyMap";
+import { ExercisePanel } from "./ExercisePanel";
 import { Header, PORTFOLIO_URL } from "./Header";
 import { MuscleInspector } from "./MuscleInspector";
 import { QuickSession } from "./QuickSession";
+import { StrengthCalculator } from "./StrengthCalculator";
 import { SummaryStats } from "./SummaryStats";
 import { TechPanel } from "./TechPanel";
 import { WeekBar } from "./WeekBar";
@@ -62,6 +70,7 @@ export function OpenRepApp() {
   );
   const [pickedWeek, setPickedWeek] = useState<string | null>(null);
   const [selected, setSelected] = useState<MuscleId>("pectoral");
+  const [mode, setMode] = useState<VolumeMode>("direct");
   const [undo, setUndo] = useState<UndoStep | null>(null);
   const [announcement, setAnnouncement] = useState("");
 
@@ -71,7 +80,12 @@ export function OpenRepApp() {
   // Primera visita: se enseña una semana demo sin guardarla; se guarda al primer cambio.
   const showingDemo = ready && !stored && state.firstVisit && weekKey === currentWeek;
   const week = stored ?? (showingDemo ? DEMO_WEEK : EMPTY_WEEK);
-  const summary = volumeSummary(week.volume);
+  const accounts = muscleAccounts(week);
+  // Los totales son siempre de series directas: cada serie física cuenta una sola vez, se mire
+  // el mapa como se mire. La vista «Total contable» solo cambia el mapa.
+  const summary = volumeSummary(volumeFor(week, "direct"));
+  const mapVolume = volumeFor(week, mode);
+  const mapMax = mode === "direct" ? summary.max : volumeSummary(mapVolume).max;
   const muscle = MUSCLES.find((item) => item.id === selected) ?? MUSCLES[0];
 
   const commit = (next: WeekData, label: string) => {
@@ -92,6 +106,12 @@ export function OpenRepApp() {
 
   const applyPlan = (plan: SessionPlan, label: string) =>
     commit({ ...week, volume: applySession(week.volume, plan) }, label);
+
+  const addExercise = (id: ExerciseId, sets: number, label: string) =>
+    commit({ ...week, exercises: addExerciseSets(week.exercises, id, sets) }, label);
+
+  const setExercise = (id: ExerciseId, sets: Reading, label: string) =>
+    commit({ ...week, exercises: setExerciseSets(week.exercises, id, sets) }, label);
 
   const undoLast = () => {
     if (!undo) return;
@@ -173,8 +193,10 @@ export function OpenRepApp() {
 
         <div className="grid gap-4 sm:gap-5 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)] lg:items-start">
           <BodyMap
-            volume={week.volume}
-            max={summary.max}
+            volume={mapVolume}
+            max={mapMax}
+            mode={mode}
+            onMode={setMode}
             selected={selected}
             onSelect={setSelected}
           />
@@ -182,12 +204,23 @@ export function OpenRepApp() {
             <MuscleInspector
               muscle={muscle}
               value={week.volume[muscle.id]}
+              account={accounts[muscle.id]}
               max={summary.max}
               disabled={!ready}
               onSet={(value, label) => setVolume(muscle.id, value, label)}
             />
             <QuickSession disabled={!ready} onApply={applyPlan} />
           </div>
+        </div>
+
+        <div className="grid gap-4 sm:gap-5 lg:grid-cols-2 lg:items-start">
+          <ExercisePanel
+            exercises={week.exercises}
+            disabled={!ready}
+            onAdd={addExercise}
+            onSet={setExercise}
+          />
+          <StrengthCalculator />
         </div>
 
         <BalancePanel goals={week.goals} disabled={!ready} onSet={setGoal} />

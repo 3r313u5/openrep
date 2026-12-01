@@ -5,12 +5,13 @@ import { useState } from "react";
 import {
   MUSCLES,
   VIEW_LABELS,
+  VOLUME_MODE_LABELS,
   formatReading,
   formatSets,
   intensity,
   intensityScale,
 } from "@/lib/training-model";
-import type { MuscleId, MuscleView, Reading, Volume } from "@/lib/training-model";
+import type { MuscleId, MuscleView, Reading, Volume, VolumeMode } from "@/lib/training-model";
 
 import { DETAILS, HEAD, MIRROR, SILHOUETTE_HALF, VIEW_BOX, ZONES } from "./body-map-paths";
 
@@ -23,10 +24,20 @@ export function describeMuscle(id: MuscleId, value: Reading): string {
   return `${LABELS[id]}: ${formatSets(value)}`;
 }
 
+const MODES: readonly VolumeMode[] = ["direct", "countable"];
+const MODE_HELP: Record<VolumeMode, string> = {
+  direct: "Series directas: lo anotado a mano más los ejercicios que tienen el grupo como principal.",
+  countable:
+    "Directas más la mitad de las secundarias. Es una convención de recuento, no una equivalencia fisiológica.",
+};
+
 interface MapProps {
+  /** Volumen por grupo en la vista elegida (`mode`). */
   volume: Volume;
-  /** Máximo semanal: referencia de la escala de color. */
+  /** Máximo semanal de esa vista: referencia de la escala de color. */
   max: Reading;
+  mode: VolumeMode;
+  onMode: (mode: VolumeMode) => void;
   selected: MuscleId;
   onSelect: (id: MuscleId) => void;
 }
@@ -47,6 +58,7 @@ function Figure({
   view,
   volume,
   max,
+  mode,
   selected,
   onSelect,
   onPreview,
@@ -59,7 +71,7 @@ function Figure({
         viewBox={VIEW_BOX}
         className="body-map mx-auto max-w-[17rem]"
         role="group"
-        aria-label={`Mapa corporal, ${VIEW_LABELS[view].toLowerCase()}`}
+        aria-label={`Mapa corporal, ${VIEW_LABELS[view].toLowerCase()}, ${VOLUME_MODE_LABELS[mode]}`}
       >
         <defs>
           <pattern
@@ -184,7 +196,7 @@ function Legend({ max }: { max: Reading }) {
 }
 
 export function BodyMap(props: MapProps) {
-  const { volume, max, selected, onSelect } = props;
+  const { volume, max, mode, onMode, selected, onSelect } = props;
   const [preview, setPreview] = useState<MuscleId | null>(null);
   const shown = preview ?? selected;
 
@@ -196,6 +208,23 @@ export function BodyMap(props: MapProps) {
         </h2>
         <p className="text-sm text-fg-soft">Toca un músculo para editarlo</p>
       </div>
+
+      <div role="group" aria-label="Qué series cuenta el mapa" className="mt-3 grid grid-cols-2 gap-2">
+        {MODES.map((option) => (
+          <button
+            key={option}
+            type="button"
+            className="chip justify-center text-center"
+            aria-pressed={mode === option}
+            onClick={() => onMode(option)}
+          >
+            {VOLUME_MODE_LABELS[option]}
+          </button>
+        ))}
+      </div>
+      <p className="mt-2 text-xs leading-snug text-fg-soft" aria-live="polite">
+        {MODE_HELP[mode]}
+      </p>
 
       <div className="mt-4 flex items-start gap-2 sm:gap-6">
         <Figure view="front" {...props} onPreview={setPreview} />
