@@ -9,6 +9,9 @@
  * Ninguna función convierte un `null` en `0` ni al revés.
  */
 
+import { EXERCISES, EXERCISE_SETS_MAX } from "./training-exercises.ts";
+import type { ExerciseId } from "./training-exercises.ts";
+
 // ───────────────────────────── Catálogos ─────────────────────────────
 
 export type MuscleView = "front" | "back";
@@ -94,10 +97,18 @@ export interface GoalEntry {
 
 export type Volume = Record<MuscleId, Reading>;
 export type Goals = Record<GoalId, GoalEntry>;
+/**
+ * Series físicas de la semana por ejercicio. Solo figuran los ejercicios registrados, con un
+ * entero de 1 a `EXERCISE_SETS_MAX`: un ejercicio ausente es «sin registrar» y no existe el
+ * cero por ejercicio (el descanso explícito se anota en el grupo, en `volume`).
+ */
+export type ExerciseLog = Partial<Record<ExerciseId, number>>;
 
 export interface WeekData {
   goals: Goals;
+  /** Series directas anotadas a mano por grupo. */
   volume: Volume;
+  exercises: ExerciseLog;
 }
 
 /** Semanas indexadas por su lunes ISO (`YYYY-MM-DD`). */
@@ -229,6 +240,7 @@ export function emptyWeek(): WeekData {
       GOALS.map(({ id }) => [id, { current: null, target: null }]),
     ) as Goals,
     volume: Object.fromEntries(MUSCLES.map(({ id }) => [id, null])) as Volume,
+    exercises: {},
   };
 }
 
@@ -259,11 +271,14 @@ export function normalizeWeekReport(raw: unknown): NormalizedWeek {
 
   const goals = isRecord(raw.goals) ? raw.goals : {};
   const volume = isRecord(raw.volume) ? raw.volume : {};
+  const exercises = isRecord(raw.exercises) ? raw.exercises : {};
   if (isProvided(raw.goals) && !isRecord(raw.goals)) discarded += 1;
   if (isProvided(raw.volume) && !isRecord(raw.volume)) discarded += 1;
-  discarded += unknownKeys(raw, ["goals", "volume"]);
+  if (isProvided(raw.exercises) && !isRecord(raw.exercises)) discarded += 1;
+  discarded += unknownKeys(raw, ["goals", "volume", "exercises"]);
   discarded += unknownKeys(goals, GOALS.map(({ id }) => id));
   discarded += unknownKeys(volume, MUSCLES.map(({ id }) => id));
+  discarded += unknownKeys(exercises, EXERCISES.map(({ id }) => id));
 
   for (const { id } of GOALS) {
     const entry = goals[id];
@@ -279,6 +294,11 @@ export function normalizeWeekReport(raw: unknown): NormalizedWeek {
     };
   }
   for (const { id } of MUSCLES) week.volume[id] = read(volume[id], VOLUME_MAX, VOLUME_STEP);
+  for (const { id } of EXERCISES) {
+    const sets = exerciseSets(exercises[id]);
+    if (sets !== null) week.exercises[id] = sets;
+    else if (isProvided(exercises[id])) discarded += 1; // incluye el 0: por ejercicio no hay cero
+  }
 
   return { week, discarded };
 }
@@ -340,6 +360,106 @@ export function formatReading(value: Reading, empty: string = "sin dato"): strin
 export function formatSets(value: Reading): string {
   if (value === null) return "sin dato";
   return `${formatReading(value)} ${value === 1 ? "serie" : "series"}`;
+}
+
+// ───────────────────────────── Ejercicios de la semana ─────────────────────────────
+
+/** Series físicas válidas de un ejercicio (entero de 1 al tope), o `null`. */
+function exerciseSets(value: unknown): number | null {
+  const sets = numeric(value, EXERCISE_SETS_MAX, 1);
+  return sets === null || sets === 0 ? null : sets;
+}
+
+/**
+ * Fija las series de un ejercicio (sin mutar la entrada). `null`, `0` o un valor no válido lo
+ * quitan del registro: vuelve a «sin registrar», no se guarda un cero.
+ */
+export function setExerciseSets(log: ExerciseLog, id: ExerciseId, value: Reading): ExerciseLog {
+  const next = { ...log };
+  const sets = exerciseSets(value);
+  if (sets === null) delete next[id];
+  else next[id] = sets;
+  return next;
+}
+
+/** Suma series a un ejercicio, hasta el tope. Sumar algo no válido o no positivo no cambia nada. */
+export function addExerciseSets(log: ExerciseLog, id: ExerciseId, sets: number): ExerciseLog {
+  const added = exerciseSets(sets);
+  if (added === null) return log;
+  return setExerciseSets(log, id, Math.min(EXERCISE_SETS_MAX, (log[id] ?? 0) + added));
+}
+
+// ───────────────────────────── Contabilidad por grupo: Directo / Total contable ─────────────────────────────
+
+/** Lo que cuenta una serie para un grupo secundario en el «Total contable (1 + 0,5)». */
+export const SECONDARY_WEIGHT = 0.5;
+
+export type VolumeMode = "direct" | "countable";
+
+export const VOLUME_MODE_LABELS: Readonly<Record<VolumeMode, string>> = Object.freeze({
+  direct: "Directo",
+  countable: "Total contable (1 + 0,5)",
+});
+
+/** Desglose de un grupo. Cada campo es `null` si esa fuente no tiene ningún dato. */
+export interface MuscleAccount {
+  /** Series directas anotadas a mano en el grupo. */
+  manual: Reading;
+  /** Series de los ejercicios registrados cuyo grupo principal es este. */
+  primary: Reading;
+  /** Directas = anotadas a mano + de ejercicios. Cada serie física cuenta aquí una sola vez. */
+  direct: Reading;
+  /** Series de los ejercicios registrados que tienen este grupo como secundario. */
+  secondary: Reading;
+  /**
+   * Total contable = directas + 0,5 × secundarias. Es una convención de recuento, no una
+   * equivalencia fisiológica; por eso el desglose se enseña siempre junto al total.
+   */
+  countable: Reading;
+}
+
+const sumKnown = (...values: Reading[]): Reading => {
+  const known = values.filter((value): value is number => value !== null);
+  return known.length === 0 ? null : known.reduce((sum, value) => sum + value, 0);
+};
+
+/** Desglose de los 15 grupos para una semana. No muta la entrada. */
+export function muscleAccounts(week: WeekData): Record<MuscleId, MuscleAccount> {
+  const primary = new Map<MuscleId, number>();
+  const secondary = new Map<MuscleId, number>();
+  for (const exercise of EXERCISES) {
+    const sets = exerciseSets(week.exercises[exercise.id]);
+    if (sets === null) continue;
+    primary.set(exercise.primaryGroup, (primary.get(exercise.primaryGroup) ?? 0) + sets);
+    for (const group of exercise.secondaryGroups) {
+      secondary.set(group, (secondary.get(group) ?? 0) + sets);
+    }
+  }
+
+  return Object.fromEntries(
+    MUSCLES.map(({ id }) => {
+      const manual = week.volume[id];
+      const fromPrimary = primary.get(id) ?? null;
+      const fromSecondary = secondary.get(id) ?? null;
+      const direct = sumKnown(manual, fromPrimary);
+      const account: MuscleAccount = {
+        manual,
+        primary: fromPrimary,
+        direct,
+        secondary: fromSecondary,
+        countable: sumKnown(direct, fromSecondary === null ? null : fromSecondary * SECONDARY_WEIGHT),
+      };
+      return [id, account];
+    }),
+  ) as Record<MuscleId, MuscleAccount>;
+}
+
+/** Volumen por grupo según la vista elegida: el que pinta el mapa. */
+export function volumeFor(week: WeekData, mode: VolumeMode): Volume {
+  const accounts = muscleAccounts(week);
+  return Object.fromEntries(
+    MUSCLES.map(({ id }) => [id, mode === "direct" ? accounts[id].direct : accounts[id].countable]),
+  ) as Volume;
 }
 
 // ───────────────────────────── Resumen de volumen ─────────────────────────────
@@ -545,6 +665,8 @@ export function demoWeek(): WeekData {
     lumbares: 3,
     antebrazos: null,
   };
+  // Unos pocos ejercicios, para que «Directo» y «Total contable» se distingan en el mapa.
+  week.exercises = { press_banca: 4, remo_con_barra: 4, sentadilla: 4, peso_muerto_rumano: 3 };
   week.goals = {
     sueno: { current: 6, target: 8 },
     nutricion: { current: 5, target: 6 },
