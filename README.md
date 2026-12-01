@@ -10,8 +10,10 @@ OpenRep es una demo pública de micro-producto: [← Portfolio](https://portfoli
 - **Inspector del músculo.** Ajustes rápidos (`+0,5`, `+1`, `+2`, `+3`, `−0,5`), «Poner a 0», «Sin dato» y entrada numérica validada.
 - **Registro por ejercicio.** Un catálogo de 38 ejercicios, cada uno con un grupo principal y cero o más secundarios. Las series que añadas se suman a lo anotado a mano.
 - **Directo o Total contable (1 + 0,5).** El mapa puede enseñar las series directas o sumarles la mitad de las secundarias. El inspector muestra siempre el desglose: a mano, de ejercicios, secundarias y total contable.
+- **Sustituciones sin red.** ¿Máquina ocupada? «Sustituir» en un ejercicio registrado propone hasta cuatro alternativas del catálogo local, marca el material que hoy no tienes y mueve las series al elegido.
 - **Calculadora de intensidad.** 1RM estimado a partir de una serie (peso, repeticiones y RIR), su RPE y una tabla de cargas para otros objetivos. No guarda nada.
-- **Sesión rápida.** *Empuje*, *Tirón*, *Pierna* o *Full Body*: un reparto de series editable que se suma a la semana en un clic.
+- **Sesión rápida.** *Empuje*, *Tirón*, *Pierna* o *Full Body*: un reparto de series editable que se suma a la semana en un clic. El reparto que estés retocando se guarda como borrador local y se recupera si recargas o se corta la cobertura.
+- **Instalable en el móvil.** Con «Añadir a pantalla de inicio» se abre a pantalla completa, con su icono.
 - **Salud y recuperación.** Seis pilares (Sueño, Nutrición, Hidratación, Pasos, Movilidad, Energía / Recuperación) de 0 a 10, valor actual frente a meta, con radar y barras.
 - **Semanas.** Anterior / actual / siguiente y selector de fecha; cualquier día se normaliza al lunes ISO de su semana según el reloj de `Europe/Madrid`.
 - **Datos demo.** «Cargar semana demo» rellena la semana con datos genéricos inventados; «Empezar en blanco» la vacía. Hay un «Deshacer» para el último cambio.
@@ -40,6 +42,14 @@ Cada ejercicio declara **un** grupo principal y cero o más secundarios, así qu
 Los totales de la semana («Series totales», máximo, media) son siempre de series directas, se mire el mapa como se mire. El total contable es una convención de recuento, no una equivalencia fisiológica; por eso nunca se enseña sin su desglose. Un grupo sin ninguna fuente sigue siendo «sin dato», y trabajar de secundario no inventa series directas.
 
 Por ejercicio no existe el cero: se guardan enteros de 1 a 60 y, al quitar las series, el ejercicio vuelve a «sin registrar». El descanso explícito se sigue anotando en el grupo.
+
+## Sustituciones
+
+`substitutesFor` es una consulta ordenada sobre el catálogo, sin red y sin modelos: para la misma situación propone siempre lo mismo. Van primero los ejercicios con el mismo grupo principal y el mismo patrón de movimiento («Mismo gesto»), luego los que solo comparten grupo principal («Mismo grupo»). Dentro de cada nivel gana el que usa otro material, después el que comparte más grupos secundarios y, a igualdad, el orden del catálogo. Los que solo trabajan el grupo de apoyo se proponen únicamente si no queda ninguno de los anteriores, y avisando de que no dan series directas. Sustituir mueve todas las series o ninguna: si no caben en el destino (tope de 60), no se hace.
+
+## Borrador local e instalación
+
+El borrador de la sesión rápida vive en `openrep.draft.v1`, aparte de los datos de entrenamiento (`openrep.v2`): se escribe en cada retoque, se borra al registrar o descartar, y si no se puede leer se ignora sin bloquear nada. `src/app/manifest.ts` genera `/manifest.webmanifest` con los iconos de `public/icons/`. No hay service worker: instalada, la app necesita red para cargar; lo que funciona sin red una vez abierta es lo que ya vive en el navegador.
 
 ## Intensidades
 
@@ -75,11 +85,13 @@ docker run --rm -p 3000:3000 openrep
 src/
 ├─ lib/                       Dominio y persistencia (sin React)
 │  ├─ training-model.ts       Catálogos, semanas, validación, contabilidad por grupo, sesiones, demo
-│  ├─ training-exercises.ts   Catálogo de ejercicios y motor de intensidades (e1RM, RIR, RPE)
+│  ├─ training-exercises.ts   Catálogo de ejercicios, sustituciones y motor de intensidades (e1RM, RIR, RPE)
+│  ├─ draft.ts                Borrador local de la sesión rápida (clave aparte, nunca bloquea)
 │  ├─ storage.ts              loadTraining / saveTraining y contrato TrainingRepository
 │  ├─ training-store.ts       Almacén observable para useSyncExternalStore
 │  ├─ training-model.test.ts  Batería principal
-│  ├─ training-exercises.test.ts  Catálogo, registro por ejercicio, contabilidad e intensidades
+│  ├─ training-exercises.test.ts  Catálogo, registro por ejercicio, contabilidad, sustituciones e intensidades
+│  ├─ draft.test.ts           Borrador: ida y vuelta, descarte de lo no válido, independencia de los datos
 │  ├─ body-map.test.ts        Cobertura y geometría de las zonas del mapa
 │  └─ contrast.test.ts        Contraste AA de la paleta en ambos temas
 ├─ components/                Interfaz
@@ -87,13 +99,13 @@ src/
 │  ├─ BodyMap.tsx             Siluetas SVG, leyenda y lista de grupos
 │  ├─ body-map-paths.ts       Geometría del maniquí (solo datos)
 │  ├─ MuscleInspector.tsx     Desglose del grupo, ajustes rápidos y entrada directa
-│  ├─ ExercisePanel.tsx       Registro semanal por ejercicio
+│  ├─ ExercisePanel.tsx       Registro semanal por ejercicio y sustituciones
 │  ├─ StrengthCalculator.tsx  Calculadora de 1RM estimado y cargas por RIR
-│  ├─ QuickSession.tsx        Registrador de sesión rápida
+│  ├─ QuickSession.tsx        Registrador de sesión rápida, con borrador recuperable
 │  ├─ BalancePanel.tsx        Seis pilares de salud y radar
 │  ├─ WeekBar.tsx             Navegación de semanas, demo / en blanco, estado de guardado
 │  └─ Header.tsx, ThemeToggle.tsx, TechPanel.tsx, SummaryStats.tsx, Stepper.tsx
-└─ app/                       layout.tsx, page.tsx, globals.css (tokens de ambos temas)
+└─ app/                       layout.tsx, page.tsx, manifest.ts, apple-icon.png, globals.css (tokens de ambos temas)
 ```
 
 ### Persistencia: `TrainingRepository`

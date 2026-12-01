@@ -4,6 +4,14 @@ import { useState } from "react";
 import { Dumbbell } from "lucide-react";
 
 import {
+  SESSION_MAX,
+  browserDraftStorage,
+  clearDraft,
+  isPristine,
+  loadDraft,
+  saveDraft,
+} from "@/lib/draft";
+import {
   MUSCLES,
   SESSION_PRESETS,
   VOLUME_STEP,
@@ -15,25 +23,57 @@ import type { SessionPlan, SessionPreset } from "@/lib/training-model";
 
 import { Stepper } from "./Stepper";
 
-/** Tope por grupo en una sola sesión: suficiente para cualquier reparto realista. */
-const SESSION_MAX = 20;
-
 interface QuickSessionProps {
   disabled: boolean;
   onApply: (plan: SessionPlan, summary: string) => void;
+  /**
+   * `true` solo cuando el componente se monta ya en el navegador: entonces puede leer el
+   * borrador guardado. En el servidor y al hidratar es `false`, para que el HTML coincida.
+   */
+  restore: boolean;
+}
+
+interface SessionState {
+  preset: SessionPreset;
+  plan: SessionPlan;
+  /** Lo que se ve viene de un borrador guardado en una visita anterior. */
+  restored: boolean;
+}
+
+const fresh = (): SessionState => ({
+  preset: SESSION_PRESETS[0],
+  plan: { ...SESSION_PRESETS[0].plan },
+  restored: false,
+});
+
+function initialState(restore: boolean): SessionState {
+  const draft = restore ? loadDraft(browserDraftStorage()) : null;
+  const preset = draft && SESSION_PRESETS.find((item) => item.id === draft.presetId);
+  if (!draft || !preset || isPristine(draft)) return fresh();
+  return { preset, plan: draft.plan, restored: true };
 }
 
 /**
  * Registrador de sesión rápida: se elige un bloque, se retoca el reparto si hace falta y un
- * clic lo suma a la semana. El reparto editado es estado local; no toca los datos hasta aplicar.
+ * clic lo suma a la semana. El reparto editado no toca los datos hasta aplicar, pero se guarda
+ * como borrador local en cada cambio para que una recarga no lo pierda.
  */
-export function QuickSession({ disabled, onApply }: QuickSessionProps) {
-  const [preset, setPreset] = useState<SessionPreset>(SESSION_PRESETS[0]);
-  const [plan, setPlan] = useState<SessionPlan>({ ...SESSION_PRESETS[0].plan });
+export function QuickSession({ disabled, onApply, restore }: QuickSessionProps) {
+  const [state, setState] = useState<SessionState>(() => initialState(restore));
+  const { preset, plan, restored } = state;
 
-  const choose = (next: SessionPreset) => {
-    setPreset(next);
-    setPlan({ ...next.plan });
+  /** Cada retoque se guarda al momento: no hay «guardar borrador» que recordar. */
+  const edit = (nextPreset: SessionPreset, nextPlan: SessionPlan) => {
+    setState({ preset: nextPreset, plan: nextPlan, restored });
+    saveDraft(browserDraftStorage(), { presetId: nextPreset.id, plan: nextPlan });
+  };
+
+  const choose = (next: SessionPreset) => edit(next, { ...next.plan });
+  const setPlan = (next: SessionPlan) => edit(preset, next);
+
+  const discard = () => {
+    clearDraft(browserDraftStorage());
+    setState(fresh());
   };
 
   const rows = MUSCLES.filter((muscle) => muscle.id in preset.plan);
@@ -45,6 +85,17 @@ export function QuickSession({ disabled, onApply }: QuickSessionProps) {
       <h2 id="session-title" className="mt-1 text-xl font-semibold">
         Registra un entrenamiento
       </h2>
+
+      {restored && (
+        <div role="status" className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <span className="tag" data-tone="accent">
+            Borrador recuperado
+          </span>
+          <button type="button" className="btn btn-sm" onClick={discard}>
+            Descartar y empezar de cero
+          </button>
+        </div>
+      )}
 
       <div role="group" aria-label="Tipo de sesión" className="mt-4 grid grid-cols-2 gap-2">
         {SESSION_PRESETS.map((option) => (
@@ -87,7 +138,12 @@ export function QuickSession({ disabled, onApply }: QuickSessionProps) {
           type="button"
           className="btn btn-primary"
           disabled={disabled || totals.groups === 0}
-          onClick={() => onApply(plan, `Sesión ${preset.label}: +${formatSets(totals.sets)}`)}
+          onClick={() => {
+            onApply(plan, `Sesión ${preset.label}: +${formatSets(totals.sets)}`);
+            // Sesión registrada: ya no hay borrador que recuperar.
+            clearDraft(browserDraftStorage());
+            setState({ preset, plan, restored: false });
+          }}
         >
           <Dumbbell aria-hidden className="h-4 w-4" />
           Registrar {preset.label}

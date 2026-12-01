@@ -112,6 +112,94 @@ export function exerciseById(id: unknown): Exercise | null {
   return typeof id === "string" ? (BY_ID.get(id) ?? null) : null;
 }
 
+export const EQUIPMENT: readonly Equipment[] = Object.freeze([
+  "barra",
+  "mancuernas",
+  "maquina",
+  "polea",
+  "peso_corporal",
+]);
+
+export const EQUIPMENT_LABELS: Readonly<Record<Equipment, string>> = Object.freeze({
+  barra: "Barra",
+  mancuernas: "Mancuernas",
+  maquina: "Máquina",
+  polea: "Polea",
+  peso_corporal: "Peso corporal",
+});
+
+// ───────────────────────────── Sustituciones ─────────────────────────────
+
+/**
+ * Por qué un ejercicio sirve de sustituto, de mejor a peor:
+ * `pattern` = mismo grupo principal y mismo patrón de movimiento · `group` = mismo grupo
+ * principal con otro patrón · `secondary` = solo trabaja ese grupo de apoyo.
+ */
+export type SubstituteMatch = "pattern" | "group" | "secondary";
+
+export interface Substitute {
+  exercise: Exercise;
+  match: SubstituteMatch;
+}
+
+export interface SubstituteOptions {
+  /** Material que hoy no se puede usar (máquina ocupada, sin barra…). */
+  unavailable?: readonly Equipment[];
+  /** Ejercicios que no deben proponerse (por ejemplo, los ya registrados). */
+  exclude?: readonly ExerciseId[];
+  /** Máximo de propuestas. Por defecto, 4. */
+  limit?: number;
+}
+
+/**
+ * Sustitutos de un ejercicio, sin red y sin modelos: una consulta ordenada sobre el catálogo.
+ *
+ * Primero los que comparten grupo principal y patrón, luego los que solo comparten grupo
+ * principal. Los que únicamente lo trabajan de apoyo se proponen **solo** si no queda ninguno
+ * de los anteriores, y marcados como tales: no dan series directas al grupo. Dentro de cada
+ * nivel va antes el que usa otro material (lo habitual es que el original esté ocupado), luego
+ * el que comparte más grupos secundarios y, a igualdad, el orden del catálogo.
+ */
+export function substitutesFor(id: unknown, options: SubstituteOptions = {}): Substitute[] {
+  const original = exerciseById(id);
+  if (original === null) return [];
+  const unavailable = new Set<Equipment>(options.unavailable ?? []);
+  const excluded = new Set<string>(options.exclude ?? []);
+  const limit = options.limit ?? 4;
+  if (!Number.isInteger(limit) || limit <= 0) return [];
+
+  const usable = EXERCISES.filter(
+    (exercise) =>
+      exercise.id !== original.id && !excluded.has(exercise.id) && !unavailable.has(exercise.equipment),
+  );
+  const shared = (exercise: Exercise) =>
+    exercise.secondaryGroups.filter((group) => original.secondaryGroups.includes(group)).length;
+  const order = new Map(EXERCISES.map((exercise, index) => [exercise.id, index]));
+  const rank = (a: Exercise, b: Exercise) =>
+    Number(a.equipment === original.equipment) - Number(b.equipment === original.equipment) ||
+    shared(b) - shared(a) ||
+    (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0);
+
+  const sameGroup = usable.filter((exercise) => exercise.primaryGroup === original.primaryGroup);
+  const direct: Substitute[] = [
+    ...sameGroup
+      .filter((exercise) => exercise.pattern === original.pattern)
+      .sort(rank)
+      .map((exercise) => ({ exercise, match: "pattern" as const })),
+    ...sameGroup
+      .filter((exercise) => exercise.pattern !== original.pattern)
+      .sort(rank)
+      .map((exercise) => ({ exercise, match: "group" as const })),
+  ];
+  if (direct.length > 0) return direct.slice(0, limit);
+
+  return usable
+    .filter((exercise) => exercise.secondaryGroups.includes(original.primaryGroup))
+    .sort(rank)
+    .slice(0, limit)
+    .map((exercise) => ({ exercise, match: "secondary" as const }));
+}
+
 /** Series físicas de un ejercicio en una semana: enteras, de 1 a este tope. */
 export const EXERCISE_SETS_MAX = 60;
 
