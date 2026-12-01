@@ -1,6 +1,6 @@
 # OpenRep
 
-Seguimiento semanal de **volumen de entrenamiento** y **pilares de salud**, en una sola pantalla y sin cuenta: los datos se quedan en tu navegador.
+Seguimiento semanal de **volumen de entrenamiento** y **pilares de salud**, en una sola pantalla. Funciona sin cuenta, con los datos en tu navegador; si el despliegue tiene base de datos, también con cuenta y el historial en el servidor.
 
 OpenRep es una demo pública de micro-producto: [← Portfolio](https://portfolio.51.170.62.89.sslip.io).
 
@@ -17,6 +17,8 @@ OpenRep es una demo pública de micro-producto: [← Portfolio](https://portfoli
 - **Salud y recuperación.** Seis pilares (Sueño, Nutrición, Hidratación, Pasos, Movilidad, Energía / Recuperación) de 0 a 10, valor actual frente a meta, con radar y barras.
 - **Semanas.** Anterior / actual / siguiente y selector de fecha; cualquier día se normaliza al lunes ISO de su semana según el reloj de `Europe/Madrid`.
 - **Datos demo.** «Cargar semana demo» rellena la semana con datos genéricos inventados; «Empezar en blanco» la vacía. Hay un «Deshacer» para el último cambio.
+- **Cuentas (opcional).** Si el despliegue tiene base de datos, «Entrar» en la cabecera permite crear una cuenta y guardar el historial en el servidor. Al crearla se copian las semanas de ese navegador. Sin base de datos, el botón no aparece y todo sigue en local.
+- **Panel Dev.** Solo para la cuenta propietaria: estado del sistema, cuentas con su nivel y cuota semanal, y flags.
 - **Tema oscuro (por defecto) y claro**, sin parpadeo al cargar.
 
 ## La regla del dominio: `null !== 0`
@@ -67,7 +69,7 @@ npm run dev      # http://localhost:3000
 | Comando            | Qué hace                                                    |
 | ------------------ | ----------------------------------------------------------- |
 | `npm run dev`      | Servidor de desarrollo                                      |
-| `npm test`         | Tests de dominio, ejercicios, persistencia, mapa y contraste (`node:test`) |
+| `npm test`         | Tests de dominio, ejercicios, persistencia, mapa, contraste y servidor (`node:test`) |
 | `npx tsc --noEmit` | Comprobación de tipos                                       |
 | `npx eslint src`   | Lint                                                        |
 | `npm run build`    | Build de producción (`output: "standalone"`)                |
@@ -87,6 +89,10 @@ src/
 │  ├─ training-model.ts       Catálogos, semanas, validación, contabilidad por grupo, sesiones, demo
 │  ├─ training-exercises.ts   Catálogo de ejercicios, sustituciones y motor de intensidades (e1RM, RIR, RPE)
 │  ├─ draft.ts                Borrador local de la sesión rápida (clave aparte, nunca bloquea)
+│  ├─ api-repository.ts       El mismo contrato TrainingRepository contra la API de la cuenta
+│  ├─ quotas.ts               Roles, niveles y cuota semanal (dominio puro)
+│  ├─ server/                 Capa servidor: db (pg o PGlite), redis, crypto, auth, migraciones,
+│  │                          repositorios SQL, manejadores de la API y sus tests de integración
 │  ├─ storage.ts              loadTraining / saveTraining y contrato TrainingRepository
 │  ├─ training-store.ts       Almacén observable para useSyncExternalStore
 │  ├─ training-model.test.ts  Batería principal
@@ -96,6 +102,9 @@ src/
 │  └─ contrast.test.ts        Contraste AA de la paleta en ambos temas
 ├─ components/                Interfaz
 │  ├─ OpenRepApp.tsx          Composición y acciones (único punto que elige repositorio)
+│  ├─ use-session.ts          Sesión en el cliente, llamadas a la API y aviso entre pestañas
+│  ├─ AccountPanel.tsx        Entrar, crear cuenta y cerrar sesión
+│  ├─ DevPanel.tsx            Panel de la cuenta propietaria
 │  ├─ BodyMap.tsx             Siluetas SVG, leyenda y lista de grupos
 │  ├─ body-map-paths.ts       Geometría del maniquí (solo datos)
 │  ├─ MuscleInspector.tsx     Desglose del grupo, ajustes rápidos y entrada directa
@@ -106,6 +115,7 @@ src/
 │  ├─ WeekBar.tsx             Navegación de semanas, demo / en blanco, estado de guardado
 │  └─ Header.tsx, ThemeToggle.tsx, TechPanel.tsx, SummaryStats.tsx, Stepper.tsx
 └─ app/                       layout.tsx, page.tsx, manifest.ts, apple-icon.png, globals.css (tokens de ambos temas)
+   └─ api/                    Rutas finas: cada una delega en un manejador de src/lib/server/api.ts
 ```
 
 ### Persistencia: `TrainingRepository`
@@ -126,7 +136,7 @@ type SaveResult =
   | { ok: false; reason: "blocked" | "unavailable" | "backup-failed" };
 ```
 
-La interfaz solo conoce este contrato. Hoy lo implementa `localStorage` bajo la clave `openrep.v2`:
+La interfaz solo conoce este contrato. Lo implementan dos repositorios: la API de la cuenta (`api-repository.ts`) cuando hay sesión y, sin ella, `localStorage` bajo la clave `openrep.v2`:
 
 ```json
 { "version": 2, "weeks": { "2026-11-30": { "volume": { "pectoral": 12, "abs": 0, "biceps": null }, "goals": { "sueno": { "current": 6, "target": 8 } }, "exercises": { "press_banca": 4 } } } }
@@ -138,13 +148,51 @@ La interfaz solo conoce este contrato. Hoy lo implementa `localStorage` bajo la 
 
 **Migración desde `openrep.v1`.** La versión anterior guardaba seis objetivos de equilibrio (Descanso, Ocio, Trabajo, Ejercicio, Relaciones, Proyectos propios) bajo `openrep.v1`. Mientras no exista `openrep.v2`, OpenRep lee esa clave y trae las series tal cual, con `null` y `0` intactos. Los valores de los objetivos antiguos no se trasladan, porque no tienen un pilar equivalente, y un aviso lo explica. El primer cambio se guarda en `openrep.v2`; `openrep.v1` nunca se escribe ni se borra, así que hace de copia de lo anterior. Por eso el formato anterior nunca bloquea el guardado, ni siquiera si está dañado.
 
-### Evolución planificada
+## Cuentas y servidor
 
-El contrato ya es asíncrono, de modo que cambiar de almacenamiento no toca ni el modelo ni los componentes:
+La capa servidor vive en `src/lib/server/` y sigue la arquitectura de TimeTuck. Es opcional: **sin `DATABASE_URL` la aplicación funciona entera en modo local**, no ofrece cuentas y `/api/auth/me` responde `backendConfigured: false`.
 
-1. **PostgreSQL**: una fila por usuario, semana y grupo, con columnas que admiten `NULL` para conservar la semántica `null !== 0`.
-2. **Redis**: caché de los resúmenes semanales y límite de peticiones.
-3. **Auth**: sesión por usuario; el repositorio pasa a llamar a una API.
+| Variable | Uso |
+| --- | --- |
+| `DATABASE_URL` | Cadena de conexión de PostgreSQL. Sin ella, modo local. El esquema se crea solo al arrancar. |
+| `DATABASE_SSL` | Opcional: `require` o `no-verify`. Sin indicarlo decide la propia cadena de conexión. |
+| `REDIS_URL` | Redis o Valkey para el freno de intentos y el reflejo de la cuota semanal. Sin ella se usa la memoria del proceso. Las sesiones nunca se guardan en caché. |
+| `AUTH_SECRET` | Obligatorio en producción cuando hay base de datos: al menos 16 caracteres y 8 distintos. Cifrará con AES-256-GCM las credenciales de las integraciones de fases posteriores. |
+| `OPENREP_OWNER_EMAIL` | Correo de la cuenta propietaria. Por sí solo no concede nada. |
+| `OPENREP_OWNER_SECRET` | Código de activación del propietario, con las mismas exigencias que `AUTH_SECRET`. Se pide al registrar ese correo. |
+| `OPENREP_PGLITE_DIR` | Solo desarrollo y pruebas, sin `DATABASE_URL`: carpeta de datos de PGlite, o `memory`. |
+
+```bash
+# Probar las cuentas en local sin instalar PostgreSQL
+OPENREP_PGLITE_DIR=memory OPENREP_OWNER_EMAIL=owner@example.test OPENREP_OWNER_SECRET=codigo-local-de-prueba-42 npm run dev
+
+# Pasar la batería de integración contra un PostgreSQL real (la base debe estar vacía)
+OPENREP_TEST_DATABASE_URL=postgres://usuario:clave@localhost:5432/openrep_test npm test
+```
+
+**Cuentas y sesiones.** Contraseñas con scrypt y sal por cuenta. La sesión es un token opaco en una cookie `HttpOnly`, `SameSite=Lax` y `Secure` bajo HTTPS; la base guarda solo su huella SHA-256 y cada petición se valida contra PostgreSQL, así que desactivar una cuenta surte efecto en su siguiente petición. Las escrituras con cabecera `Origin` de otro sitio se rechazan, y la cabecera `X-OpenRep-User` corta la escritura de una pestaña que cree operar para otra cuenta (`409 session_mismatch`). El acceso tiene freno de intentos por dirección y correo.
+
+**Propietario.** El rol `developer` es exclusivo de la cuenta cuyo correo coincide con `OPENREP_OWNER_EMAIL`, y solo si se registró con `OPENREP_OWNER_SECRET` (el correo no se verifica, así que coincidir no basta). El Panel Dev no asciende a nadie ni permite desactivar a la propietaria.
+
+**Datos.** Cada consulta filtra por la cuenta autenticada.
+
+| Tabla | Contenido |
+| --- | --- |
+| `users`, `user_sessions` | Identidad, rol, nivel y límites semanales; sesiones por huella de token |
+| `training_weeks` | Una fila por semana guardada (una semana vaciada a propósito sigue existiendo) |
+| `weekly_muscle_overrides` | Series anotadas a mano por grupo. «Sin dato» es que no hay fila; `0` es descanso explícito |
+| `health_pillars_weekly` | Valor actual y meta de cada pilar; cualquiera de los dos puede ser `NULL` |
+| `weekly_exercise_sets` | Registro semanal por ejercicio (1 a 60) |
+| `quota_usage_weekly` | Consumo de IA y voz por semana (lunes ISO de Madrid) |
+| `feature_flags` | Interruptores de las fases siguientes |
+
+El servidor valida cada semana con el mismo dominio que el navegador y no arregla nada: si una semana trae un valor no válido, rechaza la petición entera. Si dos dispositivos editan la misma semana, gana la última escritura de esa semana.
+
+**Niveles y cuota semanal.** `demo` (Gratis: 3 adaptaciones de IA a la semana, sin voz), `standard` (Premium), `developer` y `unlimited`. La cuota se consume en una sola sentencia SQL, de modo que dos peticiones simultáneas no pueden gastar la misma unidad, y vuelve a empezar cada lunes. Todavía no hay funciones de IA que la gasten: el Panel Dev tiene «Probar IA» y «Probar voz» para verificar los límites.
+
+**API.** `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`, `GET` y `PUT /api/weeks`, `GET /api/health` y, solo para la propietaria, `/api/dev/overview`, `/api/dev/users/:id`, `/api/dev/flags/:key` y `/api/dev/quota-check`.
+
+**Sin conexión.** Si los datos de la cuenta no se pueden cargar, la interfaz no deja editar (para no escribir encima de lo que no ha visto) y ofrece «Reintentar». Si falla un guardado, lo editado sigue en pantalla, se avisa y se reintenta solo al volver la conexión. Cerrar la pestaña antes de eso pierde ese cambio: la cola persistente es de una fase posterior.
 
 ## Accesibilidad y diseño
 
@@ -157,9 +205,9 @@ El contrato ya es asíncrono, de modo que cambiar de almacenamiento no toca ni e
 
 ## Stack
 
-Next.js 16 (App Router, salida `standalone`) · React 19 · TypeScript · Tailwind CSS 4 · `node:test`.
+Next.js 16 (App Router, salida `standalone`) · React 19 · TypeScript · Tailwind CSS 4 · `node:test` · PostgreSQL (`pg`) y Redis (`ioredis`) opcionales, con PGlite solo para desarrollo y pruebas.
 Tipografías: Space Grotesk, Plus Jakarta Sans y JetBrains Mono vía `next/font/google`.
 
 ## Privacidad
 
-OpenRep no tiene servidor de datos, cuentas ni analítica. Todo lo que registras se guarda únicamente en el `localStorage` de tu navegador. La semana demo es genérica e inventada.
+Sin cuenta, todo lo que registras se guarda únicamente en el `localStorage` de tu navegador y no sale de él. Con cuenta, tus semanas se guardan en la base de datos del despliegue, asociadas a tu correo; la contraseña se guarda como hash y el servidor nunca la devuelve. No hay analítica. La semana demo es genérica e inventada.

@@ -16,7 +16,8 @@ function BrandMark() {
   );
 }
 
-export function Header() {
+/** `children`: controles a la derecha, antes del conmutador de tema (el acceso a la cuenta). */
+export function Header({ children }: { children?: React.ReactNode }) {
   return (
     <header className="nav-pill flex items-center gap-2 px-2.5 py-2 sm:gap-3 sm:px-4">
       <div className="flex min-w-0 items-center gap-2">
@@ -26,7 +27,8 @@ export function Header() {
         </span>
       </div>
 
-      <div className="ml-auto flex flex-none items-center">
+      <div className="ml-auto flex flex-none items-center gap-2">
+        {children}
         <ThemeToggle />
       </div>
     </header>

@@ -40,6 +40,11 @@ export interface LoadResult {
   empty: boolean;
   /** `true` si lo leído viene del formato anterior (`LEGACY_STORAGE_KEY`) y aún no se ha guardado. */
   migrated: boolean;
+  /**
+   * `true` si no se pudo leer un repositorio remoto (sin conexión, servidor caído). No es «no hay
+   * datos»: los datos existen pero no se han visto, así que editar encima podría pisarlos.
+   */
+  unavailable?: boolean;
 }
 
 const WARNING_UNREADABLE =

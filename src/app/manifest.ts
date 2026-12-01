@@ -14,7 +14,7 @@ export default function manifest(): MetadataRoute.Manifest {
     name: "OpenRep · Volumen semanal y pilares de salud",
     short_name: "OpenRep",
     description:
-      "Series efectivas por grupo muscular, registro por ejercicio y seis pilares de salud. Sin cuenta: los datos se quedan en tu navegador.",
+      "Series efectivas por grupo muscular, registro por ejercicio y seis pilares de salud. Funciona sin cuenta, con los datos en tu navegador.",
     lang: "es",
     start_url: "/",
     scope: "/",

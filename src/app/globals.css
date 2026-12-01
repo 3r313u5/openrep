@@ -296,6 +296,10 @@ html[data-theme="light"] {
   .chip:hover {
     background: var(--hover-bg);
   }
+  .chip:disabled {
+    border-style: dashed;
+    color: var(--fg-soft);
+  }
   .chip[aria-pressed="true"] {
     border-color: var(--accent-line);
     background: var(--accent-soft);
