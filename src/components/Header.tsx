@@ -1,5 +1,3 @@
-import { ArrowLeft } from "lucide-react";
-
 import { ThemeToggle } from "./ThemeToggle";
 
 export const PORTFOLIO_URL = "https://portfolio.51.170.62.89.sslip.io";
@@ -21,16 +19,6 @@ function BrandMark() {
 export function Header() {
   return (
     <header className="nav-pill flex items-center gap-2 px-2.5 py-2 sm:gap-3 sm:px-4">
-      <a
-        href={PORTFOLIO_URL}
-        className="link inline-flex min-h-9 flex-none items-center gap-1 px-1.5 text-xs font-medium sm:text-sm"
-      >
-        <ArrowLeft aria-hidden className="h-3.5 w-3.5" />
-        Portfolio
-      </a>
-
-      <span aria-hidden className="h-5 w-px flex-none bg-[color:var(--panel-border)]" />
-
       <div className="flex min-w-0 items-center gap-2">
         <BrandMark />
         <span className="font-display truncate text-base font-bold tracking-tight sm:text-lg">

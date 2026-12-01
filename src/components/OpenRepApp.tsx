@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useSyncExternalStore } from "react";
-import { TriangleAlert } from "lucide-react";
+import { Sparkles, TriangleAlert } from "lucide-react";
 
 import { browserStorage, createLocalStorageRepository } from "@/lib/storage";
 import {
@@ -195,8 +195,21 @@ export function OpenRepApp() {
           de volumen y equilibrio. Tus datos no salen de este navegador.
         </p>
         <p>
-          <a className="link underline underline-offset-4" href={PORTFOLIO_URL}>
-            Portfolio
+          <a
+            href={PORTFOLIO_URL}
+            target="_blank"
+            rel="noreferrer"
+            aria-label="Made by DM · Landing page"
+            className="inline-flex items-center gap-1.5 rounded-full border border-[color:var(--panel-border)] bg-[color:var(--field-bg)] px-2.5 py-1 font-mono text-xs text-fg-soft transition-colors hover:border-[color:var(--accent)] hover:text-fg"
+          >
+            <span>Made by</span>
+            <span
+              aria-hidden="true"
+              className="grid h-4 w-4 place-items-center rounded-full bg-gradient-to-br from-sky-400 via-violet-400 to-rose-400 text-slate-950"
+            >
+              <Sparkles className="h-2.5 w-2.5" />
+            </span>
+            <span className="font-semibold text-fg">DM</span>
           </a>
         </p>
       </footer>
