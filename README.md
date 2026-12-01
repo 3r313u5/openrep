@@ -17,7 +17,7 @@ OpenRep es una demo pública de micro-producto: [← Portfolio](https://portfoli
 - **Salud y recuperación.** Seis pilares (Sueño, Nutrición, Hidratación, Pasos, Movilidad, Energía / Recuperación) de 0 a 10, valor actual frente a meta, con radar y barras.
 - **Semanas.** Anterior / actual / siguiente y selector de fecha; cualquier día se normaliza al lunes ISO de su semana según el reloj de `Europe/Madrid`.
 - **Datos demo.** «Cargar semana demo» rellena la semana con datos genéricos inventados; «Empezar en blanco» la vacía. Hay un «Deshacer» para el último cambio.
-- **Cuentas (opcional).** Si el despliegue tiene base de datos, «Entrar» en la cabecera permite crear una cuenta y guardar el historial en el servidor. Al crearla se copian las semanas de ese navegador. Sin base de datos, el botón no aparece y todo sigue en local.
+- **Cuentas (opcional).** Si el despliegue tiene base de datos, la barra superior ofrece «Iniciar sesión» y «Crear cuenta», que se abren en una ventana sobre la página; con sesión, enseña tu cuenta, «Cerrar sesión» y, para la propietaria, «Panel Dev» a un clic. Al crear la cuenta se copian las semanas de ese navegador. Sin base de datos, esos botones no aparecen y todo sigue en local.
 - **Panel Dev.** Solo para la cuenta propietaria: estado del sistema, cuentas con su nivel y cuota semanal, y flags.
 - **Tema oscuro (por defecto) y claro**, sin parpadeo al cargar.
 
@@ -103,7 +103,8 @@ src/
 ├─ components/                Interfaz
 │  ├─ OpenRepApp.tsx          Composición y acciones (único punto que elige repositorio)
 │  ├─ use-session.ts          Sesión en el cliente, llamadas a la API y aviso entre pestañas
-│  ├─ AccountPanel.tsx        Entrar, crear cuenta y cerrar sesión
+│  ├─ AccountPanel.tsx        Ventana de entrar, crear cuenta y ficha de la cuenta
+│  ├─ Modal.tsx               Ventana sobre la página (<dialog> nativo)
 │  ├─ DevPanel.tsx            Panel de la cuenta propietaria
 │  ├─ BodyMap.tsx             Siluetas SVG, leyenda y lista de grupos
 │  ├─ body-map-paths.ts       Geometría del maniquí (solo datos)

@@ -8,6 +8,7 @@ import type { QuotaDecision, QuotaKind, QuotaTier, Role } from "@/lib/quotas";
 import { weekRangeLabel } from "@/lib/training-model";
 
 import { errorText } from "./AccountPanel";
+import { Modal } from "./Modal";
 import { ApiError, api } from "./use-session";
 
 interface DevUser {
@@ -64,7 +65,7 @@ function Health({ name, state }: { name: string; state: { ok: boolean; mode: str
  * los interruptores de funciones. El servidor vuelve a comprobar el permiso en cada petición;
  * ocultar el panel en la interfaz no es la protección.
  */
-export function DevPanel({ selfId }: { selfId: string }) {
+export function DevPanel({ selfId, onClose }: { selfId: string; onClose: () => void }) {
   const [data, setData] = useState<Overview | null>(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -143,19 +144,23 @@ export function DevPanel({ selfId }: { selfId: string }) {
   }
 
   return (
-    <section aria-labelledby="dev-title" className="panel p-4 sm:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p className="label">Solo cuenta propietaria</p>
-          <h2 id="dev-title" className="mt-1 text-xl font-semibold">
-            Panel Dev
-          </h2>
-        </div>
-        <button type="button" className="btn btn-sm" onClick={() => run(async () => "Estado actualizado.")}>
+    <Modal
+      title="Panel Dev"
+      eyebrow="Solo cuenta propietaria"
+      wide
+      onClose={onClose}
+      actions={
+        <button
+          type="button"
+          className="btn btn-sm"
+          aria-label="Actualizar"
+          onClick={() => run(async () => "Estado actualizado.")}
+        >
           <RefreshCw aria-hidden className="h-4 w-4" />
-          Actualizar
+          <span className="hidden sm:inline">Actualizar</span>
         </button>
-      </div>
+      }
+    >
 
       <p role="status" className="mt-3 min-h-5 text-sm text-fg-soft">
         {loading && !data ? "Cargando estado del sistema…" : message}
@@ -338,6 +343,6 @@ export function DevPanel({ selfId }: { selfId: string }) {
           </ul>
         </>
       )}
-    </section>
+    </Modal>
   );
 }
