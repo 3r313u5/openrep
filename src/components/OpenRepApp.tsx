@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState, useSyncExternalStore } from "react";
-import { CircleUserRound, Sparkles, TriangleAlert } from "lucide-react";
+import { CircleUserRound, LogIn, LogOut, Sparkles, TriangleAlert, UserPlus, Wrench } from "lucide-react";
 
 import { createApiRepository } from "@/lib/api-repository";
 import { browserStorage, createLocalStorageRepository } from "@/lib/storage";
@@ -31,7 +31,8 @@ import type {
 import { INITIAL_STATE, createTrainingStore } from "@/lib/training-store";
 import type { TrainingStore } from "@/lib/training-store";
 
-import { AccountPanel } from "./AccountPanel";
+import { AccountPanel, errorText } from "./AccountPanel";
+import type { AuthMode } from "./AccountPanel";
 import { BalancePanel } from "./BalancePanel";
 import { BodyMap } from "./BodyMap";
 import { DevPanel } from "./DevPanel";
@@ -43,7 +44,7 @@ import { StrengthCalculator } from "./StrengthCalculator";
 import { SummaryStats } from "./SummaryStats";
 import { TechPanel } from "./TechPanel";
 import { WeekBar } from "./WeekBar";
-import { api, useSession } from "./use-session";
+import { api, signOut, useSession } from "./use-session";
 import type { Session } from "./use-session";
 
 /**
@@ -129,8 +130,9 @@ function Workspace({ store, session, accountNotice, onAccountNotice }: Workspace
   const [mode, setMode] = useState<VolumeMode>("direct");
   const [undo, setUndo] = useState<UndoStep | null>(null);
   const [announcement, setAnnouncement] = useState("");
-  const [accountOpen, setAccountOpen] = useState(false);
-  const [devOpen, setDevOpen] = useState(false);
+  // Ventana abierta desde la barra: entrar, crear cuenta, la ficha de la cuenta o el Panel Dev.
+  const [dialog, setDialog] = useState<AuthMode | "account" | "dev" | null>(null);
+  const [leaving, setLeaving] = useState(false);
 
   const weekKey = pickedWeek ?? currentWeek;
   const ready = state.ready && weekKey !== null;
@@ -186,6 +188,22 @@ function Workspace({ store, session, accountNotice, onAccountNotice }: Workspace
     setUndo(null);
   };
 
+  const openDialog = (next: AuthMode | "account" | "dev") => {
+    setDialog(next);
+    onAccountNotice("");
+  };
+
+  const leave = async () => {
+    setLeaving(true);
+    try {
+      await signOut();
+      onAccountNotice("Sesión cerrada. Ves los datos de este navegador.");
+    } catch (reason) {
+      onAccountNotice(errorText(reason));
+      setLeaving(false);
+    }
+  };
+
   const place = user ? "tu cuenta" : "este navegador";
   const status: { text: string; tone: "soft" | "ok" | "warn" } = state.offline && !state.ready
     ? { text: "Sin conexión con tu cuenta", tone: "warn" }
@@ -205,41 +223,93 @@ function Workspace({ store, session, accountNotice, onAccountNotice }: Workspace
     <div className="mx-auto w-full max-w-6xl px-3 pb-16 pt-3 sm:px-6 sm:pt-5">
       <Header>
         {/* Sin servidor de datos no hay cuentas: la cabecera queda como en la demo local. */}
-        {session.backendConfigured && (
-          <button
-            type="button"
-            className="btn btn-sm max-w-[9.5rem]"
-            aria-expanded={accountOpen}
-            aria-controls="account-area"
-            onClick={() => {
-              setAccountOpen(!accountOpen);
-              onAccountNotice("");
-            }}
-          >
-            <CircleUserRound aria-hidden className="h-4 w-4 flex-none" />
-            <span className="truncate">{user ? user.displayName : "Entrar"}</span>
-          </button>
+        {session.status === "ready" && session.backendConfigured && (
+          <nav aria-label="Cuenta" className="flex min-w-0 items-center gap-1 sm:gap-2">
+            {user ? (
+              <>
+                {user.role === "developer" && (
+                  <button
+                    type="button"
+                    className="btn btn-sm bar-btn"
+                    aria-label="Panel Dev"
+                    title="Panel Dev"
+                    onClick={() => openDialog("dev")}
+                  >
+                    <Wrench aria-hidden className="h-4 w-4 flex-none" />
+                    <span className="hidden sm:inline">Panel Dev</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-sm bar-btn max-w-[9.5rem]"
+                  aria-label={`Tu cuenta: ${user.displayName}`}
+                  title={user.email}
+                  onClick={() => openDialog("account")}
+                >
+                  <CircleUserRound aria-hidden className="h-4 w-4 flex-none" />
+                  <span className="hidden truncate sm:inline">{user.displayName}</span>
+                </button>
+                {/* En pantallas muy estrechas se sale desde la ficha de la cuenta. */}
+                <button
+                  type="button"
+                  className="btn btn-sm bar-btn max-[22.49rem]:hidden"
+                  aria-label="Cerrar sesión"
+                  title="Cerrar sesión"
+                  disabled={leaving}
+                  onClick={leave}
+                >
+                  <LogOut aria-hidden className="h-4 w-4 flex-none" />
+                  <span className="hidden lg:inline">Cerrar sesión</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-sm bar-btn"
+                  aria-label="Iniciar sesión"
+                  title="Iniciar sesión"
+                  onClick={() => openDialog("login")}
+                >
+                  <LogIn aria-hidden className="h-4 w-4 flex-none" />
+                  <span className="hidden sm:inline">Iniciar sesión</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm bar-btn btn-primary"
+                  aria-label="Crear cuenta"
+                  title="Crear cuenta"
+                  onClick={() => openDialog("register")}
+                >
+                  {/* En móvil no caben icono y texto junto a la marca: por debajo de 380 px
+                      queda el icono y, desde ahí hasta 640 px, el texto. */}
+                  <UserPlus aria-hidden className="h-4 w-4 flex-none min-[23.75rem]:max-sm:hidden" />
+                  <span className="hidden min-[23.75rem]:inline">Crear cuenta</span>
+                </button>
+              </>
+            )}
+          </nav>
         )}
       </Header>
 
-      <div id="account-area" className="mt-4 space-y-4 empty:hidden sm:space-y-5">
-        {session.backendConfigured && accountOpen && (
-          <AccountPanel
-            user={user}
-            loadLocal={() => localRepository.load()}
-            devOpen={devOpen}
-            onToggleDev={() => setDevOpen(!devOpen)}
-            onNotice={onAccountNotice}
-            onClose={() => setAccountOpen(false)}
-          />
-        )}
-        {accountNotice && (
-          <p role="status" className="px-1 text-sm text-fg-soft">
-            {accountNotice}
-          </p>
-        )}
-        {user?.role === "developer" && devOpen && <DevPanel selfId={user.id} />}
-      </div>
+      {accountNotice && (
+        <p role="status" className="mt-4 px-1 text-sm text-fg-soft">
+          {accountNotice}
+        </p>
+      )}
+
+      {session.backendConfigured && dialog !== null && dialog !== "dev" && (
+        <AccountPanel
+          user={user}
+          initialMode={dialog === "register" ? "register" : "login"}
+          loadLocal={() => localRepository.load()}
+          onNotice={onAccountNotice}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "dev" && user?.role === "developer" && (
+        <DevPanel selfId={user.id} onClose={() => setDialog(null)} />
+      )}
 
       <main className="mt-8 space-y-4 sm:mt-12 sm:space-y-5">
         <section className="px-1 pb-2 sm:pb-4">

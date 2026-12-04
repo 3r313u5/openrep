@@ -2,15 +2,16 @@
 
 import { useId, useState } from "react";
 import type { FormEvent } from "react";
-import { LogIn, LogOut, UserPlus, Wrench } from "lucide-react";
+import { LogIn, LogOut, UserPlus } from "lucide-react";
 
 import { TIER_LABELS } from "@/lib/quotas";
 import type { LoadResult } from "@/lib/storage";
 
+import { Modal } from "./Modal";
 import { ApiError, api, signIn, signOut, signUp } from "./use-session";
 import type { SessionUser } from "./use-session";
 
-type Mode = "login" | "register";
+export type AuthMode = "login" | "register";
 
 /** Mensaje para la persona a partir de cualquier fallo de la API. */
 export function errorText(reason: unknown): string {
@@ -21,20 +22,20 @@ export function errorText(reason: unknown): string {
 
 interface AccountPanelProps {
   user: SessionUser | null;
+  /** Con qué pestaña se abre el formulario cuando no hay sesión. */
+  initialMode?: AuthMode;
   /** Lee lo guardado en este navegador, para llevarlo a una cuenta recién creada. */
   loadLocal: () => Promise<LoadResult>;
-  devOpen: boolean;
-  onToggleDev: () => void;
   onNotice: (message: string) => void;
   onClose: () => void;
 }
 
 /**
- * Acceso a la cuenta. Sin sesión, enseña el formulario de entrar o crear cuenta; con sesión,
+ * Ventana de la cuenta. Sin sesión, enseña el formulario de entrar o crear cuenta; con sesión,
  * quién eres, tu nivel y cómo salir. Solo se monta cuando el despliegue tiene servidor de datos.
  */
-export function AccountPanel({ user, loadLocal, devOpen, onToggleDev, onNotice, onClose }: AccountPanelProps) {
-  const [mode, setMode] = useState<Mode>("login");
+export function AccountPanel({ user, initialMode = "login", loadLocal, onNotice, onClose }: AccountPanelProps) {
+  const [mode, setMode] = useState<AuthMode>(initialMode);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const ids = useId();
@@ -88,15 +89,9 @@ export function AccountPanel({ user, loadLocal, devOpen, onToggleDev, onNotice, 
 
   if (user) {
     return (
-      <section aria-labelledby={`${ids}-title`} className="panel p-4 sm:p-6">
-        <p className="label">Tu cuenta</p>
+      <Modal title={user.displayName} eyebrow="Tu cuenta" onClose={onClose}>
         <div className="mt-1 flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0">
-            <h2 id={`${ids}-title`} className="truncate text-xl font-semibold">
-              {user.displayName}
-            </h2>
-            <p className="truncate text-sm text-fg-soft">{user.email}</p>
-          </div>
+          <p className="min-w-0 truncate text-sm text-fg-soft">{user.email}</p>
           <span className="tag" data-tone="accent">
             {user.role === "developer" ? "Propietario" : TIER_LABELS[user.aiQuotaTier]}
           </span>
@@ -110,13 +105,10 @@ export function AccountPanel({ user, loadLocal, devOpen, onToggleDev, onNotice, 
             {error}
           </p>
         )}
-        <div className="mt-4 flex flex-wrap gap-2">
-          {user.role === "developer" && (
-            <button type="button" className="btn" aria-pressed={devOpen} onClick={onToggleDev}>
-              <Wrench aria-hidden className="h-4 w-4" />
-              {devOpen ? "Ocultar Panel Dev" : "Abrir Panel Dev"}
-            </button>
-          )}
+        <div className="mt-4 flex flex-wrap justify-end gap-2">
+          <button type="button" className="btn" onClick={onClose}>
+            Cerrar
+          </button>
           <button
             type="button"
             className="btn"
@@ -137,28 +129,40 @@ export function AccountPanel({ user, loadLocal, devOpen, onToggleDev, onNotice, 
             Cerrar sesión
           </button>
         </div>
-      </section>
+      </Modal>
     );
   }
 
   return (
-    <section aria-labelledby={`${ids}-title`} className="panel p-4 sm:p-6">
-      <p className="label">Cuenta</p>
-      <h2 id={`${ids}-title`} className="mt-1 text-xl font-semibold">
-        {register ? "Crea tu cuenta" : "Entra en tu cuenta"}
-      </h2>
+    <Modal title={register ? "Crear cuenta" : "Iniciar sesión"} eyebrow="Cuenta" onClose={onClose}>
       <p className="mt-2 text-sm text-fg-soft">
         Sin cuenta todo sigue funcionando en este navegador. Con cuenta, tu historial se guarda en
         el servidor y lo ves desde cualquier dispositivo.
       </p>
 
-      <form className="mt-4 max-w-md space-y-3" onSubmit={submit} onChange={() => setError("")}>
+      <form className="mt-4 space-y-3" onSubmit={submit} onChange={() => setError("")}>
         <div role="group" aria-label="Tipo de acceso" className="grid grid-cols-2 gap-2">
-          <button type="button" className="chip justify-center" aria-pressed={!register} onClick={() => setMode("login")}>
+          <button
+            type="button"
+            className="chip justify-center"
+            aria-pressed={!register}
+            onClick={() => {
+              setMode("login");
+              setError("");
+            }}
+          >
             <LogIn aria-hidden className="h-4 w-4" />
             Tengo cuenta
           </button>
-          <button type="button" className="chip justify-center" aria-pressed={register} onClick={() => setMode("register")}>
+          <button
+            type="button"
+            className="chip justify-center"
+            aria-pressed={register}
+            onClick={() => {
+              setMode("register");
+              setError("");
+            }}
+          >
             <UserPlus aria-hidden className="h-4 w-4" />
             Cuenta nueva
           </button>
@@ -182,6 +186,7 @@ export function AccountPanel({ user, loadLocal, devOpen, onToggleDev, onNotice, 
             type="email"
             className="field mt-2"
             required
+            data-autofocus
             maxLength={254}
             autoComplete="email"
           />
@@ -245,6 +250,6 @@ export function AccountPanel({ user, loadLocal, devOpen, onToggleDev, onNotice, 
           </button>
         </div>
       </form>
-    </section>
+    </Modal>
   );
 }
