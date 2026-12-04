@@ -20,7 +20,7 @@
     "Capa servidor multiusuario en PostgreSQL y Redis/Valkey con sesiones validadas sin caché, X-OpenRep-User, cuota semanal atómica y Panel Dev (modo demo sin cuenta intacto)."
   ],
   "nextUp": [
-    "Fase 2: sesión en vivo móvil-first (1 toque + temporizador + Wake Lock), nutrición por anclas y puente API directo con TimeTuck + exportación .ics.",
+    "Fase 2 en desarrollo: sesión en vivo para móvil implementada en local. Quedan nutrición por anclas, integración con TimeTuck y exportación .ics.",
     "Fases 3–4: entrevista guiada de 9 bloques, cápsula HUD voz/texto, HealthConnector (Oura, Fitbit, móvil) y cola offline persistente en IndexedDB."
   ],
   "highlights": [

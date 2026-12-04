@@ -435,13 +435,33 @@ const sumKnown = (...values: Reading[]): Reading => {
   return known.length === 0 ? null : known.reduce((sum, value) => sum + value, 0);
 };
 
-/** Desglose de los 15 grupos para una semana. No muta la entrada. */
-export function muscleAccounts(week: WeekData): Record<MuscleId, MuscleAccount> {
+/**
+ * Series físicas por ejercicio que llegan de otra fuente que la semana (las sesiones en vivo).
+ * Enteros mayores que 0 y **sin tope**: no sustituyen a `week.exercises`, se suman a él al leer.
+ */
+export type ExerciseCounts = Partial<Record<ExerciseId, number>>;
+
+/** Series de sesión válidas (entero > 0, sin tope) o `null`: lo no válido no cuenta, nunca es 0. */
+function sessionSets(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+/**
+ * Desglose de los 15 grupos para una semana. No muta la entrada.
+ * Las series de `sessions` se suman a las de `week.exercises` como series físicas más; sin
+ * `sessions` el resultado es idéntico al de la semana sola.
+ */
+export function muscleAccounts(
+  week: WeekData,
+  sessions: ExerciseCounts = {},
+): Record<MuscleId, MuscleAccount> {
   const primary = new Map<MuscleId, number>();
   const secondary = new Map<MuscleId, number>();
   for (const exercise of EXERCISES) {
-    const sets = exerciseSets(week.exercises[exercise.id]);
-    if (sets === null) continue;
+    const fromWeek = exerciseSets(week.exercises[exercise.id]);
+    const fromSessions = sessionSets(sessions[exercise.id]);
+    if (fromWeek === null && fromSessions === null) continue;
+    const sets = (fromWeek ?? 0) + (fromSessions ?? 0);
     primary.set(exercise.primaryGroup, (primary.get(exercise.primaryGroup) ?? 0) + sets);
     for (const group of exercise.secondaryGroups) {
       secondary.set(group, (secondary.get(group) ?? 0) + sets);
@@ -467,8 +487,8 @@ export function muscleAccounts(week: WeekData): Record<MuscleId, MuscleAccount> 
 }
 
 /** Volumen por grupo según la vista elegida: el que pinta el mapa. */
-export function volumeFor(week: WeekData, mode: VolumeMode): Volume {
-  const accounts = muscleAccounts(week);
+export function volumeFor(week: WeekData, mode: VolumeMode, sessions: ExerciseCounts = {}): Volume {
+  const accounts = muscleAccounts(week, sessions);
   return Object.fromEntries(
     MUSCLES.map(({ id }) => [id, mode === "direct" ? accounts[id].direct : accounts[id].countable]),
   ) as Volume;

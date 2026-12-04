@@ -1,9 +1,16 @@
 "use client";
 
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { CircleUserRound, LogIn, LogOut, Sparkles, TriangleAlert, UserPlus, Wrench } from "lucide-react";
 
 import { createApiRepository } from "@/lib/api-repository";
+import { browserLiveStorage } from "@/lib/live-draft";
+import { INITIAL_LIVE_STATE, createLiveController } from "@/lib/live-controller";
+import type { LiveController } from "@/lib/live-controller";
+import { exerciseLogFromSessions } from "@/lib/live-session";
+import type { DraftScope } from "@/lib/live-session";
+import { createApiSessionRepository } from "@/lib/session-api-repository";
+import { createLocalSessionRepository } from "@/lib/session-repository";
 import { browserStorage, createLocalStorageRepository } from "@/lib/storage";
 import type { ExerciseId } from "@/lib/training-exercises";
 import {
@@ -38,6 +45,8 @@ import { BodyMap } from "./BodyMap";
 import { DevPanel } from "./DevPanel";
 import { ExercisePanel } from "./ExercisePanel";
 import { Header, PORTFOLIO_URL } from "./Header";
+import { LiveSession } from "./LiveSession";
+import type { LiveSessionState } from "./live/types";
 import { MuscleInspector } from "./MuscleInspector";
 import { QuickSession } from "./QuickSession";
 import { StrengthCalculator } from "./StrengthCalculator";
@@ -54,6 +63,8 @@ import type { Session } from "./use-session";
  */
 const localRepository = createLocalStorageRepository(browserStorage);
 const localStore = createTrainingStore(localRepository);
+/** Sesiones en vivo terminadas sin cuenta: viven en `openrep.sessions.v1`, aparte de las semanas. */
+const localSessionRepository = createLocalSessionRepository(browserStorage);
 
 /** Mientras no se sabe si hay sesión no se enseña ningún dato: ni los locales ni los de la cuenta. */
 const pendingStore: TrainingStore = {
@@ -93,6 +104,21 @@ export function OpenRepApp() {
     [userId],
   );
   const store = session.status === "loading" ? pendingStore : (accountStore ?? localStore);
+  // Un controlador de sesión en vivo por ámbito (`local` o `u:<id>`), igual que el almacén de la
+  // cuenta. Cada petición de una cuenta declara su id (`as`): una sesión guardada pertenece al
+  // ámbito que la inició aunque la cookie o la cuenta actual de esta pestaña cambien después. El
+  // borrador de una cuenta queda en su clave al salir y solo esa cuenta lo vuelve a ver.
+  const liveLoading = session.status === "loading";
+  const live = useMemo<LiveController | null>(() => {
+    if (liveLoading) return null;
+    const scope: DraftScope = userId ? `u:${userId}` : "local";
+    const repository = userId
+      ? createApiSessionRepository(<T,>(path: string, init?: { method?: string; body?: unknown }) =>
+          api<T>(path, { ...init, as: userId }),
+        )
+      : localSessionRepository;
+    return createLiveController({ scope, storage: browserLiveStorage(), repository });
+  }, [liveLoading, userId]);
   // Vive fuera del espacio de trabajo para sobrevivir al cambio de cuenta que anuncia.
   const [accountNotice, setAccountNotice] = useState("");
   // La clave monta de nuevo el espacio de trabajo al entrar o salir de una cuenta: semana
@@ -101,6 +127,7 @@ export function OpenRepApp() {
     <Workspace
       key={userId ?? "local"}
       store={store}
+      live={live}
       session={session}
       accountNotice={accountNotice}
       onAccountNotice={setAccountNotice}
@@ -110,15 +137,24 @@ export function OpenRepApp() {
 
 interface WorkspaceProps {
   store: TrainingStore;
+  /** `null` mientras no se sabe si hay sesión: no se enseña ninguna sesión en vivo. */
+  live: LiveController | null;
   session: Session;
   /** Resultado de la última acción de cuenta (entrar, crear, salir), para enseñarlo. */
   accountNotice: string;
   onAccountNotice: (message: string) => void;
 }
 
-function Workspace({ store, session, accountNotice, onAccountNotice }: WorkspaceProps) {
+const readInitialLive = () => INITIAL_LIVE_STATE;
+
+function Workspace({ store, live: controller, session, accountNotice, onAccountNotice }: WorkspaceProps) {
   const { user } = session;
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
+  const live = useSyncExternalStore(
+    controller?.subscribe ?? subscribeToNothing,
+    controller?.getSnapshot ?? readInitialLive,
+    controller?.getServerSnapshot ?? readInitialLive,
+  );
   const currentWeek = useSyncExternalStore<string | null>(
     subscribeToNothing,
     readCurrentWeek,
@@ -136,45 +172,67 @@ function Workspace({ store, session, accountNotice, onAccountNotice }: Workspace
 
   const weekKey = pickedWeek ?? currentWeek;
   const ready = state.ready && weekKey !== null;
+  // La semana que se mira es también la de las sesiones que suma el mapa.
+  useEffect(() => {
+    if (controller && weekKey) void controller.showWeek(weekKey);
+  }, [controller, weekKey]);
   const stored = weekKey ? state.weeks[weekKey] : undefined;
-  // Primera visita: se enseña una semana demo sin guardarla; se guarda al primer cambio.
-  const showingDemo = ready && !stored && state.firstVisit && weekKey === currentWeek;
+  // Primera visita: el mapa y el resumen enseñan una semana demo, indicada como ejemplo y sin
+  // guardarla. Una semana con sesiones nunca se enseña como demo (I9): hay que haber leído las
+  // sesiones y que no haya ninguna.
+  const showingDemo =
+    ready &&
+    !stored &&
+    state.firstVisit &&
+    weekKey === currentWeek &&
+    live.sessionsReady &&
+    live.weekSessions.length === 0;
   const week = stored ?? (showingDemo ? DEMO_WEEK : EMPTY_WEEK);
-  const accounts = muscleAccounts(week);
+  // Lo que se edita, lo que enseñan los controles que lo editan (inspector, ejercicios y pilares) y
+  // lo que restaura «Deshacer» es la semana guardada o una vacía; nunca la demo, que solo se ve en el
+  // mapa y el resumen. Así la primera pulsación guarda lo que el control enseña (+1 sobre vacío = 1)
+  // y no arrastra datos de ejemplo. Cargar la demo a propósito (`onDemo`) sí la guarda.
+  const base = stored ?? EMPTY_WEEK;
+  // Tres fuentes independientes que se suman al leer: lo anotado a mano, el registro semanal por
+  // ejercicio y las sesiones en vivo terminadas. Ninguna escribe en las otras (I5, I6).
+  const sessionCounts = exerciseLogFromSessions(live.weekSessions);
   // Los totales son siempre de series directas: cada serie física cuenta una sola vez, se mire
   // el mapa como se mire. La vista «Total contable» solo cambia el mapa.
-  const summary = volumeSummary(volumeFor(week, "direct"));
-  const mapVolume = volumeFor(week, mode);
+  const summary = volumeSummary(volumeFor(week, "direct", sessionCounts));
+  const mapVolume = volumeFor(week, mode, sessionCounts);
   const mapMax = mode === "direct" ? summary.max : volumeSummary(mapVolume).max;
+  // El inspector edita la base: su desglose y su escala salen de ella, no de la vista de ejemplo.
+  const accounts = muscleAccounts(base, sessionCounts);
+  const baseMax = showingDemo ? volumeSummary(volumeFor(base, "direct", sessionCounts)).max : summary.max;
   const muscle = MUSCLES.find((item) => item.id === selected) ?? MUSCLES[0];
 
   const commit = (next: WeekData, label: string) => {
     if (!ready || !weekKey) return;
-    setUndo({ weekKey, week, label });
+    setUndo({ weekKey, week: base, label });
     store.setWeek(weekKey, next);
     setAnnouncement(label);
   };
 
   const setVolume = (id: MuscleId, value: Reading, label: string) =>
-    commit({ ...week, volume: { ...week.volume, [id]: value } }, label);
+    commit({ ...base, volume: { ...base.volume, [id]: value } }, label);
 
   const setGoal = (id: GoalId, field: keyof GoalEntry, value: Reading) =>
     commit(
-      { ...week, goals: { ...week.goals, [id]: { ...week.goals[id], [field]: value } } },
+      { ...base, goals: { ...base.goals, [id]: { ...base.goals[id], [field]: value } } },
       `Pilar actualizado (${GOAL_FIELD_LABEL[field]})`,
     );
 
   const applyPlan = (plan: SessionPlan, label: string) =>
-    commit({ ...week, volume: applySession(week.volume, plan) }, label);
+    commit({ ...base, volume: applySession(base.volume, plan) }, label);
 
   const addExercise = (id: ExerciseId, sets: number, label: string) =>
-    commit({ ...week, exercises: addExerciseSets(week.exercises, id, sets) }, label);
+    commit({ ...base, exercises: addExerciseSets(base.exercises, id, sets) }, label);
 
   const setExercise = (id: ExerciseId, sets: Reading, label: string) =>
-    commit({ ...week, exercises: setExerciseSets(week.exercises, id, sets) }, label);
+    commit({ ...base, exercises: setExerciseSets(base.exercises, id, sets) }, label);
 
   const swapExercise = (from: ExerciseId, to: ExerciseId, label: string) =>
-    commit({ ...week, exercises: replaceExercise(week.exercises, from, to) }, label);
+    commit({ ...base, exercises: replaceExercise(base.exercises, from, to) }, label);
 
   const undoLast = () => {
     if (!undo) return;
@@ -204,6 +262,10 @@ function Workspace({ store, session, accountNotice, onAccountNotice }: Workspace
     }
   };
 
+  // El controlador de P2 ya cumple el contrato de la interfaz (`live/types.ts`): el estado solo
+  // cambia el aviso vacío por `null`.
+  const liveState: LiveSessionState = { ...live, message: live.message === "" ? null : live.message };
+
   const place = user ? "tu cuenta" : "este navegador";
   const status: { text: string; tone: "soft" | "ok" | "warn" } = state.offline && !state.ready
     ? { text: "Sin conexión con tu cuenta", tone: "warn" }
@@ -214,7 +276,7 @@ function Workspace({ store, session, accountNotice, onAccountNotice }: Workspace
         : state.save === "failed"
           ? { text: `No se pudo guardar en ${place}`, tone: "warn" }
           : showingDemo
-            ? { text: "Semana demo: se guardará cuando cambies algo", tone: "soft" }
+            ? { text: "Ejemplo en el mapa: tus cambios empiezan en blanco", tone: "soft" }
             : state.save === "saved"
               ? { text: `Guardado en ${place}`, tone: "ok" }
               : { text: `Datos de ${place}`, tone: "soft" };
@@ -303,6 +365,7 @@ function Workspace({ store, session, accountNotice, onAccountNotice }: Workspace
           user={user}
           initialMode={dialog === "register" ? "register" : "login"}
           loadLocal={() => localRepository.load()}
+          loadLocalSessions={() => localSessionRepository.exportCompleted()}
           onNotice={onAccountNotice}
           onClose={() => setDialog(null)}
         />
@@ -340,6 +403,17 @@ function Workspace({ store, session, accountNotice, onAccountNotice }: Workspace
           onUndo={undoLast}
         />
 
+        {/* Debajo de la barra de semanas: es lo primero que se usa en el móvil. */}
+        {controller && (
+          <LiveSession state={liveState} actions={controller} />
+        )}
+
+        {live.sessionsOffline && (
+          <p role="status" className="notice p-4 text-sm">
+            El mapa no incluye tus sesiones en vivo hasta que vuelva la conexión.
+          </p>
+        )}
+
         {state.warning && (
           <div role="alert" className="notice flex flex-wrap items-center gap-3 p-4">
             <TriangleAlert aria-hidden className="notice-title h-5 w-5 flex-none" />
@@ -369,6 +443,14 @@ function Workspace({ store, session, accountNotice, onAccountNotice }: Workspace
           </div>
         )}
 
+        {showingDemo && (
+          <p className="notice p-4 text-sm">
+            <span className="notice-title font-semibold">Vista de ejemplo.</span> El resumen y el mapa
+            enseñan una semana demo que no está guardada. Lo que anotes abajo empieza en una semana en
+            blanco; para editar la demo, pulsa «Cargar semana demo».
+          </p>
+        )}
+
         <SummaryStats summary={summary} />
 
         <div className="grid gap-4 sm:gap-5 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)] lg:items-start">
@@ -383,9 +465,9 @@ function Workspace({ store, session, accountNotice, onAccountNotice }: Workspace
           <div className="space-y-4 sm:space-y-5">
             <MuscleInspector
               muscle={muscle}
-              value={week.volume[muscle.id]}
+              value={base.volume[muscle.id]}
               account={accounts[muscle.id]}
-              max={summary.max}
+              max={baseMax}
               disabled={!ready}
               onSet={(value, label) => setVolume(muscle.id, value, label)}
             />
@@ -401,7 +483,7 @@ function Workspace({ store, session, accountNotice, onAccountNotice }: Workspace
 
         <div className="grid gap-4 sm:gap-5 lg:grid-cols-2 lg:items-start">
           <ExercisePanel
-            exercises={week.exercises}
+            exercises={base.exercises}
             disabled={!ready}
             onAdd={addExercise}
             onSet={setExercise}
@@ -410,7 +492,7 @@ function Workspace({ store, session, accountNotice, onAccountNotice }: Workspace
           <StrengthCalculator />
         </div>
 
-        <BalancePanel goals={week.goals} disabled={!ready} onSet={setGoal} />
+        <BalancePanel goals={base.goals} disabled={!ready} onSet={setGoal} />
       </main>
 
       <footer className="mt-10 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-1 text-sm text-fg-soft">
