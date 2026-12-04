@@ -1,9 +1,16 @@
 "use client";
 
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { CircleUserRound, LogIn, LogOut, Sparkles, TriangleAlert, UserPlus, Wrench } from "lucide-react";
 
 import { createApiRepository } from "@/lib/api-repository";
+import { browserLiveStorage } from "@/lib/live-draft";
+import { INITIAL_LIVE_STATE, createLiveController } from "@/lib/live-controller";
+import type { LiveController } from "@/lib/live-controller";
+import { exerciseLogFromSessions } from "@/lib/live-session";
+import type { DraftScope } from "@/lib/live-session";
+import { createApiSessionRepository } from "@/lib/session-api-repository";
+import { createLocalSessionRepository } from "@/lib/session-repository";
 import { browserStorage, createLocalStorageRepository } from "@/lib/storage";
 import type { ExerciseId } from "@/lib/training-exercises";
 import {
@@ -38,6 +45,8 @@ import { BodyMap } from "./BodyMap";
 import { DevPanel } from "./DevPanel";
 import { ExercisePanel } from "./ExercisePanel";
 import { Header, PORTFOLIO_URL } from "./Header";
+import { LiveSession } from "./LiveSession";
+import type { LiveSessionState } from "./live/types";
 import { MuscleInspector } from "./MuscleInspector";
 import { QuickSession } from "./QuickSession";
 import { StrengthCalculator } from "./StrengthCalculator";
@@ -54,6 +63,8 @@ import type { Session } from "./use-session";
  */
 const localRepository = createLocalStorageRepository(browserStorage);
 const localStore = createTrainingStore(localRepository);
+/** Sesiones en vivo terminadas sin cuenta: viven en `openrep.sessions.v1`, aparte de las semanas. */
+const localSessionRepository = createLocalSessionRepository(browserStorage);
 
 /** Mientras no se sabe si hay sesión no se enseña ningún dato: ni los locales ni los de la cuenta. */
 const pendingStore: TrainingStore = {
@@ -93,6 +104,21 @@ export function OpenRepApp() {
     [userId],
   );
   const store = session.status === "loading" ? pendingStore : (accountStore ?? localStore);
+  // Un controlador de sesión en vivo por ámbito (`local` o `u:<id>`), igual que el almacén de la
+  // cuenta. Cada petición de una cuenta declara su id (`as`): una sesión guardada pertenece al
+  // ámbito que la inició aunque la cookie o la cuenta actual de esta pestaña cambien después. El
+  // borrador de una cuenta queda en su clave al salir y solo esa cuenta lo vuelve a ver.
+  const liveLoading = session.status === "loading";
+  const live = useMemo<LiveController | null>(() => {
+    if (liveLoading) return null;
+    const scope: DraftScope = userId ? `u:${userId}` : "local";
+    const repository = userId
+      ? createApiSessionRepository(<T,>(path: string, init?: { method?: string; body?: unknown }) =>
+          api<T>(path, { ...init, as: userId }),
+        )
+      : localSessionRepository;
+    return createLiveController({ scope, storage: browserLiveStorage(), repository });
+  }, [liveLoading, userId]);
   // Vive fuera del espacio de trabajo para sobrevivir al cambio de cuenta que anuncia.
   const [accountNotice, setAccountNotice] = useState("");
   // La clave monta de nuevo el espacio de trabajo al entrar o salir de una cuenta: semana
@@ -101,6 +127,7 @@ export function OpenRepApp() {
     <Workspace
       key={userId ?? "local"}
       store={store}
+      live={live}
       session={session}
       accountNotice={accountNotice}
       onAccountNotice={setAccountNotice}
@@ -110,15 +137,24 @@ export function OpenRepApp() {
 
 interface WorkspaceProps {
   store: TrainingStore;
+  /** `null` mientras no se sabe si hay sesión: no se enseña ninguna sesión en vivo. */
+  live: LiveController | null;
   session: Session;
   /** Resultado de la última acción de cuenta (entrar, crear, salir), para enseñarlo. */
   accountNotice: string;
   onAccountNotice: (message: string) => void;
 }
 
-function Workspace({ store, session, accountNotice, onAccountNotice }: WorkspaceProps) {
+const readInitialLive = () => INITIAL_LIVE_STATE;
+
+function Workspace({ store, live: controller, session, accountNotice, onAccountNotice }: WorkspaceProps) {
   const { user } = session;
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
+  const live = useSyncExternalStore(
+    controller?.subscribe ?? subscribeToNothing,
+    controller?.getSnapshot ?? readInitialLive,
+    controller?.getServerSnapshot ?? readInitialLive,
+  );
   const currentWeek = useSyncExternalStore<string | null>(
     subscribeToNothing,
     readCurrentWeek,
@@ -136,15 +172,30 @@ function Workspace({ store, session, accountNotice, onAccountNotice }: Workspace
 
   const weekKey = pickedWeek ?? currentWeek;
   const ready = state.ready && weekKey !== null;
+  // La semana que se mira es también la de las sesiones que suma el mapa.
+  useEffect(() => {
+    if (controller && weekKey) void controller.showWeek(weekKey);
+  }, [controller, weekKey]);
   const stored = weekKey ? state.weeks[weekKey] : undefined;
   // Primera visita: se enseña una semana demo sin guardarla; se guarda al primer cambio.
-  const showingDemo = ready && !stored && state.firstVisit && weekKey === currentWeek;
+  // Una semana con sesiones nunca se enseña como demo (I9): hay que haber leído las sesiones y
+  // que no haya ninguna.
+  const showingDemo =
+    ready &&
+    !stored &&
+    state.firstVisit &&
+    weekKey === currentWeek &&
+    live.sessionsReady &&
+    live.weekSessions.length === 0;
   const week = stored ?? (showingDemo ? DEMO_WEEK : EMPTY_WEEK);
-  const accounts = muscleAccounts(week);
+  // Tres fuentes independientes que se suman al leer: lo anotado a mano, el registro semanal por
+  // ejercicio y las sesiones en vivo terminadas. Ninguna escribe en las otras (I5, I6).
+  const sessionCounts = exerciseLogFromSessions(live.weekSessions);
+  const accounts = muscleAccounts(week, sessionCounts);
   // Los totales son siempre de series directas: cada serie física cuenta una sola vez, se mire
   // el mapa como se mire. La vista «Total contable» solo cambia el mapa.
-  const summary = volumeSummary(volumeFor(week, "direct"));
-  const mapVolume = volumeFor(week, mode);
+  const summary = volumeSummary(volumeFor(week, "direct", sessionCounts));
+  const mapVolume = volumeFor(week, mode, sessionCounts);
   const mapMax = mode === "direct" ? summary.max : volumeSummary(mapVolume).max;
   const muscle = MUSCLES.find((item) => item.id === selected) ?? MUSCLES[0];
 
@@ -203,6 +254,10 @@ function Workspace({ store, session, accountNotice, onAccountNotice }: Workspace
       setLeaving(false);
     }
   };
+
+  // El controlador de P2 ya cumple el contrato de la interfaz (`live/types.ts`): el estado solo
+  // cambia el aviso vacío por `null`.
+  const liveState: LiveSessionState = { ...live, message: live.message === "" ? null : live.message };
 
   const place = user ? "tu cuenta" : "este navegador";
   const status: { text: string; tone: "soft" | "ok" | "warn" } = state.offline && !state.ready
@@ -303,6 +358,7 @@ function Workspace({ store, session, accountNotice, onAccountNotice }: Workspace
           user={user}
           initialMode={dialog === "register" ? "register" : "login"}
           loadLocal={() => localRepository.load()}
+          loadLocalSessions={() => localSessionRepository.exportCompleted()}
           onNotice={onAccountNotice}
           onClose={() => setDialog(null)}
         />
@@ -339,6 +395,17 @@ function Workspace({ store, session, accountNotice, onAccountNotice }: Workspace
           onBlank={() => commit(emptyWeek(), "Semana en blanco")}
           onUndo={undoLast}
         />
+
+        {/* Debajo de la barra de semanas: es lo primero que se usa en el móvil. */}
+        {controller && (
+          <LiveSession state={liveState} actions={controller} />
+        )}
+
+        {live.sessionsOffline && (
+          <p role="status" className="notice p-4 text-sm">
+            El mapa no incluye tus sesiones en vivo hasta que vuelva la conexión.
+          </p>
+        )}
 
         {state.warning && (
           <div role="alert" className="notice flex flex-wrap items-center gap-3 p-4">

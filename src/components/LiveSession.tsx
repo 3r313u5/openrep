@@ -381,7 +381,10 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
                 <p className="notice-title text-sm font-semibold">No se ha podido guardar la sesión</p>
                 <p className="mt-1 text-sm text-fg-soft">
                   Tus {draft.frozen?.sets.length ?? sets} {setsWord(draft.frozen?.sets.length ?? sets)} siguen en este
-                  dispositivo. Se reintenta al volver la conexión, o puedes hacerlo ahora.
+                  dispositivo.
+                  {!state.finishIssue || state.finishIssue === "unavailable" || state.finishIssue === "unauthorized"
+                    ? " Se reintenta al volver la conexión o al entrar de nuevo, o puedes hacerlo ahora."
+                    : ""}
                 </p>
               </div>
             ) : (

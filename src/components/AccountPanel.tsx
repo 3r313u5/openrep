@@ -5,6 +5,7 @@ import type { FormEvent } from "react";
 import { LogIn, LogOut, UserPlus } from "lucide-react";
 
 import { TIER_LABELS } from "@/lib/quotas";
+import type { ExportResult } from "@/lib/session-repository";
 import type { LoadResult } from "@/lib/storage";
 
 import { Modal } from "./Modal";
@@ -12,6 +13,9 @@ import { ApiError, api, signIn, signOut, signUp } from "./use-session";
 import type { SessionUser } from "./use-session";
 
 export type AuthMode = "login" | "register";
+
+/** Sesiones por petición al copiar las de este navegador: es el tope de `POST /api/sessions`. */
+export const SESSION_IMPORT_BATCH = 20;
 
 /** Mensaje para la persona a partir de cualquier fallo de la API. */
 export function errorText(reason: unknown): string {
@@ -26,6 +30,8 @@ interface AccountPanelProps {
   initialMode?: AuthMode;
   /** Lee lo guardado en este navegador, para llevarlo a una cuenta recién creada. */
   loadLocal: () => Promise<LoadResult>;
+  /** Sesiones en vivo terminadas en este navegador, para llevarlas a una cuenta recién creada. */
+  loadLocalSessions: () => Promise<ExportResult>;
   onNotice: (message: string) => void;
   onClose: () => void;
 }
@@ -34,7 +40,14 @@ interface AccountPanelProps {
  * Ventana de la cuenta. Sin sesión, enseña el formulario de entrar o crear cuenta; con sesión,
  * quién eres, tu nivel y cómo salir. Solo se monta cuando el despliegue tiene servidor de datos.
  */
-export function AccountPanel({ user, initialMode = "login", loadLocal, onNotice, onClose }: AccountPanelProps) {
+export function AccountPanel({
+  user,
+  initialMode = "login",
+  loadLocal,
+  loadLocalSessions,
+  onNotice,
+  onClose,
+}: AccountPanelProps) {
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -55,28 +68,50 @@ export function AccountPanel({ user, initialMode = "login", loadLocal, onNotice,
         onNotice("Sesión iniciada. Ves los datos de tu cuenta.");
       } else {
         let copied = 0;
+        let copiedSessions = 0;
         const { importError } = await signUp(
           email,
           password,
           String(form.get("name") ?? "").trim(),
           String(form.get("ownerSecret") ?? "").trim(),
-          async () => {
-            // La cuenta nace vacía: se le copia lo que hubiera guardado en este navegador.
+          async (newUserId) => {
+            // La cuenta nace vacía: se le copia lo que hubiera guardado en este navegador. Cada
+            // petición declara la cuenta nueva (`as`): aunque otra pestaña cambie la cookie entre
+            // medias, nada de este navegador acaba en una cuenta ajena.
             const local = await loadLocal();
             const keys = Object.keys(local.weeks);
-            if (local.corrupt || local.empty || keys.length === 0) return;
-            for (let start = 0; start < keys.length; start += 50) {
-              const weeks = Object.fromEntries(keys.slice(start, start + 50).map((key) => [key, local.weeks[key]]));
-              await api("/api/weeks", { method: "PUT", body: { weeks } });
+            if (!local.corrupt && !local.empty && keys.length > 0) {
+              for (let start = 0; start < keys.length; start += 50) {
+                const weeks = Object.fromEntries(keys.slice(start, start + 50).map((key) => [key, local.weeks[key]]));
+                await api("/api/weeks", { method: "PUT", body: { weeks }, as: newUserId });
+              }
+              copied = keys.length;
             }
-            copied = keys.length;
+            // Sesiones en vivo: por lotes del tamaño que admite la API. Es idempotente por `id`,
+            // así que repetir la copia no duplica nada.
+            const localSessions = await loadLocalSessions();
+            if (!localSessions.ok) throw new Error(localSessions.message);
+            const sessions = localSessions.sessions;
+            for (let start = 0; start < sessions.length; start += SESSION_IMPORT_BATCH) {
+              await api("/api/sessions", {
+                method: "POST",
+                body: { sessions: sessions.slice(start, start + SESSION_IMPORT_BATCH) },
+                as: newUserId,
+              });
+              copiedSessions = Math.min(sessions.length, start + SESSION_IMPORT_BATCH);
+            }
           },
         );
         onNotice(
           importError
             ? "Cuenta creada, pero no se pudieron copiar los datos de este navegador. Siguen aquí al cerrar sesión."
-            : copied > 0
-              ? `Cuenta creada. Se ${copied === 1 ? "ha copiado 1 semana" : `han copiado ${copied} semanas`} de este navegador.`
+            : copied > 0 || copiedSessions > 0
+              ? `Cuenta creada. Se ha copiado de este navegador: ${[
+                  copied > 0 ? (copied === 1 ? "1 semana" : `${copied} semanas`) : "",
+                  copiedSessions > 0 ? (copiedSessions === 1 ? "1 sesión en vivo" : `${copiedSessions} sesiones en vivo`) : "",
+                ]
+                  .filter(Boolean)
+                  .join(" y ")}.`
               : "Cuenta creada. Empieza vacía.",
         );
       }
@@ -208,7 +243,7 @@ export function AccountPanel({ user, initialMode = "login", loadLocal, onNotice,
           />
           <p id={`${ids}-help`} className="mt-1 text-xs text-fg-soft">
             {register
-              ? "Mínimo 8 caracteres. Las semanas guardadas en este navegador se copian a la cuenta nueva."
+              ? "Mínimo 8 caracteres. Las semanas y sesiones guardadas en este navegador se copian a la cuenta nueva."
               : "Al entrar verás los datos de tu cuenta, no los de este navegador."}
           </p>
         </div>

@@ -99,7 +99,7 @@ export function MuscleInspector({ muscle, value, account, max, disabled, onSet }
   // Directas y secundarias siempre por separado: el total contable no las mezcla a escondidas.
   const breakdown: [string, Reading][] = [
     ["Anotadas a mano", account.manual],
-    ["De ejercicios (principal)", account.primary],
+    ["De ejercicios y sesiones (principal)", account.primary],
     ["Secundarias", account.secondary],
     ["Total contable (1 + 0,5)", account.countable],
   ];

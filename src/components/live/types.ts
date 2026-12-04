@@ -38,6 +38,8 @@ export interface LiveSessionState {
   marks: Marks;
   marksReady: boolean;
   finishing: FinishingState;
+  /** Por qué sigue pendiente un envío fallido (`unavailable`, `blocked`, `mismatch`, `unauthorized`, `conflict`). */
+  finishIssue?: string | null;
   /** Último aviso del controlador (error del servidor, «La sesión es de otra cuenta»…). */
   message: string | null;
 }

@@ -57,14 +57,17 @@ function changeHere(next: Session) {
 }
 
 // Llamada JSON a la API propia. La cookie de sesión viaja sola por ser del mismo origen.
-export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+// `as` fija la cuenta a la que pertenece la petición (el ámbito que la inició): se envía en la
+// cabecera aunque la cuenta actual de esta pestaña haya cambiado entre tanto, y también en las
+// lecturas. Sin `as`, las escrituras declaran la cuenta que esta pestaña cree activa.
+export async function api<T>(path: string, init: { method?: string; body?: unknown; as?: string } = {}): Promise<T> {
   const method = init.method ?? (init.body === undefined ? "GET" : "POST");
   const headers: Record<string, string> = {};
   if (init.body !== undefined) headers["content-type"] = "application/json";
   // Toda escritura declara para qué cuenta cree operar esta pestaña. Si la cookie ya es de otra,
   // el servidor responde 409 session_mismatch sin tocar datos.
-  const sentAs = session.user?.id;
-  if (sentAs && method !== "GET") headers[SESSION_USER_HEADER] = sentAs;
+  const sentAs = init.as ?? session.user?.id;
+  if (sentAs && (init.as !== undefined || method !== "GET")) headers[SESSION_USER_HEADER] = sentAs;
   let response: Response;
   try {
     response = await fetch(path, {
@@ -138,14 +141,15 @@ export async function signIn(email: string, password: string) {
 }
 // ownerSecret es el código de activación del propietario. Solo viaja si se escribió.
 // afterCreate se ejecuta con la cuenta ya creada (la cookie ya viaja) y antes de que la interfaz
-// cambie a ella: sirve para llevar a la cuenta lo que había en este navegador. Si falla, la cuenta
-// queda creada igualmente y el error se devuelve para avisar.
-export async function signUp(email: string, password: string, displayName: string, ownerSecret = "", afterCreate?: () => Promise<void>) {
+// cambie a ella: sirve para llevar a la cuenta lo que había en este navegador. Recibe el id de la
+// cuenta nueva para fijarlo en cada petición (`api(..., { as })`). Si falla, la cuenta queda creada
+// igualmente y el error se devuelve para avisar.
+export async function signUp(email: string, password: string, displayName: string, ownerSecret = "", afterCreate?: (userId: string) => Promise<void>) {
   const body: Record<string, string> = { email, password, displayName };
   if (ownerSecret) body.ownerSecret = ownerSecret;
   const data = await api<SessionReply>("/api/auth/register", { body });
   let importError: unknown = null;
-  try { await afterCreate?.(); } catch (error) { importError = error; }
+  try { await afterCreate?.(data.user?.id ?? ""); } catch (error) { importError = error; }
   changeHere({ status: "ready", backendConfigured: true, user: data.user });
   return { importError };
 }
