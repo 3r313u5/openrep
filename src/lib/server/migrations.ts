@@ -83,6 +83,41 @@ const MIGRATIONS: Migration[] = [{
       updated_at TIMESTAMPTZ NOT NULL
     )`,
   ],
+}, {
+  // Sesiones en vivo: cada sesión terminada es un registro propio, identificado por el UUID que crea
+  // el cliente. El mapa las suma al leer; ningún flujo de sesiones toca las tablas de semanas.
+  id: "002_live_sessions",
+  statements: [
+    `CREATE TABLE workout_sessions (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      id TEXT NOT NULL CHECK (id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'),
+      week_monday TEXT NOT NULL CHECK (week_monday ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'),
+      started_at TIMESTAMPTZ NOT NULL,
+      completed_at TIMESTAMPTZ NOT NULL CHECK (completed_at >= started_at),
+      status TEXT NOT NULL CHECK (status IN ('completed','voided')),
+      plan_json JSONB NOT NULL,
+      content_hash TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL,
+      PRIMARY KEY (user_id, id)
+    )`,
+    `CREATE INDEX workout_sessions_week_idx ON workout_sessions (user_id, week_monday)`,
+    `CREATE INDEX workout_sessions_recent_idx ON workout_sessions (user_id, completed_at DESC)`,
+    // null !== 0: NULL = sin dato; 0 kg y RIR 0 son explícitos. No hay serie con 0 repeticiones.
+    `CREATE TABLE workout_sets (
+      user_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      position SMALLINT NOT NULL CHECK (position >= 0 AND position < 300),
+      exercise_id TEXT NOT NULL,
+      reps SMALLINT CHECK (reps BETWEEN 1 AND 30),
+      weight_kg NUMERIC(6,2) CHECK (weight_kg >= 0 AND weight_kg <= 1000),
+      rir NUMERIC(3,1) CHECK (rir >= 0 AND rir <= 10),
+      source TEXT NOT NULL CHECK (source IN ('tap','plan')),
+      completed_at TIMESTAMPTZ NOT NULL,
+      PRIMARY KEY (user_id, session_id, position),
+      FOREIGN KEY (user_id, session_id) REFERENCES workout_sessions(user_id, id) ON DELETE CASCADE
+    )`,
+  ],
 }];
 
 // Interruptores de lo que llega en fases posteriores. Hoy no encienden nada: existen para que

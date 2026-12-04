@@ -4,6 +4,10 @@
 // servidor PostgreSQL de verdad a través del driver pg, que es el camino de producción.
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
+import { estimateOneRepMax } from "../training-exercises.ts";
+import type { ExerciseId } from "../training-exercises.ts";
+import { newSessionId, sessionWeek } from "../live-session.ts";
+import type { CompletedSession, SessionTarget, SetValues } from "../live-session.ts";
 import { demoWeek, emptyWeek } from "../training-model.ts";
 import type { WeekData } from "../training-model.ts";
 import * as api from "./api.ts";
@@ -16,6 +20,7 @@ import { INITIAL_FLAGS, ensureSchema } from "./migrations.ts";
 import { MemoryCacheStore } from "./redis.ts";
 import type { CacheStore } from "./redis.ts";
 import { MAX_WEEKS_PER_REQUEST } from "./repositories.ts";
+import { MAX_SESSIONS_PER_REQUEST, MAX_SESSIONS_PER_USER, MAX_SESSIONS_PER_WEEK } from "./sessions.ts";
 
 const OWNER = "propietaria@example.test";
 const OWNER_SECRET = "codigo-de-activacion-0123456789";
@@ -29,12 +34,12 @@ let clock = new Date("2026-12-02T11:00:00Z");
 const writtenKeys = new Set<string>();
 type Reply = { status: number; body: Record<string, any>; cookie: string; setCookie: string }; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-async function call(handler: api.Handler, options: { method?: string; body?: unknown; cookie?: string; params?: api.Params; headers?: Record<string, string> } = {}): Promise<Reply> {
+async function call(handler: api.Handler, options: { method?: string; body?: unknown; cookie?: string; params?: api.Params; headers?: Record<string, string>; query?: string } = {}): Promise<Reply> {
   const method = options.method ?? (options.body === undefined ? "GET" : "POST");
   const headers: Record<string, string> = { ...options.headers };
   if (options.cookie) headers.cookie = options.cookie;
   if (method !== "GET" && !("origin" in headers)) headers.origin = ORIGIN;
-  const request = new Request(ORIGIN + "/api/test", { method, headers, body: options.body === undefined ? undefined : JSON.stringify(options.body) });
+  const request = new Request(ORIGIN + "/api/test" + (options.query ?? ""), { method, headers, body: options.body === undefined ? undefined : JSON.stringify(options.body) });
   const response = await api.dispatch(ctx, handler, request, options.params);
   const setCookie = response.headers.get("set-cookie") ?? "";
   return { status: response.status, body: await response.json(), cookie: setCookie.split(";")[0], setCookie };
@@ -81,7 +86,7 @@ test("1. ensureSchema es idempotente y conserva los cambios de flags", async () 
   await Promise.all([ensureSchema(ctx.db), ensureSchema(ctx.db)]);
   await ctx.db.query(`UPDATE feature_flags SET enabled_global = TRUE WHERE key = 'coach_voice'`);
   await ensureSchema(ctx.db);
-  assert.deepEqual(await ctx.db.query(`SELECT id FROM schema_migrations ORDER BY id`), [{ id: "001_phase1_foundation" }]);
+  assert.deepEqual(await ctx.db.query(`SELECT id FROM schema_migrations ORDER BY id`), [{ id: "001_phase1_foundation" }, { id: "002_live_sessions" }]);
   const flags = await ctx.db.query<{ key: string; enabled_global: boolean }>(`SELECT key, enabled_global FROM feature_flags ORDER BY key`);
   assert.deepEqual(flags.map(f => f.key), INITIAL_FLAGS.map(f => f.key).sort());
   assert.deepEqual(flags.filter(f => f.enabled_global).map(f => f.key), ["coach_voice"], "un flag cambiado a mano no se pisa al migrar");
@@ -89,7 +94,7 @@ test("1. ensureSchema es idempotente y conserva los cambios de flags", async () 
   const tables = await ctx.db.query<{ table_name: string }>(
     `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name`);
   assert.deepEqual(tables.map(t => t.table_name), ["feature_flags", "health_pillars_weekly", "quota_usage_weekly", "schema_migrations",
-    "training_weeks", "user_sessions", "users", "weekly_exercise_sets", "weekly_muscle_overrides"]);
+    "training_weeks", "user_sessions", "users", "weekly_exercise_sets", "weekly_muscle_overrides", "workout_sessions", "workout_sets"]);
   assert.deepEqual(await api.systemHealth(ctx), { db: { ok: true, mode: ctx.db.mode }, cache: { ok: true, mode: "memory" } });
 });
 
@@ -335,4 +340,361 @@ test("10. el inicio de sesión frena la fuerza bruta y la caché nunca guarda se
     assert.match(key, /^openrep:(rate|quota):/, key);
     assert.ok(!key.includes("@") && !key.includes("198.51.100"), "las claves de freno son huellas, no datos personales: " + key);
   }
+});
+
+// ---------- Sesiones en vivo (P3) ----------
+// Cada bloque de una sesión: un ejercicio, su objetivo y las series hechas (una por minuto desde el inicio).
+type Block = { exerciseId: ExerciseId; target: SessionTarget; sets: SetValues[]; source?: "tap" | "plan" };
+const values = (reps: number | null, weightKg: number | null, rir: number | null): SetValues => ({ reps, weightKg, rir });
+const BANCA: SessionTarget = { sets: 3, reps: 8, weightKg: 70, rir: 2, restSec: 90 };
+const DOMINADAS: SessionTarget = { sets: 3, reps: 8, weightKg: 0, rir: null, restSec: 90 };
+const STANDARD: Block[] = [
+  { exerciseId: "press_banca", target: BANCA, sets: [values(8, 70, 2), values(8, 70, 2), values(8, 70, 2)] },
+  { exerciseId: "dominadas", target: DOMINADAS, sets: [values(8, 0, null), values(8, 0, null)] },
+];
+function liveSession(start: string, blocks: Block[] = STANDARD): CompletedSession {
+  const base = Date.parse(start);
+  const at = (minutes: number) => new Date(base + minutes * 60_000).toISOString();
+  let minute = 0;
+  const sets = blocks.flatMap(block => block.sets.map(set => ({ exerciseId: block.exerciseId, ...set, completedAt: at(++minute), source: block.source ?? "tap" as const })));
+  return { id: newSessionId(), weekMonday: sessionWeek(start) as string, startedAt: at(0), completedAt: at(minute + 1),
+    plan: blocks.map(block => ({ exerciseId: block.exerciseId, target: block.target })), sets };
+}
+const postSessions = (cookie: string, sessions: unknown, headers: Record<string, string> = {}) => call(api.sessionsSave, { cookie, body: { sessions }, headers });
+const weekSessions = async (cookie: string, week: string) => {
+  const reply = await call(api.sessionsList, { cookie, query: "?week=" + week });
+  assert.equal(reply.status, 200, JSON.stringify(reply.body));
+  return reply.body.sessions as CompletedSession[];
+};
+const marksOf = async (cookie: string) => (await call(api.sessionsMarks, { cookie })).body.marks as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+const voidOne = (cookie: string, id: string, headers: Record<string, string> = {}) => call(api.sessionVoid, { cookie, method: "POST", params: { id }, headers });
+const rowsOf = async (table: string, userId: string) => Number((await ctx.db.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM ${table} WHERE user_id = $1`, [userId]))[0].n);
+const sessionRows = async (userId: string) => ({
+  sessions: await ctx.db.query(`SELECT * FROM workout_sessions WHERE user_id = $1 ORDER BY id`, [userId]),
+  sets: await ctx.db.query(`SELECT * FROM workout_sets WHERE user_id = $1 ORDER BY session_id, position`, [userId]),
+});
+const weekRows = async (userId: string) => Promise.all(["training_weeks", "weekly_muscle_overrides", "health_pillars_weekly", "weekly_exercise_sets"]
+  .map(table => ctx.db.query(`SELECT * FROM ${table} WHERE user_id = $1 ORDER BY 2, 3`, [userId])));
+const ids = (list: { id: string }[]) => list.map(item => item.id);
+
+let atletaA: Awaited<ReturnType<typeof signUp>>, atletaB: Awaited<ReturnType<typeof signUp>>;
+let keysBeforeSessions = new Set<string>();
+const seenSessionIds: string[] = [];
+
+test("11. una sesión cuenta una sola vez: reintentos, envíos simultáneos y el mismo id con otro contenido", async () => {
+  keysBeforeSessions = new Set(writtenKeys);
+  atletaA = await signUp("atleta-a@example.test", "Atleta A");
+  atletaB = await signUp("atleta-b@example.test", "Atleta B");
+  const session = liveSession("2026-12-01T17:00:00.000Z");
+  seenSessionIds.push(session.id);
+  const first = await postSessions(atletaA.cookie, [session], asUser(atletaA.id));
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.deepEqual(first.body.results, [{ id: session.id, outcome: "created" }]);
+  // La respuesta se perdió y llega el reintento: una fila de sesión y sus cinco series, nada más.
+  assert.deepEqual((await postSessions(atletaA.cookie, [session])).body.results, [{ id: session.id, outcome: "existing" }]);
+  assert.deepEqual([await rowsOf("workout_sessions", atletaA.id), await rowsOf("workout_sets", atletaA.id)], [1, 5]);
+  // El mismo contenido con las claves en otro orden y las horas sin milisegundos es la misma sesión.
+  const { sets, plan, ...head } = session;
+  const reordered = { sets: sets.map(({ source, completedAt, ...rest }) => ({ source, completedAt: completedAt.replace(".000Z", "Z"), ...rest })), plan, ...head };
+  assert.deepEqual((await postSessions(atletaA.cookie, [reordered])).body.results, [{ id: session.id, outcome: "existing" }]);
+
+  // Dos pestañas pulsan «Terminar» a la vez (K5/K10): una crea y la otra encuentra la misma.
+  const twin = liveSession("2026-12-01T18:00:00.000Z");
+  seenSessionIds.push(twin.id);
+  const pair = await Promise.all([postSessions(atletaA.cookie, [twin]), postSessions(atletaA.cookie, [twin])]);
+  assert.deepEqual(pair.map(reply => reply.status), [200, 200]);
+  assert.deepEqual(pair.map(reply => reply.body.results[0].outcome).sort(), ["created", "existing"]);
+  assert.deepEqual([await rowsOf("workout_sessions", atletaA.id), await rowsOf("workout_sets", atletaA.id)], [2, 10]);
+
+  // Mismo id con otro contenido: 409 y no cambia ninguna fila, tampoco la sesión nueva del mismo lote.
+  const before = await sessionRows(atletaA.id);
+  const fresh = liveSession("2026-12-01T19:00:00.000Z");
+  const altered = { ...session, sets: session.sets.slice(0, 4) };
+  const conflict = await postSessions(atletaA.cookie, [fresh, altered]);
+  assert.deepEqual([conflict.status, conflict.body.code, conflict.body.id], [409, "session_conflict", session.id]);
+  assert.deepEqual(await sessionRows(atletaA.id), before);
+  // Las dos versiones a la vez: gana una y la otra recibe 409.
+  const racer = liveSession("2026-12-01T20:00:00.000Z");
+  seenSessionIds.push(racer.id);
+  const rival = { ...racer, completedAt: new Date(Date.parse(racer.completedAt) + 60_000).toISOString() };
+  const race = await Promise.all([postSessions(atletaA.cookie, [racer]), postSessions(atletaA.cookie, [rival])]);
+  assert.deepEqual(race.map(reply => reply.status).sort(), [200, 409]);
+  assert.equal(race.find(reply => reply.status === 409)?.body.code, "session_conflict");
+  // Un id repetido dentro del mismo lote cuenta una vez y los resultados siguen el orden de la petición.
+  const repeated = liveSession("2026-12-01T21:00:00.000Z");
+  seenSessionIds.push(repeated.id);
+  const batch = await postSessions(atletaA.cookie, [repeated, session, repeated]);
+  assert.deepEqual(batch.body.results, [{ id: repeated.id, outcome: "created" }, { id: session.id, outcome: "existing" }, { id: repeated.id, outcome: "existing" }]);
+  const listed = await weekSessions(atletaA.cookie, WEEK);
+  assert.deepEqual(ids(listed), [session.id, twin.id, racer.id, repeated.id], "cada sesión aparece una sola vez, por hora de inicio");
+  assert.deepEqual(listed[0], session, "lo que se lee es exactamente lo guardado");
+});
+
+test("12. pertenencia: cada cuenta solo ve, crea y anula sus sesiones; la cabecera, el origen y la cookie cortan antes de escribir", async () => {
+  const [mine] = await weekSessions(atletaA.cookie, WEEK);
+  assert.deepEqual(await weekSessions(atletaB.cookie, WEEK), []);
+  assert.deepEqual(await marksOf(atletaB.cookie), {});
+  assert.ok(Object.keys(await marksOf(atletaA.cookie)).length > 0);
+  // B reutiliza el id de una sesión de A: se crea una sesión de B y la de A no cambia.
+  const beforeA = await sessionRows(atletaA.id);
+  const borrowed = { ...liveSession("2026-12-02T08:00:00.000Z"), id: mine.id };
+  assert.deepEqual((await postSessions(atletaB.cookie, [borrowed], asUser(atletaB.id))).body.results, [{ id: mine.id, outcome: "created" }]);
+  assert.deepEqual(await sessionRows(atletaA.id), beforeA);
+  assert.deepEqual(await weekSessions(atletaB.cookie, WEEK), [borrowed]);
+  assert.deepEqual((await weekSessions(atletaA.cookie, WEEK))[0], mine);
+  // B no puede anular una sesión de A, ni con un id mal formado: siempre 404, sin pistas.
+  const onlyA = (await weekSessions(atletaA.cookie, WEEK))[1].id;
+  for (const id of [onlyA, "no-es-un-uuid", onlyA.toUpperCase(), "x".repeat(200)]) {
+    const reply = await voidOne(atletaB.cookie, id);
+    assert.deepEqual([reply.status, reply.body.code], [404, "not_found"], id);
+  }
+  assert.ok(ids(await weekSessions(atletaA.cookie, WEEK)).includes(onlyA), "la sesión de A sigue completada");
+
+  const totals = async () => [await count("workout_sessions"), await count("workout_sets")];
+  const before = await totals();
+  // La pestaña cree ser A, pero la cookie ya es de B (K7): 409 sin escribir ni anular nada.
+  const stale = await postSessions(atletaB.cookie, [liveSession("2026-12-02T09:00:00.000Z")], asUser(atletaA.id));
+  assert.deepEqual([stale.status, stale.body.code], [409, "session_mismatch"]);
+  assert.deepEqual([(await voidOne(atletaB.cookie, mine.id, asUser(atletaA.id))).body.code], ["session_mismatch"]);
+  // Otro sitio no escribe con la cookie de la víctima. Sin cookie no hay lectura ni escritura.
+  const forgeries: Record<string, string>[] = [{ origin: "https://sitio-atacante.test" }, { origin: ORIGIN, "sec-fetch-site": "cross-site" }];
+  for (const headers of forgeries) {
+    const forged = await postSessions(atletaA.cookie, [liveSession("2026-12-02T09:30:00.000Z")], headers);
+    assert.deepEqual([forged.status, forged.body.code], [403, "bad_origin"]);
+    assert.deepEqual([(await voidOne(atletaA.cookie, mine.id, headers)).status], [403]);
+  }
+  for (const cookie of ["", SESSION_COOKIE + "=" + "x".repeat(43)]) {
+    assert.equal((await postSessions(cookie, [liveSession("2026-12-02T10:00:00.000Z")])).status, 401);
+    assert.equal((await call(api.sessionsList, { cookie, query: "?week=" + WEEK })).status, 401);
+    assert.equal((await call(api.sessionsMarks, { cookie })).status, 401);
+    assert.equal((await voidOne(cookie, mine.id)).status, 401);
+  }
+  assert.deepEqual(await totals(), before);
+  assert.ok(ids(await weekSessions(atletaA.cookie, WEEK)).includes(mine.id) && ids(await weekSessions(atletaB.cookie, WEEK)).includes(mine.id));
+});
+
+test("13. validación y semana: lo no válido se rechaza entero, la semana es la del inicio en Madrid y null no es 0", async () => {
+  const good = liveSession("2026-12-02T06:00:00.000Z");
+  const bad = (change: (session: Record<string, any>) => void) => { const session = structuredClone(good) as Record<string, any>; change(session); return session; }; // eslint-disable-line @typescript-eslint/no-explicit-any
+  const at = (minutes: number) => new Date(Date.parse(good.startedAt) + minutes * 60_000).toISOString();
+  const cases: [string, unknown, string][] = [
+    ["clave desconocida", bad(s => { s.notas = "hola"; }), "notas"],
+    ["clave desconocida en una serie", bad(s => { s.sets[0].tempo = 3; }), "sets[0].tempo"],
+    ["campo ausente no es null", bad(s => { delete s.sets[0].rir; }), "sets[0].rir"],
+    ["ejercicio fuera del catálogo", bad(s => { s.plan[0].exerciseId = "inventado"; }), "plan[0].exerciseId"],
+    ["ejercicio fuera del plan", bad(s => { s.sets[0].exerciseId = "sentadilla"; }), "sets[0].exerciseId"],
+    ["peso fuera de paso", bad(s => { s.sets[0].weightKg = 7.3; }), "sets[0].weightKg"],
+    ["peso negativo", bad(s => { s.sets[0].weightKg = -1; }), "sets[0].weightKg"],
+    ["RIR por encima del tope", bad(s => { s.sets[0].rir = 10.5; }), "sets[0].rir"],
+    ["serie de 0 repeticiones", bad(s => { s.sets[0].reps = 0; }), "sets[0].reps"],
+    ["31 repeticiones", bad(s => { s.sets[0].reps = 31; }), "sets[0].reps"],
+    ["objetivo de 0 series", bad(s => { s.plan[0].target.sets = 0; }), "plan[0].target.sets"],
+    ["objetivo de 0 repeticiones", bad(s => { s.plan[0].target.reps = 0; }), "plan[0].target.reps"],
+    ["termina antes de empezar", bad(s => { s.completedAt = at(-1); }), "completedAt"],
+    ["semana incoherente", bad(s => { s.weekMonday = NEXT_WEEK; }), "weekMonday"],
+    ["sin series", bad(s => { s.sets = []; }), "sets"],
+    ["más de 20 series de un ejercicio", bad(s => { s.sets = Array.from({ length: 21 }, (_, i) => ({ ...s.sets[0], completedAt: at(i / 2) })); s.completedAt = at(20); }), "sets[20]"],
+    ["ejercicio duplicado en el plan", bad(s => { s.plan.push(structuredClone(s.plan[0])); }), "plan[2].exerciseId"],
+    ["serie fuera de la sesión", bad(s => { s.sets[4].completedAt = at(30); }), "sets[4].completedAt"],
+    ["id que no es UUID v4", bad(s => { s.id = "1234"; }), "id"],
+    ["id en mayúsculas", bad(s => { s.id = s.id.toUpperCase(); }), "id"],
+    ["UUID de otra versión", bad(s => { s.id = s.id.slice(0, 14) + "1" + s.id.slice(15); }), "id"],
+    ["no es un objeto", "sesión", ""],
+    // El servidor no se fía del reloj del dispositivo: más de 24 h en el futuro no es creíble.
+    ["empieza más de 24 h en el futuro", liveSession("2026-12-03T11:00:01.000Z"), "startedAt"],
+  ];
+  const before = await sessionRows(atletaA.id);
+  for (const [why, session, path] of cases) {
+    const reply = await postSessions(atletaA.cookie, [good, session]);
+    assert.deepEqual([reply.status, reply.body.code, reply.body.index, reply.body.path], [400, "invalid_session", 1, path], why + ": " + JSON.stringify(reply.body));
+  }
+  for (const body of [{}, { sessions: "x" }, { sessions: [] }, { sessions: {} }]) {
+    const reply = await call(api.sessionsSave, { cookie: atletaA.cookie, body });
+    assert.deepEqual([reply.status, reply.body.code, reply.body.path], [400, "invalid_session", "sessions"], JSON.stringify(body));
+  }
+  assert.deepEqual(await sessionRows(atletaA.id), before, "ningún caso no válido deja filas");
+  assert.equal((await postSessions(atletaA.cookie, [liveSession("2026-12-03T10:50:00.000Z")])).status, 200, "dentro del margen de 24 h");
+  for (const week of ["2026-12-01", "2026-13-40", "abc", ""]) {
+    const reply = await call(api.sessionsList, { cookie: atletaA.cookie, query: "?week=" + week });
+    assert.deepEqual([reply.status, reply.body.code], [400, "invalid_week"], week);
+  }
+  assert.equal((await call(api.sessionsList, { cookie: atletaA.cookie })).status, 400, "sin semana");
+
+  // K9: empieza el domingo 06-12 a las 23:30 en Madrid y termina el lunes a las 00:30. Cuenta en la semana del domingo.
+  clock = new Date("2026-12-07T00:00:00Z");
+  const sunday = liveSession("2026-12-06T22:30:00.000Z");
+  sunday.completedAt = "2026-12-06T23:30:00.000Z";
+  assert.equal(sunday.weekMonday, WEEK);
+  assert.equal((await postSessions(atletaA.cookie, [sunday])).status, 200);
+  assert.ok(ids(await weekSessions(atletaA.cookie, WEEK)).includes(sunday.id));
+  assert.ok(!ids(await weekSessions(atletaA.cookie, NEXT_WEEK)).includes(sunday.id));
+  clock = new Date("2026-12-02T11:00:00Z");
+
+  // null y 0 vuelven idénticos: peso 0 y RIR 0 son datos; las repeticiones null siguen sin dato.
+  const blank = liveSession("2026-12-02T07:00:00.000Z", [
+    { exerciseId: "fondos", target: { sets: 2, reps: null, weightKg: 0, rir: 0, restSec: 0 }, sets: [values(null, 0, 0), values(5, null, null)], source: "plan" },
+  ]);
+  assert.equal((await postSessions(atletaA.cookie, [blank])).status, 200);
+  const read = (await weekSessions(atletaA.cookie, WEEK)).find(item => item.id === blank.id) as CompletedSession;
+  assert.deepEqual(read, blank);
+  assert.deepEqual([read.sets[0].reps, read.sets[0].weightKg, read.sets[0].rir], [null, 0, 0]);
+  assert.deepEqual([read.sets[1].reps, read.sets[1].weightKg, read.sets[1].rir], [5, null, null]);
+  assert.deepEqual(read.plan[0].target, { sets: 2, reps: null, weightKg: 0, rir: 0, restSec: 0 });
+  assert.deepEqual(await ctx.db.query(`SELECT reps, weight_kg::float8 AS kg, rir::float8 AS rir FROM workout_sets WHERE user_id = $1 AND session_id = $2 ORDER BY position`, [atletaA.id, blank.id]),
+    [{ reps: null, kg: 0, rir: 0 }, { reps: 5, kg: null, rir: null }], "en la base, null es NULL y 0 es 0");
+});
+
+test("14. las semanas y las sesiones son independientes: un PUT de semana antigua no borra una sesión (K6)", async () => {
+  const weeksBefore = await weekRows(atletaA.id);
+  const totalsBefore = await Promise.all(["training_weeks", "weekly_muscle_overrides", "health_pillars_weekly", "weekly_exercise_sets"].map(count));
+  const session = liveSession("2026-12-02T09:00:00.000Z");
+  assert.equal((await postSessions(atletaA.cookie, [session])).status, 200);
+  assert.deepEqual(await weekRows(atletaA.id), weeksBefore, "guardar una sesión no toca las semanas");
+  assert.deepEqual(await Promise.all(["training_weeks", "weekly_muscle_overrides", "health_pillars_weekly", "weekly_exercise_sets"].map(count)), totalsBefore);
+  const sessionsBefore = await weekSessions(atletaA.cookie, WEEK);
+  assert.ok(ids(sessionsBefore).includes(session.id));
+  // El portátil abrió la semana por la mañana y guarda un pilar con su copia antigua, sin ejercicios.
+  const stale = emptyWeek();
+  stale.goals.sueno = { current: 7, target: 8 };
+  assert.equal((await saveWeeks(atletaA.cookie, { [WEEK]: stale }, asUser(atletaA.id))).status, 200);
+  assert.deepEqual(await weekSessions(atletaA.cookie, WEEK), sessionsBefore, "la sesión sigue en el mapa");
+  assert.equal((await saveWeeks(atletaA.cookie, { [WEEK]: emptyWeek() })).status, 200);
+  assert.deepEqual(await weekSessions(atletaA.cookie, WEEK), sessionsBefore);
+  // Anular tampoco toca las semanas.
+  const weeksAfterPut = await weekRows(atletaA.id);
+  assert.equal((await voidOne(atletaA.cookie, session.id)).body.outcome, "voided");
+  assert.deepEqual(await weekRows(atletaA.id), weeksAfterPut);
+  assert.deepEqual((await listWeeks(atletaA.cookie))[WEEK], emptyWeek());
+});
+
+test("15. anular saca la sesión de la semana y de las marcas, y las marcas siguen I1", async t => {
+  const carla = await signUp("atleta-c@example.test", "Atleta C");
+  const older = liveSession("2026-11-24T17:00:00.000Z");
+  const heavy = liveSession("2026-12-01T17:00:00.000Z", [{ exerciseId: "press_banca", target: { ...BANCA, sets: 2 }, sets: [values(5, 80, 1), values(5, 80, 1)] }]);
+  // Completada como planificada sin anotar el RIR: no hay e1RM, nunca se calcula con RIR 0 implícito.
+  const planned = liveSession("2026-12-01T19:00:00.000Z", [{ exerciseId: "press_banca", target: { ...BANCA, rir: null }, sets: [values(8, 70, null)], source: "plan" }]);
+  assert.deepEqual((await postSessions(carla.cookie, [planned, older, heavy])).body.results.map((r: { outcome: string }) => r.outcome), ["created", "created", "created"]);
+
+  let marks = await marksOf(carla.cookie);
+  assert.deepEqual(Object.keys(marks).sort(), ["dominadas", "press_banca"]);
+  assert.deepEqual(marks.press_banca, { exerciseId: "press_banca", sessionId: planned.id, completedAt: planned.completedAt,
+    sets: [{ reps: 8, weightKg: 70, rir: null, source: "plan" }], target: { ...BANCA, rir: null }, bestE1rmKg: null });
+  assert.deepEqual(marks.dominadas, { exerciseId: "dominadas", sessionId: older.id, completedAt: older.completedAt,
+    sets: [{ reps: 8, weightKg: 0, rir: null, source: "tap" }, { reps: 8, weightKg: 0, rir: null, source: "tap" }], target: DOMINADAS, bestE1rmKg: null });
+
+  assert.deepEqual((await voidOne(carla.cookie, planned.id)).body, { id: planned.id, outcome: "voided" });
+  assert.deepEqual((await voidOne(carla.cookie, planned.id)).body, { id: planned.id, outcome: "already_voided" });
+  assert.deepEqual(ids(await weekSessions(carla.cookie, WEEK)), [heavy.id]);
+  marks = await marksOf(carla.cookie);
+  assert.deepEqual([marks.press_banca.sessionId, marks.press_banca.bestE1rmKg], [heavy.id, estimateOneRepMax(80, 5, 1)]);
+  // Una sesión anulada no vuelve: reenviarla da "existing" y sigue anulada; otro contenido con su id choca.
+  assert.deepEqual((await postSessions(carla.cookie, [planned])).body.results, [{ id: planned.id, outcome: "existing" }]);
+  assert.deepEqual(await ctx.db.query(`SELECT status FROM workout_sessions WHERE user_id = $1 AND id = $2`, [carla.id, planned.id]), [{ status: "voided" }]);
+  assert.equal((await postSessions(carla.cookie, [{ ...planned, completedAt: new Date(Date.parse(planned.completedAt) + 60_000).toISOString() }])).body.code, "session_conflict");
+  assert.deepEqual(ids(await weekSessions(carla.cookie, WEEK)), [heavy.id]);
+  assert.equal((await voidOne(carla.cookie, heavy.id)).body.outcome, "voided");
+  marks = await marksOf(carla.cookie);
+  assert.deepEqual([marks.press_banca.sessionId, marks.press_banca.bestE1rmKg], [older.id, estimateOneRepMax(70, 8, 2)]);
+  assert.deepEqual(await weekSessions(carla.cookie, WEEK), []);
+
+  // Lectura defensiva: las filas de un ejercicio retirado del catálogo se omiten (y se registran), nunca valen 0.
+  const warn = t.mock.method(console, "warn", () => undefined);
+  await ctx.db.query(`UPDATE workout_sets SET exercise_id = 'ejercicio_retirado' WHERE user_id = $1 AND session_id = $2 AND exercise_id = 'dominadas'`, [carla.id, older.id]);
+  const [kept] = await weekSessions(carla.cookie, "2026-11-23");
+  assert.deepEqual(kept.sets.map(set => set.exerciseId), ["press_banca", "press_banca", "press_banca"]);
+  marks = await marksOf(carla.cookie);
+  assert.deepEqual([Object.keys(marks), marks.press_banca.sessionId], [["press_banca"], older.id]);
+  // Si lo que queda ya no es una sesión válida, se omite entera.
+  await ctx.db.query(`UPDATE workout_sets SET exercise_id = 'ejercicio_retirado' WHERE user_id = $1 AND session_id = $2`, [carla.id, older.id]);
+  assert.deepEqual(await weekSessions(carla.cookie, "2026-11-23"), []);
+  assert.deepEqual(await marksOf(carla.cookie), {});
+  assert.ok(warn.mock.callCount() >= 2, "lo omitido queda en el registro del servidor");
+});
+
+test("16. límites: 50 sesiones por semana con anuladas, 20 por petición, 5000 por cuenta, también a la vez; la caché solo guarda frenos", async () => {
+  const dora = await signUp("atleta-d@example.test", "Atleta D");
+  const LIMIT_WEEK = "2026-11-16";
+  const starts = Array.from({ length: MAX_SESSIONS_PER_WEEK + 2 }, (_, i) => new Date(Date.parse("2026-11-16T06:00:00Z") + i * 2 * 3600_000).toISOString());
+  const sessions = starts.map(start => liveSession(start));
+  assert.ok(sessions.every(session => session.weekMonday === LIMIT_WEEK));
+  // 21 en un lote: 400 y nada guardado.
+  const tooMany = await postSessions(dora.cookie, sessions.slice(0, MAX_SESSIONS_PER_REQUEST + 1));
+  assert.deepEqual([tooMany.status, tooMany.body.code, await rowsOf("workout_sessions", dora.id)], [400, "invalid_session", 0]);
+  for (const slice of [sessions.slice(0, 20), sessions.slice(20, 40), sessions.slice(40, 49)]) {
+    assert.equal((await postSessions(dora.cookie, slice)).status, 200);
+  }
+  // Una anulada sigue ocupando su hueco.
+  assert.equal((await voidOne(dora.cookie, sessions[0].id)).body.outcome, "voided");
+  // Dos peticiones a la vez con un solo hueco libre (49 de 50): solo pasa una.
+  const race = await Promise.all([postSessions(dora.cookie, [sessions[49]]), postSessions(dora.cookie, [sessions[50]])]);
+  assert.deepEqual(race.map(reply => reply.status).sort(), [200, 409]);
+  assert.equal(race.find(reply => reply.status === 409)?.body.code, "sessions_limit");
+  assert.equal(await rowsOf("workout_sessions", dora.id), MAX_SESSIONS_PER_WEEK);
+  const before = await sessionRows(dora.id);
+  const loser = race[0].status === 409 ? sessions[49] : sessions[50];
+  for (const extra of [loser, sessions[51]]) {
+    const reply = await postSessions(dora.cookie, [extra]);
+    assert.deepEqual([reply.status, reply.body.code, reply.body.week], [409, "sessions_limit", LIMIT_WEEK]);
+  }
+  // Con la semana llena, un reintento de lo ya guardado sigue respondiendo "existing".
+  assert.deepEqual((await postSessions(dora.cookie, [sessions[1]])).body.results, [{ id: sessions[1].id, outcome: "existing" }]);
+  // Un lote con una sesión válida en otra semana y otra que no cabe: se revierte entero.
+  const elsewhere = liveSession("2026-11-24T08:00:00.000Z");
+  assert.equal((await postSessions(dora.cookie, [elsewhere, sessions[51]])).body.code, "sessions_limit");
+  assert.deepEqual(await sessionRows(dora.id), before, "lo rechazado por los topes no deja filas");
+
+  // Tope por cuenta: se rellena hasta 4999 con anuladas antiguas; la 5000 cabe y la 5001 no.
+  await ctx.db.query(
+    `INSERT INTO workout_sessions (user_id, id, week_monday, started_at, completed_at, status, plan_json, content_hash, created_at, updated_at)
+     SELECT $1::text, gen_random_uuid()::text, '2000-01-03', $2::timestamptz, $2::timestamptz, 'voided', '[]'::jsonb, 'relleno', $2::timestamptz, $2::timestamptz
+     FROM generate_series(1, $3::int)`,
+    [dora.id, "2000-01-04T10:00:00Z", MAX_SESSIONS_PER_USER - 1 - MAX_SESSIONS_PER_WEEK]);
+  assert.equal(await rowsOf("workout_sessions", dora.id), MAX_SESSIONS_PER_USER - 1);
+  assert.deepEqual((await postSessions(dora.cookie, [elsewhere])).body.results, [{ id: elsewhere.id, outcome: "created" }]);
+  const overflow = await postSessions(dora.cookie, [liveSession("2026-11-25T08:00:00.000Z")]);
+  assert.deepEqual([overflow.status, overflow.body.code], [409, "sessions_limit"]);
+  assert.equal(await rowsOf("workout_sessions", dora.id), MAX_SESSIONS_PER_USER);
+
+  // Redis no guarda datos de sesiones: solo las claves de freno, como huellas (I10).
+  const added = [...writtenKeys].filter(key => !keysBeforeSessions.has(key));
+  assert.ok(added.some(key => key.startsWith("openrep:rate:sessions-save:")));
+  const identifiers = [atletaA.id, atletaB.id, dora.id, ...seenSessionIds, ...sessions.map(session => session.id)];
+  for (const key of added) {
+    assert.match(key, /^openrep:rate:[a-z-]+:[0-9a-f]{32}$/, key);
+    assert.ok(identifiers.every(id => !key.includes(id)), key);
+  }
+});
+
+test("17. semana desfasada: cuenta la semana del inicio en Madrid, no la del reloj del servidor, la del fin ni la de UTC", async () => {
+  let cookie = atletaB.cookie;
+  const listed = async (week: string) => ids(await weekSessions(cookie, week));
+  // El reintento llega el martes de la semana siguiente: la sesión sigue en la semana en que empezó.
+  clock = new Date("2026-12-08T10:00:00Z");
+  const sunday = liveSession("2026-12-06T22:30:00.000Z");
+  sunday.completedAt = "2026-12-06T23:30:00.000Z";
+  const shifted = { ...sunday, weekMonday: NEXT_WEEK };
+  const before = await sessionRows(atletaB.id);
+  const refused = await postSessions(atletaB.cookie, [shifted]);
+  assert.deepEqual([refused.status, refused.body.code, refused.body.path], [400, "invalid_session", "weekMonday"], "la semana del fin no vale");
+  assert.deepEqual(await sessionRows(atletaB.id), before);
+  assert.equal((await postSessions(atletaB.cookie, [sunday])).status, 200);
+  assert.ok((await listed(WEEK)).includes(sunday.id) && !(await listed(NEXT_WEEK)).includes(sunday.id));
+  // 23:30 UTC del domingo ya es lunes en Madrid: la semana UTC (la anterior) se rechaza.
+  const monday = liveSession("2026-12-06T23:30:00.000Z");
+  assert.equal(monday.weekMonday, NEXT_WEEK);
+  assert.equal((await postSessions(atletaB.cookie, [{ ...monday, weekMonday: WEEK }])).body.path, "weekMonday");
+  assert.equal((await postSessions(atletaB.cookie, [monday])).status, 200);
+  assert.ok((await listed(NEXT_WEEK)).includes(monday.id) && !(await listed(WEEK)).includes(monday.id));
+  // Cambio de hora (25-10-2026) y cambio de año ISO (01-01-2027 pertenece a la semana del 28-12-2026).
+  // Un mes después la cookie de 30 días ha caducado: se vuelve a entrar con la misma cuenta.
+  clock = new Date("2027-01-02T10:00:00Z");
+  assert.equal((await postSessions(cookie, [liveSession("2027-01-02T09:00:00.000Z")])).status, 401);
+  cookie = (await call(api.login, { body: { email: "atleta-b@example.test", password: PASSWORD } })).cookie;
+  const autumn = liveSession("2026-10-25T22:30:00.000Z");
+  const newYear = liveSession("2027-01-01T10:00:00.000Z");
+  assert.deepEqual([autumn.weekMonday, newYear.weekMonday], ["2026-10-19", "2026-12-28"]);
+  assert.equal((await postSessions(cookie, [autumn, newYear])).status, 200);
+  assert.deepEqual([await listed("2026-10-19"), await listed("2026-10-26")], [[autumn.id], []]);
+  assert.deepEqual(await listed("2026-12-28"), [newYear.id]);
+  clock = new Date("2026-12-02T11:00:00Z");
 });

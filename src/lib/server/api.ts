@@ -6,6 +6,7 @@ import type { AppContext } from "./context.ts";
 import { fingerprint } from "./crypto.ts";
 import { HttpError, assertSameOrigin, clientAddress, errorResponse, json, readJson } from "./http.ts";
 import * as repo from "./repositories.ts";
+import * as sessions from "./sessions.ts";
 
 export type Params = Record<string, string | string[] | undefined>;
 export type Handler = (ctx: AppContext, request: Request, params: Params) => Promise<Response>;
@@ -67,6 +68,27 @@ export const weeksSave: Handler = async (ctx, request) => {
   const user = await requireUser(ctx, request);
   await rateLimit(ctx, "weeks-save", user.id, 600, 300);
   return json({ weeks: await repo.saveWeeks(ctx, user.id, (await readJson(request)).weeks) });
+};
+
+// ---------- Sesiones en vivo ----------
+// Registro independiente de las semanas: ningún manejador de sesiones escribe en training_weeks ni en weekly_*.
+export const sessionsList: Handler = async (ctx, request) => {
+  const user = await requireUser(ctx, request);
+  return json(await sessions.listSessionsOfWeek(ctx, user.id, new URL(request.url).searchParams.get("week")));
+};
+export const sessionsMarks: Handler = async (ctx, request) => {
+  const user = await requireUser(ctx, request);
+  return json({ marks: await sessions.listMarks(ctx, user.id) });
+};
+// Idempotente por id: reenviar la misma carga devuelve "existing" y no vuelve a sumar nada.
+export const sessionsSave: Handler = async (ctx, request) => {
+  const user = await requireUser(ctx, request);
+  await rateLimit(ctx, "sessions-save", user.id, 120, 300);
+  return json({ results: await sessions.saveSessions(ctx, user.id, (await readJson(request)).sessions) });
+};
+export const sessionVoid: Handler = async (ctx, request, params) => {
+  const user = await requireUser(ctx, request);
+  return json(await sessions.voidSession(ctx, user.id, param(params, "id")));
 };
 
 // ---------- Salud y panel de desarrollador ----------
