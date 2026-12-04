@@ -177,9 +177,9 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
     if (controller && weekKey) void controller.showWeek(weekKey);
   }, [controller, weekKey]);
   const stored = weekKey ? state.weeks[weekKey] : undefined;
-  // Primera visita: se enseña una semana demo sin guardarla; se guarda al primer cambio.
-  // Una semana con sesiones nunca se enseña como demo (I9): hay que haber leído las sesiones y
-  // que no haya ninguna.
+  // Primera visita: el mapa y el resumen enseñan una semana demo, indicada como ejemplo y sin
+  // guardarla. Una semana con sesiones nunca se enseña como demo (I9): hay que haber leído las
+  // sesiones y que no haya ninguna.
   const showingDemo =
     ready &&
     !stored &&
@@ -188,19 +188,22 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
     live.sessionsReady &&
     live.weekSessions.length === 0;
   const week = stored ?? (showingDemo ? DEMO_WEEK : EMPTY_WEEK);
-  // Lo que se edita, y lo que restaura «Deshacer», es la semana guardada o una vacía; nunca la demo,
-  // que solo se enseña: un cambio real (un pilar, un volumen, un ejercicio) no guarda datos de
-  // ejemplo. Cargar la demo a propósito (`onDemo`) sí la guarda.
+  // Lo que se edita, lo que enseñan los controles que lo editan (inspector, ejercicios y pilares) y
+  // lo que restaura «Deshacer» es la semana guardada o una vacía; nunca la demo, que solo se ve en el
+  // mapa y el resumen. Así la primera pulsación guarda lo que el control enseña (+1 sobre vacío = 1)
+  // y no arrastra datos de ejemplo. Cargar la demo a propósito (`onDemo`) sí la guarda.
   const base = stored ?? EMPTY_WEEK;
   // Tres fuentes independientes que se suman al leer: lo anotado a mano, el registro semanal por
   // ejercicio y las sesiones en vivo terminadas. Ninguna escribe en las otras (I5, I6).
   const sessionCounts = exerciseLogFromSessions(live.weekSessions);
-  const accounts = muscleAccounts(week, sessionCounts);
   // Los totales son siempre de series directas: cada serie física cuenta una sola vez, se mire
   // el mapa como se mire. La vista «Total contable» solo cambia el mapa.
   const summary = volumeSummary(volumeFor(week, "direct", sessionCounts));
   const mapVolume = volumeFor(week, mode, sessionCounts);
   const mapMax = mode === "direct" ? summary.max : volumeSummary(mapVolume).max;
+  // El inspector edita la base: su desglose y su escala salen de ella, no de la vista de ejemplo.
+  const accounts = muscleAccounts(base, sessionCounts);
+  const baseMax = showingDemo ? volumeSummary(volumeFor(base, "direct", sessionCounts)).max : summary.max;
   const muscle = MUSCLES.find((item) => item.id === selected) ?? MUSCLES[0];
 
   const commit = (next: WeekData, label: string) => {
@@ -273,7 +276,7 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
         : state.save === "failed"
           ? { text: `No se pudo guardar en ${place}`, tone: "warn" }
           : showingDemo
-            ? { text: "Semana demo: se guardará cuando cambies algo", tone: "soft" }
+            ? { text: "Ejemplo en el mapa: tus cambios empiezan en blanco", tone: "soft" }
             : state.save === "saved"
               ? { text: `Guardado en ${place}`, tone: "ok" }
               : { text: `Datos de ${place}`, tone: "soft" };
@@ -440,6 +443,14 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
           </div>
         )}
 
+        {showingDemo && (
+          <p className="notice p-4 text-sm">
+            <span className="notice-title font-semibold">Vista de ejemplo.</span> El resumen y el mapa
+            enseñan una semana demo que no está guardada. Lo que anotes abajo empieza en una semana en
+            blanco; para editar la demo, pulsa «Cargar semana demo».
+          </p>
+        )}
+
         <SummaryStats summary={summary} />
 
         <div className="grid gap-4 sm:gap-5 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)] lg:items-start">
@@ -454,9 +465,9 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
           <div className="space-y-4 sm:space-y-5">
             <MuscleInspector
               muscle={muscle}
-              value={week.volume[muscle.id]}
+              value={base.volume[muscle.id]}
               account={accounts[muscle.id]}
-              max={summary.max}
+              max={baseMax}
               disabled={!ready}
               onSet={(value, label) => setVolume(muscle.id, value, label)}
             />
@@ -472,7 +483,7 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
 
         <div className="grid gap-4 sm:gap-5 lg:grid-cols-2 lg:items-start">
           <ExercisePanel
-            exercises={week.exercises}
+            exercises={base.exercises}
             disabled={!ready}
             onAdd={addExercise}
             onSet={setExercise}
@@ -481,7 +492,7 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
           <StrengthCalculator />
         </div>
 
-        <BalancePanel goals={week.goals} disabled={!ready} onSet={setGoal} />
+        <BalancePanel goals={base.goals} disabled={!ready} onSet={setGoal} />
       </main>
 
       <footer className="mt-10 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-1 text-sm text-fg-soft">
