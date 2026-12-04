@@ -1,6 +1,6 @@
 # OpenRep · Especificación Maestra del Proyecto
 
-> **Estado:** Fase 0 (`/grill-me`) cerrada. Producto actual desplegado como demo local sin cuentas (`v0` en producción con mapa SVG de 15 grupos musculares, regla `null !== 0`, sesiones rápidas y persistencia en navegador). Documento base listo para iniciar **Fase 1** de evolución sin pérdida de contexto.
+> **Estado:** La Fase 1 está en producción. La Fase 2 empieza con la implementación de la sesión en vivo, verificada en local y con prioridad móvil. El siguiente paso es diseñar una vista específica para entrenar desde el móvil. Siguen pendientes la nutrición por anclas, la integración con TimeTuck y la exportación `.ics`.
 
 ---
 
@@ -151,6 +151,8 @@ Sigue el patrón arquitectónico auditado en TimeTuck Fase 1 (`postgres-shared` 
 ---
 
 ## 6. Hoja de ruta y estimaciones
+
+El primer bloque de la Fase 2 implementa el registro de series en un toque, el temporizador, el borrador por cuenta y la actualización del mapa. Las sesiones completadas tienen un historial independiente del registro semanal. El flujo y su almacenamiento se describen en el [README](../README.md).
 
 | Fase | Alcance principal | Estimación orientativa | Criterio de cierre |
 |---|---|---|---|
