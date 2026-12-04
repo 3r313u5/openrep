@@ -3,7 +3,7 @@ import { describe, test } from "node:test";
 
 import { INITIAL_LIVE_STATE, createLiveController } from "./live-controller.ts";
 import type { LiveController, LiveControllerOptions } from "./live-controller.ts";
-import { draftKey, readDraft } from "./live-draft.ts";
+import { draftKey, readDraft, signalKey } from "./live-draft.ts";
 import type { CompletedSession, DraftScope } from "./live-session.ts";
 import { canonicalSession } from "./live-session.ts";
 import { SESSIONS_KEY, createLocalSessionRepository } from "./session-repository.ts";
@@ -427,7 +427,7 @@ describe("P2-T7 · envío", () => {
     a.controller.recordSet("press_banca");
     assert.deepEqual(await a.controller.finish(), { ok: true });
     plan(a.controller);
-    assert.deepEqual(a.controller.discard(), { ok: true });
+    assert.deepEqual(a.controller.discard(a.controller.getSnapshot().draft!.id), { ok: true });
     assert.equal(a.controller.discardUnreadable().ok, false);
     // Un evento de otra clave tampoco la toca.
     a.events.fire("storage", { key: draftKey("local") });
@@ -489,7 +489,7 @@ describe("P2-T7 · envío", () => {
       controller.start(),
       controller.addExercise("press_banca"),
       controller.recordSet("press_banca"),
-      controller.discard(),
+      controller.discard(uuid(1)),
       await controller.finish(),
     ]) {
       assert.equal(result.ok, false);
@@ -511,7 +511,7 @@ describe("P2-T7 · envío", () => {
     const sending = controller.finish();
     assert.equal(controller.recordSet("press_banca").ok, false);
     assert.equal(controller.addExercise("remo_con_barra").ok, false);
-    assert.equal(controller.discard().ok, false);
+    assert.equal(controller.discard(controller.getSnapshot().draft!.id).ok, false);
     release();
     await sending;
     assert.equal(controller.getSnapshot().draft, null);
@@ -618,7 +618,7 @@ describe("flujo de la sesión", () => {
     ]) {
       assert.equal(result.ok, false);
     }
-    assert.deepEqual(controller.discard(), { ok: true }, "descartar lo que no hay no falla");
+    assert.deepEqual(controller.discard(uuid(1)), { ok: true }, "descartar lo que no hay no falla");
   });
 
   test("los objetivos no válidos se rechazan sin redondear", async () => {
@@ -803,5 +803,175 @@ describe("flujo de la sesión", () => {
     assert.deepEqual(sent.plan, expected.plan);
     assert.deepEqual(sent.sets, expected.sets);
     assert.equal(canonicalSession(sent), canonicalSession(structuredClone(sent)));
+  });
+});
+
+/**
+ * Repositorio «de la cuenta» compartido por varias pestañas: guarda en su propio almacenamiento
+ * (el servidor), así que en el de la pestaña no cambia `openrep.sessions.v1`. Cuenta las lecturas
+ * y, con `hold`, responde con lo que leyó al empezar pero solo cuando se le suelta (lectura vieja).
+ */
+function account(server: FakeStorage) {
+  const inner = createLocalSessionRepository(() => server);
+  const lag = {
+    hold: false,
+    releases: [] as Array<() => void>,
+    loadWeekCalls: 0,
+    loadMarksCalls: 0,
+    release: () => lag.releases.splice(0).forEach((release) => release()),
+    repo: {
+      ...inner,
+      async loadWeek(week: string) {
+        lag.loadWeekCalls += 1;
+        const held = lag.hold;
+        const result = await inner.loadWeek(week);
+        if (held) await new Promise<void>((resolve) => lag.releases.push(resolve));
+        return result;
+      },
+      async loadMarks() {
+        lag.loadMarksCalls += 1;
+        const held = lag.hold;
+        const result = await inner.loadMarks();
+        if (held) await new Promise<void>((resolve) => lag.releases.push(resolve));
+        return result;
+      },
+    } satisfies SessionRepository,
+  };
+  return lag;
+}
+
+const SCOPE_A = "u:cuenta-a" as DraftScope;
+const SCOPE_B = "u:cuenta-b" as DraftScope;
+
+describe("puerta 1 · descarte del borrador confirmado", () => {
+  test("un diálogo abierto para A no descarta B si otra pestaña terminó A y empezó B", async () => {
+    const storage = fakeStorage();
+    const a = await open(storage);
+    plan(a.controller);
+    a.controller.recordSet("press_banca");
+    const idA = a.controller.getSnapshot().draft!.id; // A abre el diálogo de descarte con este id
+
+    const b = await open(storage); // otra pestaña termina A y empieza B, sin que A se entere
+    assert.deepEqual(await b.controller.finish(), { ok: true });
+    plan(b.controller);
+    b.controller.recordSet("dominadas");
+    const idB = b.controller.getSnapshot().draft!.id;
+    assert.notEqual(idA, idB);
+    assert.equal(a.controller.getSnapshot().draft?.id, idA, "A sigue enseñando A");
+
+    const stale = a.controller.discard(idA); // se confirma el diálogo viejo
+    assert.equal(stale.ok, false);
+    assert.equal(readDraft(storage, "local").draft?.id, idB, "B sigue guardado");
+    assert.equal(readDraft(storage, "local").draft?.sets.length, 1);
+    assert.equal(a.controller.getSnapshot().draft?.id, idB, "A pasa a enseñar B");
+
+    assert.deepEqual(a.controller.discard(idB), { ok: true }, "con el id de B sí se descarta B");
+    assert.equal(readDraft(storage, "local").draft, null);
+  });
+});
+
+describe("puerta 1 · frescura entre pestañas de la misma cuenta", () => {
+  test("una alta confirmada invalida mapa, historial y marcas en la otra pestaña de la cuenta, no en otra cuenta", async () => {
+    const storage = fakeStorage(); // `localStorage` del navegador, común a las pestañas
+    const serverA = account(fakeStorage());
+    const serverB = account(fakeStorage());
+    const a = await open(storage, { scope: SCOPE_A, repository: serverA.repo });
+    const b = await open(storage, { scope: SCOPE_A, repository: serverA.repo });
+    const c = await open(storage, { scope: SCOPE_B, repository: serverB.repo });
+    const beforeB = serverB.loadWeekCalls;
+
+    plan(a.controller);
+    a.controller.recordSet("press_banca");
+    assert.deepEqual(await a.controller.finish(), { ok: true });
+    const signal = storage.raw(signalKey(SCOPE_A));
+    assert.ok(signal, "se escribe la señal del ámbito de la cuenta");
+    assert.match(signal!, /^\d+-[a-z0-9]+$/, "la señal no lleva datos de entrenamiento");
+    assert.equal(storage.raw(signalKey(SCOPE_B)), null, "ni toca la de otra cuenta");
+    assert.equal(storage.raw(SESSIONS_KEY), null, "con cuenta no hay historial local que avise");
+
+    // El navegador entrega el evento `storage` al resto de pestañas.
+    for (const tab of [b, c]) tab.events.fire("storage", { key: signalKey(SCOPE_A) });
+    await b.controller.whenIdle();
+    await c.controller.whenIdle();
+    const seen = b.controller.getSnapshot();
+    assert.equal(seen.weekSessions.length, 1, "mapa e historial de la otra pestaña");
+    assert.ok(seen.marks.press_banca, "y sus marcas");
+    assert.equal(serverB.loadWeekCalls, beforeB, "la otra cuenta no relee nada");
+    assert.equal(c.controller.getSnapshot().weekSessions.length, 0);
+
+    // La anulación también avisa.
+    const id = seen.weekSessions[0].id;
+    assert.deepEqual(await a.controller.voidSession(id), { ok: true });
+    assert.notEqual(storage.raw(signalKey(SCOPE_A)), signal, "cada aviso cambia el valor");
+    b.events.fire("storage", { key: signalKey(SCOPE_A) });
+    await b.controller.whenIdle();
+    assert.equal(b.controller.getSnapshot().weekSessions.length, 0);
+    assert.deepEqual(b.controller.getSnapshot().marks, {});
+  });
+
+  test("volver a ser visible revalida aunque ya estuviera cargado (sesión de otro dispositivo)", async () => {
+    const server = account(fakeStorage());
+    const tab = await open(fakeStorage(), { scope: SCOPE_A, repository: server.repo });
+    const phone = await open(fakeStorage(), { scope: SCOPE_A, repository: server.repo }); // otro dispositivo
+    plan(phone.controller);
+    phone.controller.recordSet("press_banca");
+    assert.deepEqual(await phone.controller.finish(), { ok: true });
+    assert.equal(tab.controller.getSnapshot().weekSessions.length, 0, "sin evento no se entera");
+
+    const calls = server.loadWeekCalls;
+    (tab.doc as { visibilityState: string }).visibilityState = "hidden";
+    tab.doc.fire("visibilitychange");
+    await tab.controller.whenIdle();
+    assert.equal(server.loadWeekCalls, calls, "oculta: no relee");
+    (tab.doc as { visibilityState: string }).visibilityState = "visible";
+    tab.doc.fire("visibilitychange");
+    await tab.controller.whenIdle();
+    assert.equal(tab.controller.getSnapshot().weekSessions.length, 1);
+    assert.ok(tab.controller.getSnapshot().marks.press_banca);
+  });
+
+  test("una lectura anterior a la alta que llega tarde no pisa la revalidación", async () => {
+    const storage = fakeStorage();
+    const server = account(fakeStorage());
+    const a = await open(storage, { scope: SCOPE_A, repository: server.repo });
+    const b = await open(storage, { scope: SCOPE_A, repository: server.repo });
+
+    server.hold = true; // B empieza a releer (vuelve a verse) antes de la alta: respuesta vieja y lenta
+    b.doc.fire("visibilitychange");
+    server.hold = false;
+
+    plan(a.controller);
+    a.controller.recordSet("press_banca");
+    assert.deepEqual(await a.controller.finish(), { ok: true });
+    b.events.fire("storage", { key: signalKey(SCOPE_A) });
+    await tick();
+    await tick();
+    assert.equal(b.controller.getSnapshot().weekSessions.length, 1, "la lectura nueva ya está");
+    assert.ok(b.controller.getSnapshot().marks.press_banca);
+
+    server.release(); // ahora llega la vieja, que no tenía la sesión
+    await b.controller.whenIdle();
+    assert.equal(b.controller.getSnapshot().weekSessions.length, 1, "no se pierde la sesión");
+    assert.ok(b.controller.getSnapshot().marks.press_banca, "ni la marca");
+  });
+});
+
+describe("puerta 1 · objetivo rechazado", () => {
+  test("31 repeticiones se rechazan y «Completar como planificado» usa el objetivo guardado, nunca el rechazado", async () => {
+    const storage = fakeStorage();
+    const spied = spy(createLocalSessionRepository(() => storage));
+    const { controller } = await open(storage, { repository: spied.repo });
+    assert.equal(controller.start().ok, true);
+    assert.equal(controller.addExercise("press_banca", { ...BENCH_TARGET, reps: 31 }).ok, false, "Añadir con 31");
+    assert.equal(controller.getSnapshot().draft?.plan.length, 0);
+    assert.equal(controller.addExercise("press_banca", BENCH_TARGET).ok, true);
+    assert.equal(controller.setTarget("press_banca", { ...BENCH_TARGET, reps: 31 }).ok, false, "Guardar objetivo con 31");
+    assert.equal(controller.recordSet("press_banca", { reps: 31, weightKg: 70, rir: 2 }).ok, false, "Hecha con 31");
+    assert.deepEqual(controller.getSnapshot().draft?.plan[0].target, BENCH_TARGET);
+
+    assert.deepEqual(await controller.completeAsPlanned(), { ok: true });
+    const [sent] = spied.calls;
+    assert.equal(sent.sets.length, BENCH_TARGET.sets);
+    assert.ok(sent.sets.every((set) => set.reps === BENCH_TARGET.reps), "las series salen del objetivo guardado");
   });
 });

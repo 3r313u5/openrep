@@ -11,6 +11,7 @@ import { MUSCLES } from "@/lib/training-model";
 import type { MuscleId } from "@/lib/training-model";
 
 import { MarkLine } from "./MarkLine";
+import { useFieldValidity } from "./NumberField";
 import { TargetFields } from "./TargetFields";
 
 const GROUP_LABELS = Object.fromEntries(MUSCLES.map((m) => [m.id, m.label])) as Record<MuscleId, string>;
@@ -38,6 +39,7 @@ interface ExercisePickerProps {
  */
 export function ExercisePicker({ inPlan, full, marks, marksReady, disabled, onAdd }: ExercisePickerProps) {
   const selectId = useId();
+  const hintId = useId();
   const [picked, setPicked] = useState<ExerciseId>(EXERCISES[0].id);
   // Retoques por ejercicio: cambiar de ejercicio y volver no pierde lo escrito.
   const [edits, setEdits] = useState<Partial<Record<ExerciseId, SessionTarget>>>({});
@@ -46,7 +48,9 @@ export function ExercisePicker({ inPlan, full, marks, marksReady, disabled, onAd
   const mark = marks[exercise.id] ?? null;
   const target = edits[exercise.id] ?? mark?.target ?? DEFAULT_TARGET;
   const already = inPlan.includes(exercise.id);
-  const blocked = disabled || already || full;
+  // Un dato tecleado que no vale bloquea «Añadir»: no se añade con el objetivo anterior en silencio.
+  const fields = useFieldValidity();
+  const blocked = disabled || already || full || fields.invalid;
 
   return (
     <form
@@ -91,6 +95,7 @@ export function ExercisePicker({ inPlan, full, marks, marksReady, disabled, onAd
       <TargetFields
         value={target}
         disabled={disabled}
+        onValidity={fields.report}
         onChange={(next) => setEdits((current) => ({ ...current, [exercise.id]: next }))}
       />
 
@@ -98,6 +103,7 @@ export function ExercisePicker({ inPlan, full, marks, marksReady, disabled, onAd
         type="submit"
         className="btn btn-primary live-touch mt-4 w-full"
         aria-disabled={blocked}
+        aria-describedby={fields.invalid ? hintId : undefined}
         onClick={(event) => {
           if (blocked) event.preventDefault();
         }}
@@ -105,6 +111,11 @@ export function ExercisePicker({ inPlan, full, marks, marksReady, disabled, onAd
         <Plus aria-hidden className="h-4 w-4" />
         {already ? "Ya está en la sesión" : full ? "Sesión completa (15 ejercicios)" : "Añadir a la sesión"}
       </button>
+      {fields.invalid && (
+        <p id={hintId} className="live-field-error">
+          Hay un dato del objetivo que no vale: corrígelo para añadir el ejercicio.
+        </p>
+      )}
     </form>
   );
 }

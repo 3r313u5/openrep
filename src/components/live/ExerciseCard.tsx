@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Check, Trash2, X } from "lucide-react";
 
 import { LIVE_LIMITS, formatSetValues, nextSetValues } from "@/lib/live-session";
@@ -9,7 +9,7 @@ import { exerciseById } from "@/lib/training-exercises";
 
 import { spokenValues, targetSummary } from "./format";
 import { MarkLine } from "./MarkLine";
-import { NumberField } from "./NumberField";
+import { NumberField, useFieldValidity } from "./NumberField";
 import { TargetFields } from "./TargetFields";
 import type { LiveSessionActions } from "./types";
 
@@ -46,6 +46,11 @@ export function ExerciseCard({ entry, draft, mark, marksReady, actions, run, onE
   const name = exercise?.name ?? exerciseId;
   const tapRef = useRef<HTMLButtonElement>(null);
   const lastTap = useRef(0);
+  const tweakHintId = useId();
+  const targetHintId = useId();
+  // Un dato tecleado que no vale bloquea «Hecha» y «Guardar objetivo»: no se usa el anterior en silencio.
+  const tweakFields = useFieldValidity();
+  const targetFields = useFieldValidity();
 
   const [tweak, setTweak] = useState<SetValues | null>(null);
   const [targetEdit, setTargetEdit] = useState<SessionTarget | null>(null);
@@ -60,13 +65,19 @@ export function ExerciseCard({ entry, draft, mark, marksReady, actions, run, onE
 
   const label = atLimit
     ? `Has llegado al máximo de ${LIVE_LIMITS.setsPerExerciseMax} series de ${name}`
-    : `Registrar serie ${number} de ${target.sets} de ${name}: ${spokenValues(values)}${
+    : tweakFields.invalid
+      ? `Registrar serie ${number} de ${name}: corrige antes el dato que no vale en «Retocar esta serie»`
+      : `Registrar serie ${number} de ${target.sets} de ${name}: ${spokenValues(values)}${
         extra ? " (por encima del objetivo)" : ""
       }`;
 
   const tap = () => {
     if (atLimit) {
       onError(`Como mucho ${LIVE_LIMITS.setsPerExerciseMax} series por ejercicio.`);
+      return;
+    }
+    if (tweakFields.invalid) {
+      onError("Hay un dato en «Retocar esta serie» que no vale: corrígelo antes de registrar la serie.");
       return;
     }
     const now = Date.now();
@@ -102,20 +113,27 @@ export function ExerciseCard({ entry, draft, mark, marksReady, actions, run, onE
         data-live-set-button
         data-extra={extra || undefined}
         aria-label={label}
-        aria-disabled={atLimit}
+        aria-disabled={atLimit || tweakFields.invalid}
+        aria-describedby={tweakFields.invalid ? tweakHintId : undefined}
         onClick={tap}
       >
         <span className="live-tap-count">
           {atLimit ? "Máximo de series" : extra ? `Serie extra ${number}` : `Serie ${number} de ${target.sets}`}
         </span>
-        {!atLimit && <span className="live-tap-values num">{formatSetValues(values)}</span>}
-        {!atLimit && (
+        {!atLimit && !tweakFields.invalid && <span className="live-tap-values num">{formatSetValues(values)}</span>}
+        {!atLimit && !tweakFields.invalid && (
           <span className="live-tap-go">
             <Check aria-hidden className="h-5 w-5" />
             Hecha
           </span>
         )}
+        {!atLimit && tweakFields.invalid && <span className="live-tap-values">Corrige el retoque</span>}
       </button>
+      {tweakFields.invalid && !atLimit && (
+        <p id={tweakHintId} className="live-field-error">
+          Hay un dato en «Retocar esta serie» que no vale: corrígelo para registrar la serie.
+        </p>
+      )}
 
       <details className="live-details">
         <summary>Retocar esta serie</summary>
@@ -128,6 +146,7 @@ export function ExerciseCard({ entry, draft, mark, marksReady, actions, run, onE
             step={1}
             integer
             nullable
+            onValidity={(valid) => tweakFields.report("reps", valid)}
             onChange={(reps) => patch({ reps })}
           />
           <NumberField
@@ -139,6 +158,7 @@ export function ExerciseCard({ entry, draft, mark, marksReady, actions, run, onE
             step={LIVE_LIMITS.weightStepKg}
             stepBy={2.5}
             nullable
+            onValidity={(valid) => tweakFields.report("weightKg", valid)}
             onChange={(weightKg) => patch({ weightKg })}
           />
           <NumberField
@@ -149,6 +169,7 @@ export function ExerciseCard({ entry, draft, mark, marksReady, actions, run, onE
             max={LIVE_LIMITS.rirMax}
             step={LIVE_LIMITS.rirStep}
             nullable
+            onValidity={(valid) => tweakFields.report("rir", valid)}
             onChange={(rir) => patch({ rir })}
           />
         </div>
@@ -187,12 +208,17 @@ export function ExerciseCard({ entry, draft, mark, marksReady, actions, run, onE
 
       <details className="live-details">
         <summary>Cambiar el objetivo de {name}</summary>
-        <TargetFields value={targetEdit ?? target} onChange={setTargetEdit} />
+        <TargetFields value={targetEdit ?? target} onValidity={targetFields.report} onChange={setTargetEdit} />
         <button
           type="button"
           className="btn live-touch mt-3 w-full"
-          aria-disabled={targetEdit === null}
+          aria-disabled={targetEdit === null || targetFields.invalid}
+          aria-describedby={targetFields.invalid ? targetHintId : undefined}
           onClick={() => {
+            if (targetFields.invalid) {
+              onError("Hay un dato del objetivo que no vale: corrígelo antes de guardarlo.");
+              return;
+            }
             if (targetEdit === null) return;
             run(() => actions.setTarget(exerciseId, targetEdit));
             setTargetEdit(null);
@@ -200,6 +226,11 @@ export function ExerciseCard({ entry, draft, mark, marksReady, actions, run, onE
         >
           Guardar objetivo
         </button>
+        {targetFields.invalid && (
+          <p id={targetHintId} className="live-field-error">
+            Hay un dato del objetivo que no vale: corrígelo para guardarlo.
+          </p>
+        )}
       </details>
 
       {done.length === 0 && (

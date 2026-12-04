@@ -62,7 +62,8 @@ export interface LiveSessionActions {
   completeAsPlanned(): Maybe<ActionOutcome>;
   finish(): Maybe<ActionOutcome>;
   retry(): Maybe<ActionOutcome>;
-  discard(): Maybe<ActionOutcome>;
+  /** Descarta el borrador `draftId`: el que se confirmó, no el que haya guardado al confirmar. */
+  discard(draftId: string): Maybe<ActionOutcome>;
   discardUnreadable(): Maybe<ActionOutcome>;
   voidSession(id: string): Maybe<ActionOutcome>;
   confirmReplaceHistory(): Maybe<ActionOutcome>;

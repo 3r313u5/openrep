@@ -26,7 +26,14 @@ export interface LiveSessionProps {
 /** Un borrador `active` más viejo que esto pregunta «¿terminar o descartar?» antes de reanudarse. */
 const STALE_MS = 12 * 60 * 60 * 1000;
 
-type Confirming = "discard" | "unreadable" | "finishing" | null;
+/**
+ * Diálogo de confirmación abierto. Los de descarte guardan el borrador que se enseñaba al abrirlos:
+ * al confirmar se descarta ese y no el que haya guardado entonces (otra pestaña pudo cambiarlo).
+ */
+type Confirming =
+  | { kind: "discard" | "finishing"; draftId: string; sets: number }
+  | { kind: "unreadable" }
+  | null;
 
 const setsWord = (n: number) => (n === 1 ? "serie" : "series");
 
@@ -128,6 +135,11 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
 
   const sets = draft?.sets.length ?? 0;
   const pending = draft ? pendingPlannedSets(draft) : 0;
+
+  /** Sin series se descarta al momento; con series se pregunta antes, recordando qué borrador era. */
+  const discardDraft = (draftId: string) =>
+    sets > 0 ? setConfirming({ kind: "discard", draftId, sets }) : run(() => actions.discard(draftId));
+
   const restEntry = draft?.rest ? draft.plan.find((entry) => entry.exerciseId === draft.rest?.exerciseId) : undefined;
 
   return (
@@ -168,7 +180,7 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
               Está en este navegador y esta versión no la entiende. No se toca hasta que decidas: no puedes
               empezar otra sesión mientras tanto.
             </p>
-            <button type="button" className="btn live-touch mt-3" onClick={() => setConfirming("unreadable")}>
+            <button type="button" className="btn live-touch mt-3" onClick={() => setConfirming({ kind: "unreadable" })}>
               <Trash2 aria-hidden className="h-4 w-4" />
               Descartarla
             </button>
@@ -220,7 +232,7 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
                       Terminar
                     </button>
                   )}
-                  <button type="button" className="btn live-touch" onClick={() => (sets > 0 ? setConfirming("discard") : run(() => actions.discard()))}>
+                  <button type="button" className="btn live-touch" onClick={() => discardDraft(draft.id)}>
                     Descartar
                   </button>
                   <button type="button" className="btn live-touch" onClick={() => setStaleSeen(draft.id)}>
@@ -362,7 +374,7 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
                 <button
                   type="button"
                   className="btn live-touch w-full"
-                  onClick={() => (sets > 0 ? setConfirming("discard") : run(() => actions.discard()))}
+                  onClick={() => discardDraft(draft.id)}
                 >
                   <Trash2 aria-hidden className="h-4 w-4" />
                   Descartar sesión
@@ -403,7 +415,7 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
               >
                 Reintentar
               </button>
-              <button type="button" className="btn live-touch" onClick={() => setConfirming("finishing")}>
+              <button type="button" className="btn live-touch" onClick={() => setConfirming({ kind: "finishing", draftId: draft.id, sets })}>
                 Descartar del navegador
               </button>
             </div>
@@ -436,22 +448,23 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
           />
         )}
 
-        {confirming === "discard" && (
+        {confirming?.kind === "discard" && (
           <ConfirmDialog
             title="¿Descartar la sesión?"
             confirmLabel="Descartar sesión"
             onCancel={() => setConfirming(null)}
             onConfirm={() => {
+              const { draftId } = confirming;
               setConfirming(null);
-              run(() => actions.discard());
+              run(() => actions.discard(draftId));
             }}
           >
             <p>
-              Se pierden las {sets} {setsWord(sets)} registradas y no se suma nada al mapa.
+              Se pierden las {confirming.sets} {setsWord(confirming.sets)} registradas y no se suma nada al mapa.
             </p>
           </ConfirmDialog>
         )}
-        {confirming === "unreadable" && (
+        {confirming?.kind === "unreadable" && (
           <ConfirmDialog
             title="¿Descartar la sesión ilegible?"
             confirmLabel="Descartarla"
@@ -464,14 +477,15 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
             <p>Se borra de este navegador y no se puede recuperar.</p>
           </ConfirmDialog>
         )}
-        {confirming === "finishing" && (
+        {confirming?.kind === "finishing" && (
           <ConfirmDialog
             title="¿Descartar del navegador?"
             confirmLabel="Descartar"
             onCancel={() => setConfirming(null)}
             onConfirm={() => {
+              const { draftId } = confirming;
               setConfirming(null);
-              run(() => actions.discard());
+              run(() => actions.discard(draftId));
             }}
           >
             <p>

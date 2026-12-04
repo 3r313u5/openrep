@@ -188,6 +188,10 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
     live.sessionsReady &&
     live.weekSessions.length === 0;
   const week = stored ?? (showingDemo ? DEMO_WEEK : EMPTY_WEEK);
+  // Lo que se edita, y lo que restaura «Deshacer», es la semana guardada o una vacía; nunca la demo,
+  // que solo se enseña: un cambio real (un pilar, un volumen, un ejercicio) no guarda datos de
+  // ejemplo. Cargar la demo a propósito (`onDemo`) sí la guarda.
+  const base = stored ?? EMPTY_WEEK;
   // Tres fuentes independientes que se suman al leer: lo anotado a mano, el registro semanal por
   // ejercicio y las sesiones en vivo terminadas. Ninguna escribe en las otras (I5, I6).
   const sessionCounts = exerciseLogFromSessions(live.weekSessions);
@@ -201,31 +205,31 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
 
   const commit = (next: WeekData, label: string) => {
     if (!ready || !weekKey) return;
-    setUndo({ weekKey, week, label });
+    setUndo({ weekKey, week: base, label });
     store.setWeek(weekKey, next);
     setAnnouncement(label);
   };
 
   const setVolume = (id: MuscleId, value: Reading, label: string) =>
-    commit({ ...week, volume: { ...week.volume, [id]: value } }, label);
+    commit({ ...base, volume: { ...base.volume, [id]: value } }, label);
 
   const setGoal = (id: GoalId, field: keyof GoalEntry, value: Reading) =>
     commit(
-      { ...week, goals: { ...week.goals, [id]: { ...week.goals[id], [field]: value } } },
+      { ...base, goals: { ...base.goals, [id]: { ...base.goals[id], [field]: value } } },
       `Pilar actualizado (${GOAL_FIELD_LABEL[field]})`,
     );
 
   const applyPlan = (plan: SessionPlan, label: string) =>
-    commit({ ...week, volume: applySession(week.volume, plan) }, label);
+    commit({ ...base, volume: applySession(base.volume, plan) }, label);
 
   const addExercise = (id: ExerciseId, sets: number, label: string) =>
-    commit({ ...week, exercises: addExerciseSets(week.exercises, id, sets) }, label);
+    commit({ ...base, exercises: addExerciseSets(base.exercises, id, sets) }, label);
 
   const setExercise = (id: ExerciseId, sets: Reading, label: string) =>
-    commit({ ...week, exercises: setExerciseSets(week.exercises, id, sets) }, label);
+    commit({ ...base, exercises: setExerciseSets(base.exercises, id, sets) }, label);
 
   const swapExercise = (from: ExerciseId, to: ExerciseId, label: string) =>
-    commit({ ...week, exercises: replaceExercise(week.exercises, from, to) }, label);
+    commit({ ...base, exercises: replaceExercise(base.exercises, from, to) }, label);
 
   const undoLast = () => {
     if (!undo) return;

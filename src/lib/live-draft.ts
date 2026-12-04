@@ -33,6 +33,14 @@ export type DraftUpdateResult =
 
 export const draftKey = (scope: DraftScope): string => `${LIVE_DRAFT_PREFIX}${scope}`;
 
+/**
+ * Señal de invalidación entre pestañas del mismo ámbito: tras guardar o anular una sesión se
+ * escribe aquí un valor sin datos (instante y ruido) para que el evento `storage` avise a las
+ * otras pestañas de que sus lecturas de sesiones y marcas están viejas. Nunca lleva entrenamiento.
+ */
+export const LIVE_SIGNAL_PREFIX = "openrep.live.signal.v1:";
+export const signalKey = (scope: DraftScope): string => `${LIVE_SIGNAL_PREFIX}${scope}`;
+
 /** Lee el borrador del ámbito. No escribe nunca. Un `storage` que lanza cuenta como «sin borrador». */
 export function readDraft(storage: LiveStorage | null | undefined, scope: DraftScope): DraftReadResult {
   let text: string | null;

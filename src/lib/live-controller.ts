@@ -18,9 +18,12 @@
  *  - Un fallo que no garantiza que no se guardó nada deja el borrador congelado; solo `invalid` y
  *    `limit` (transacción revertida) lo devuelven a `active`.
  *  - Nada de esto toca las semanas ni `openrep.v2` (I6).
+ *  - Tras guardar o anular una sesión se avisa a las otras pestañas del **mismo ámbito** con una
+ *    señal sin datos (`signalKey`); al recibirla, y al volver a ser visible, se releen sesiones y
+ *    marcas. Las lecturas llevan número de secuencia: una respuesta vieja no pisa una nueva.
  */
 
-import { clearDraft, draftKey, readDraft, updateDraft } from "./live-draft.ts";
+import { clearDraft, draftKey, readDraft, signalKey, updateDraft } from "./live-draft.ts";
 import type { LiveStorage } from "./live-draft.ts";
 import {
   DEFAULT_TARGET,
@@ -142,8 +145,11 @@ export interface LiveController {
   finish(): Promise<ActionResult>;
   /** Reenvía la misma carga congelada. */
   retry(): Promise<ActionResult>;
-  /** Descarta el borrador del ámbito (la confirmación es cosa de la interfaz). */
-  discard(): ActionResult;
+  /**
+   * Descarta el borrador `draftId` del ámbito (la confirmación es cosa de la interfaz). Si lo
+   * guardado ya es otro borrador (otra pestaña terminó y empezó otro), no se toca y da error.
+   */
+  discard(draftId: string): ActionResult;
   /** Descarta un borrador ilegible (acción explícita). */
   discardUnreadable(): ActionResult;
   voidSession(id: string): Promise<ActionResult>;
@@ -166,6 +172,7 @@ const TEXT_CONFLICT =
   "Ya hay guardada otra versión de esta sesión. Se conserva la que había; puedes descartar la de este navegador.";
 const TEXT_UNAUTHORIZED = "Tu sesión ha caducado. La sesión en vivo se guardará cuando vuelvas a entrar con tu cuenta.";
 const TEXT_MEMORY = "Este navegador no permite guardar el borrador: durará solo esta visita.";
+const TEXT_DISCARD_CHANGED = "La sesión en curso ha cambiado en otra pestaña: no se ha descartado. Revísala antes de descartarla.";
 
 const reasonText = (reason: "unreadable" | "unavailable" | "invalid"): string =>
   reason === "unreadable" ? TEXT_UNREADABLE : reason === "unavailable" ? TEXT_UNAVAILABLE : TEXT_INVALID;
@@ -287,6 +294,19 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
 
   const refresh = (): Promise<void> => track(Promise.all([loadWeekSessions(), loadMarks()]).then(() => undefined));
 
+  /**
+   * Avisa a las otras pestañas de este ámbito de que sus sesiones y marcas están viejas. Solo un
+   * valor que cambia (sin datos); si no se puede escribir, las demás revalidan al volver a verse.
+   */
+  const signalOthers = () => {
+    if (memoryOnly) return;
+    try {
+      storage.setItem(signalKey(scope), `${now()}-${Math.random().toString(36).slice(2, 10)}`);
+    } catch {
+      // Sin aviso: no es un dato, solo una invalidación.
+    }
+  };
+
   // ───────────────────────────── Envío ─────────────────────────────
 
   /** Deja el borrador `finishing` como estaba y anota por qué sigue pendiente. */
@@ -320,6 +340,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
         message: "",
         historyBlocked: false,
       });
+      signalOthers();
       void refresh();
       return ok();
     }
@@ -432,18 +453,22 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
   const onStorage = (event: Event) => {
     const key = (event as StorageEvent).key;
     if (key === null || key === draftKey(scope)) syncDraft();
-    if (key === null || key === SESSIONS_KEY) void refresh();
+    if (key === null || key === SESSIONS_KEY || key === signalKey(scope)) void refresh();
   };
 
-  /** Vuelve la conexión o la pestaña: se reintenta el envío pendiente y la lectura que falló. */
-  const onWake = () => {
+  /**
+   * Vuelve la conexión o la pestaña: se reintenta el envío pendiente y la lectura que falló. Al
+   * volver a ser visible se releen siempre sesiones y marcas: otra pestaña u otro dispositivo pudo
+   * guardar o anular algo mientras tanto (sin temporizadores: solo el evento).
+   */
+  const onWake = (revalidate: boolean) => {
     if (!state.ready) return;
     void track(autoRetry());
-    if (state.sessionsOffline || !state.marksReady) void refresh();
+    if (revalidate || state.sessionsOffline || !state.marksReady) void refresh();
   };
-  const onOnline = () => onWake();
+  const onOnline = () => onWake(false);
   const onVisibility = () => {
-    if (doc?.visibilityState === "visible") onWake();
+    if (doc?.visibilityState === "visible") onWake(true);
   };
 
   // ───────────────────────────── Controlador ─────────────────────────────
@@ -527,10 +552,21 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
       return send(draft);
     },
 
-    discard() {
+    discard(draftId) {
       if (inflight) return fail(TEXT_SENDING);
-      const result = updateDraft(storage, scope, () => null);
+      let changed = false;
+      // El id se comprueba dentro de la lectura-modificación-escritura: si otra pestaña cambió el
+      // borrador mientras el diálogo estaba abierto, se descarta solo el que se confirmó.
+      const result = updateDraft(storage, scope, (current) => {
+        if (current === null || current.id === draftId) return null;
+        changed = true;
+        return current;
+      });
       if (!result.ok) return fail(reasonText(result.reason));
+      if (changed) {
+        syncDraft();
+        return fail(TEXT_DISCARD_CHANGED);
+      }
       emit({ ready: true, draft: null, draftUnreadable: false, finishing: "idle", finishIssue: null, message: "" });
       return ok();
     },
@@ -551,6 +587,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
       weekSeq += 1;
       marksSeq += 1;
       emit({ weekSessions: state.weekSessions.filter((session) => session.id !== id), message: "" });
+      signalOthers();
       void refresh();
       return ok();
     },

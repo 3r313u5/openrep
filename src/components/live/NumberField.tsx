@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useCallback, useId, useState } from "react";
 import { Minus, Plus, X } from "lucide-react";
 
 import { formatReading } from "@/lib/training-model";
@@ -22,6 +22,30 @@ interface NumberFieldProps {
   integer?: boolean;
   disabled?: boolean;
   onChange: (value: number | null) => void;
+  /**
+   * Avisa, en cada pulsación, de si lo escrito vale (`false` mientras haya texto que no se puede
+   * guardar). Lo inválido no llega a `onChange`: quien usa el valor debe bloquear su acción para no
+   * usar en silencio el anterior (`useFieldValidity`).
+   */
+  onValidity?: (valid: boolean) => void;
+}
+
+/**
+ * Campos con texto inválido de un formulario. Mientras `invalid` sea `true`, la acción que usa esos
+ * valores (Añadir, Hecha, Guardar objetivo) queda bloqueada: el valor anterior no se usa en silencio.
+ */
+export function useFieldValidity() {
+  const [fields, setFields] = useState<ReadonlySet<string>>(() => new Set());
+  const report = useCallback((field: string, valid: boolean) => {
+    setFields((current) => {
+      if (current.has(field) !== valid) return current;
+      const next = new Set(current);
+      if (valid) next.delete(field);
+      else next.add(field);
+      return next;
+    });
+  }, []);
+  return { invalid: fields.size > 0, report };
 }
 
 const snap = (value: number, step: number) => Math.round(value / step) * step + 0;
@@ -32,7 +56,8 @@ const snap = (value: number, step: number) => Math.round(value / step) * step + 
  * - `null` es «sin dato» y nunca se convierte en 0: restar sobre «sin dato» no hace nada y sumar
  *   parte del mínimo.
  * - Lo que se teclea se valida al salir del campo o con Intro (admite coma decimal). Un valor
- *   fuera de rango o de paso es un error visible; no se redondea en silencio.
+ *   fuera de rango o de paso es un error visible; no se redondea en silencio. Mientras haya texto
+ *   inválido se avisa con `onValidity(false)` para que la acción que lo usa se bloquee.
  * - Los botones en un límite usan `aria-disabled` en lugar de `disabled`, para no perder el foco
  *   al pulsar varias veces seguidas.
  */
@@ -48,6 +73,7 @@ export function NumberField({
   integer = false,
   disabled = false,
   onChange,
+  onValidity,
 }: NumberFieldProps) {
   const id = useId();
   const [text, setText] = useState<string | null>(null);
@@ -74,6 +100,7 @@ export function NumberField({
     if (parsed.ok) {
       setText(null);
       setError(null);
+      onValidity?.(true);
       if (parsed.value !== value) onChange(parsed.value);
     } else {
       setError(rangeText);
@@ -83,6 +110,7 @@ export function NumberField({
   const apply = (next: number | null) => {
     setText(null);
     setError(null);
+    onValidity?.(true);
     onChange(next);
   };
 
@@ -134,6 +162,7 @@ export function NumberField({
           onChange={(event) => {
             setText(event.target.value);
             setError(null);
+            onValidity?.(parse(event.target.value).ok);
           }}
           onBlur={commit}
           onKeyDown={(event) => {
@@ -143,6 +172,7 @@ export function NumberField({
             } else if (event.key === "Escape" && text !== null) {
               setText(null);
               setError(null);
+              onValidity?.(true);
             }
           }}
         />
