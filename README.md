@@ -12,12 +12,13 @@ OpenRep es una demo pública de micro-producto: [← Portfolio](https://portfoli
 - **Directo o Total contable (1 + 0,5).** El mapa puede enseñar las series directas o sumarles la mitad de las secundarias. El inspector muestra siempre el desglose: a mano, de ejercicios, secundarias y total contable.
 - **Sustituciones sin red.** ¿Máquina ocupada? «Sustituir» en un ejercicio registrado propone hasta cuatro alternativas del catálogo local, marca el material que hoy no tienes y mueve las series al elegido.
 - **Calculadora de intensidad.** 1RM estimado a partir de una serie (peso, repeticiones y RIR), su RPE y una tabla de cargas para otros objetivos. No guarda nada.
+- **Sesión en vivo (móvil primero).** Registras cada serie con un toque, con descanso automático y la pantalla encendida; al terminar, las series se suman al mapa una sola vez. [Detalle abajo](#sesión-en-vivo).
 - **Sesión rápida.** *Empuje*, *Tirón*, *Pierna* o *Full Body*: un reparto de series editable que se suma a la semana en un clic. El reparto que estés retocando se guarda como borrador local y se recupera si recargas o se corta la cobertura.
 - **Instalable en el móvil.** Con «Añadir a pantalla de inicio» se abre a pantalla completa, con su icono.
 - **Salud y recuperación.** Seis pilares (Sueño, Nutrición, Hidratación, Pasos, Movilidad, Energía / Recuperación) de 0 a 10, valor actual frente a meta, con radar y barras.
 - **Semanas.** Anterior / actual / siguiente y selector de fecha; cualquier día se normaliza al lunes ISO de su semana según el reloj de `Europe/Madrid`.
 - **Datos demo.** «Cargar semana demo» rellena la semana con datos genéricos inventados; «Empezar en blanco» la vacía. Hay un «Deshacer» para el último cambio.
-- **Cuentas (opcional).** Si el despliegue tiene base de datos, la barra superior ofrece «Iniciar sesión» y «Crear cuenta», que se abren en una ventana sobre la página; con sesión, enseña tu cuenta, «Cerrar sesión» y, para la propietaria, «Panel Dev» a un clic. Al crear la cuenta se copian las semanas de ese navegador. Sin base de datos, esos botones no aparecen y todo sigue en local.
+- **Cuentas (opcional).** Si el despliegue tiene base de datos, la barra superior ofrece «Iniciar sesión» y «Crear cuenta», que se abren en una ventana sobre la página; con sesión, enseña tu cuenta, «Cerrar sesión» y, para la propietaria, «Panel Dev» a un clic. Al crear la cuenta se copian las semanas y las sesiones en vivo de ese navegador. Sin base de datos, esos botones no aparecen y todo sigue en local.
 - **Panel Dev.** Solo para la cuenta propietaria: estado del sistema, cuentas con su nivel y cuota semanal, y flags.
 - **Tema oscuro (por defecto) y claro**, sin parpadeo al cargar.
 
@@ -44,6 +45,44 @@ Cada ejercicio declara **un** grupo principal y cero o más secundarios, así qu
 Los totales de la semana («Series totales», máximo, media) son siempre de series directas, se mire el mapa como se mire. El total contable es una convención de recuento, no una equivalencia fisiológica; por eso nunca se enseña sin su desglose. Un grupo sin ninguna fuente sigue siendo «sin dato», y trabajar de secundario no inventa series directas.
 
 Por ejercicio no existe el cero: se guardan enteros de 1 a 60 y, al quitar las series, el ejercicio vuelve a «sin registrar». El descanso explícito se sigue anotando en el grupo.
+
+**Fuentes del mapa.** Se suman al leer tres fuentes independientes, y ninguna escribe en las otras:
+
+| Fuente | Dónde vive | La escribe |
+| --- | --- | --- |
+| Anotación manual por grupo | `openrep.v2` / `weekly_muscle_overrides` | Inspector, sesión rápida |
+| Registro semanal por ejercicio (1 a 60) | `openrep.v2` / `weekly_exercise_sets` | «Ejercicios de la semana» |
+| Sesiones en vivo terminadas | `openrep.sessions.v1` / `workout_sessions` y `workout_sets` | Sesión en vivo |
+
+Cada serie física cuenta una vez (+1 al principal, +0,5 contable a cada secundario), pero **no anotes la misma serie en dos fuentes**: el mapa no lo detecta. El inspector rotula la suma «De ejercicios y sesiones (principal)». Una semana con sesiones nunca se muestra como demo.
+
+## Sesión en vivo
+
+Pensada primero para el móvil (referencia 390 × 844, con ancho mínimo de diseño de 320 px y controles táctiles de 44 px). Se usa desde el panel «Sesión en vivo»:
+
+1. **Empezar.** «Empezar sesión» y, con «Añadir a la sesión», eliges ejercicios del catálogo (hasta 15). Cada uno precarga el objetivo de su última marca o, si no hay, 3 series × 10 repeticiones, RIR 2 y 90 s de descanso, sin peso. Se retoca en «Cambiar el objetivo de…».
+2. **Marcas.** Cada ejercicio enseña «Última vez (fecha): 8 × 70 kg · RIR 2…», con un 1RM estimado solo si hay peso mayor que 0, repeticiones y RIR; sin ellos no se calcula. Son datos, sin sugerencias de carga. Se toman de las 100 últimas sesiones; sin ninguna, «Sin marcas anteriores».
+3. **Un toque.** El botón grande «Hecha» registra la serie con los valores de la anterior (o del objetivo). Si quieres cambiarlos, «Retocar esta serie» antes de tocar. Cada serie hecha se puede quitar.
+4. **Descanso.** Cada serie hecha arranca una barra fija con la cuenta atrás, «+15 s» y «Saltar». Está calculada con una hora absoluta, así que no se desvía al recargar ni al pasar la app a segundo plano. Al acabar vibra si el dispositivo puede y lo avisa en pantalla y a los lectores de pantalla; no hay sonido.
+5. **Wake Lock.** Mientras la sesión está activa pide mantener la pantalla encendida («Pantalla encendida»). Solo funciona en contexto seguro (HTTPS o `localhost`): por HTTP en red local, o en un navegador sin soporte, avisa con «Tu navegador no permite mantener la pantalla encendida» y todo lo demás sigue igual.
+6. **Terminar.** «Terminar sesión (N series)» guarda solo lo hecho. **«Completar como planificado (+N series)»** añade de una vez las series pendientes con los valores del objetivo (marcadas «planificada») y termina; la etiqueta dice exactamente cuántas añade.
+7. **Anular.** En «Sesiones de esta semana», «Anular» (con confirmación) retira esa sesión del mapa. Las sesiones terminadas no se editan: se anulan.
+
+**Borrador por cuenta.** La sesión en curso se guarda en cada toque, solo en este navegador, y se recupera al recargar: `openrep.live.v1:local` sin cuenta y `openrep.live.v1:u:<id>` con ella (el `<id>` es opaco, nunca el correo). Al cerrar sesión el borrador queda fuera de vista y vuelve al entrar en la misma cuenta; una cuenta nunca ve ni toca el borrador de otra ni el local. Si un borrador activo tiene más de 12 h pregunta antes de reanudarse. Descartar es siempre una acción deliberada, con confirmación si hay series.
+
+**Registrar no necesita red.** Una vez cargada la página, empezar, registrar y descansar funcionan sin conexión. Terminar con cuenta sí la necesita: «Terminar» congela la carga exacta y la envía; si falla, la sesión sigue en el dispositivo, se reintenta sola al volver la conexión o a la pestaña, y también se puede forzar con «Reintentar». El envío es idempotente por UUID de sesión, de modo que doble toque, recarga o reintento nunca cuentan dos veces.
+
+**Persistencia y API.**
+
+- Sin cuenta: `openrep.sessions.v1` (`{ version, sessions }`), con la misma política que `openrep.v2`: si no se puede leer, el historial se bloquea y «Guardar y sustituir» copia antes el original a `openrep.sessions.v1.backup`. No se poda nunca, porque cambiaría el mapa de semanas pasadas.
+- Con cuenta: la migración `002_live_sessions` crea `workout_sessions` y `workout_sets` (clave `(user_id, id)`; `NULL` = sin dato, `0 kg` y `RIR 0` explícitos). Las sesiones no se copian dentro de `weekly_exercise_sets`, así que un `PUT /api/weeks` con datos antiguos de otro dispositivo no puede borrarlas.
+- `GET /api/sessions?week=YYYY-MM-DD`, `POST /api/sessions` (1 a 20 sesiones, todo o nada, con `created` o `existing` por sesión; `409 session_conflict` si el mismo `id` llega con otro contenido), `POST /api/sessions/:id/void` (idempotente; otra cuenta → 404) y `GET /api/sessions/marks`. El servidor recalcula la semana ISO (la del inicio de la sesión, reloj de Madrid) y rechaza `startedAt` a más de 24 h en el futuro.
+
+**Límites.** 15 ejercicios por sesión; objetivo de 1 a 20 series y como mucho 20 hechas por ejercicio; repeticiones de 1 a 30; peso de 0 a 1000 kg (pasos de 0,25); RIR de 0 a 10 (pasos de 0,5); descanso de 0 a 600 s (pasos de 15). 50 sesiones por semana (contando las anuladas) y 5 000 por cuenta. Sin service worker no hay carga sin conexión, y no hay cola persistente, sesión compartida entre dispositivos ni edición de sesiones terminadas.
+
+**Garantías.** `null !== 0` en todo el recorrido (un peso `0` es «sin carga», un RIR `null` es «sin dato» y nunca se trata como 0); la semana de una sesión es la de su inicio, aunque termine el lunes; cada sesión cuenta una vez; y toda fila y consulta es de la cuenta autenticada.
+
+> **Estado.** La Fase 2 está en desarrollo local; no se ha publicado ni desplegado.
 
 ## Sustituciones
 
@@ -90,6 +129,12 @@ src/
 │  ├─ training-exercises.ts   Catálogo de ejercicios, sustituciones y motor de intensidades (e1RM, RIR, RPE)
 │  ├─ draft.ts                Borrador local de la sesión rápida (clave aparte, nunca bloquea)
 │  ├─ api-repository.ts       El mismo contrato TrainingRepository contra la API de la cuenta
+│  ├─ live-session.ts         Dominio puro de la sesión en vivo: borrador, series, marcas, descanso, validación
+│  ├─ live-draft.ts           Borrador por ámbito (`local` o `u:<id>`) en localStorage
+│  ├─ session-repository.ts   Historial de sesiones (local) y contrato SessionRepository
+│  ├─ session-api-repository.ts  El mismo contrato contra /api/sessions
+│  ├─ live-controller.ts      Controlador por ámbito: envío idempotente, reintentos, marcas
+│  ├─ wake-lock.ts            Wake Lock sin excepciones, con estados
 │  ├─ quotas.ts               Roles, niveles y cuota semanal (dominio puro)
 │  ├─ server/                 Capa servidor: db (pg o PGlite), redis, crypto, auth, migraciones,
 │  │                          repositorios SQL, manejadores de la API y sus tests de integración
@@ -112,6 +157,7 @@ src/
 │  ├─ ExercisePanel.tsx       Registro semanal por ejercicio y sustituciones
 │  ├─ StrengthCalculator.tsx  Calculadora de 1RM estimado y cargas por RIR
 │  ├─ QuickSession.tsx        Registrador de sesión rápida, con borrador recuperable
+│  ├─ LiveSession.tsx, live/  Sesión en vivo: tarjeta de ejercicio, descanso, historial y anulación
 │  ├─ BalancePanel.tsx        Seis pilares de salud y radar
 │  ├─ WeekBar.tsx             Navegación de semanas, demo / en blanco, estado de guardado
 │  └─ Header.tsx, ThemeToggle.tsx, TechPanel.tsx, SummaryStats.tsx, Stepper.tsx
@@ -184,6 +230,7 @@ OPENREP_TEST_DATABASE_URL=postgres://usuario:clave@localhost:5432/openrep_test n
 | `weekly_muscle_overrides` | Series anotadas a mano por grupo. «Sin dato» es que no hay fila; `0` es descanso explícito |
 | `health_pillars_weekly` | Valor actual y meta de cada pilar; cualquiera de los dos puede ser `NULL` |
 | `weekly_exercise_sets` | Registro semanal por ejercicio (1 a 60) |
+| `workout_sessions`, `workout_sets` | Sesiones en vivo terminadas (o anuladas) y sus series; migración `002_live_sessions` |
 | `quota_usage_weekly` | Consumo de IA y voz por semana (lunes ISO de Madrid) |
 | `feature_flags` | Interruptores de las fases siguientes |
 
@@ -191,7 +238,7 @@ El servidor valida cada semana con el mismo dominio que el navegador y no arregl
 
 **Niveles y cuota semanal.** `demo` (Gratis: 3 adaptaciones de IA a la semana, sin voz), `standard` (Premium), `developer` y `unlimited`. La cuota se consume en una sola sentencia SQL, de modo que dos peticiones simultáneas no pueden gastar la misma unidad, y vuelve a empezar cada lunes. Todavía no hay funciones de IA que la gasten: el Panel Dev tiene «Probar IA» y «Probar voz» para verificar los límites.
 
-**API.** `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`, `GET` y `PUT /api/weeks`, `GET /api/health` y, solo para la propietaria, `/api/dev/overview`, `/api/dev/users/:id`, `/api/dev/flags/:key` y `/api/dev/quota-check`.
+**API.** `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`, `GET` y `PUT /api/weeks`, `GET` y `POST /api/sessions`, `GET /api/sessions/marks`, `POST /api/sessions/:id/void`, `GET /api/health` y, solo para la propietaria, `/api/dev/overview`, `/api/dev/users/:id`, `/api/dev/flags/:key` y `/api/dev/quota-check`.
 
 **Sin conexión.** Si los datos de la cuenta no se pueden cargar, la interfaz no deja editar (para no escribir encima de lo que no ha visto) y ofrece «Reintentar». Si falla un guardado, lo editado sigue en pantalla, se avisa y se reintenta solo al volver la conexión. Cerrar la pestaña antes de eso pierde ese cambio: la cola persistente es de una fase posterior.
 
@@ -211,4 +258,4 @@ Tipografías: Space Grotesk, Plus Jakarta Sans y JetBrains Mono vía `next/font/
 
 ## Privacidad
 
-Sin cuenta, todo lo que registras se guarda únicamente en el `localStorage` de tu navegador y no sale de él. Con cuenta, tus semanas se guardan en la base de datos del despliegue, asociadas a tu correo; la contraseña se guarda como hash y el servidor nunca la devuelve. No hay analítica. La semana demo es genérica e inventada.
+Sin cuenta, todo lo que registras se guarda únicamente en el `localStorage` de tu navegador y no sale de él. Con cuenta, tus semanas y sesiones en vivo se guardan en la base de datos del despliegue, asociadas a tu correo; la contraseña se guarda como hash y el servidor nunca la devuelve. No hay analítica. La semana demo es genérica e inventada.
