@@ -8,6 +8,12 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 <!-- END:nextjs-agent-rules -->
 
-## Commit al cerrar un bloque de trabajo
+## Commit y pull request al cerrar un bloque de trabajo
 
-Al cerrar un bloque de código autorizado, revisa el diff y ejecuta las comprobaciones pertinentes. Si hay cambios del bloque, crea un commit local descriptivo en la rama de trabajo y comunica su identificador. Incluye solo los cambios del encargo y conserva intactos los cambios previos o ajenos. El commit local no autoriza hacer push, abrir un pull request ni desplegar.
+Este flujo se aplica en macOS y Windows. Al cerrar un bloque con cambios, revisa el diff, ejecuta las comprobaciones pertinentes y crea un commit descriptivo que incluya únicamente los cambios del bloque.
+
+La sesión principal sube únicamente la rama de trabajo a GitHub y abre un pull request (PR) en borrador o actualiza el PR abierto de esa misma rama. Comprueba que el último commit del PR coincide con el SHA que se pretendía publicar y comunica el SHA y el enlace del PR. Abre el PR solo si hay cambios del encargo respecto de la rama base.
+
+Si la rama contiene cambios ajenos, el push se rechaza o el PR anterior de esa rama ya se fusionó, conserva todo el trabajo y resuelve el alcance de la rama y del PR antes de publicar. Nunca fuerces el push. Fusionar o desplegar requiere autorización expresa.
+
+Los agentes delegados entregan su commit local a la sesión principal, que integra los subbloques del mismo encargo y centraliza su publicación en un único PR.
