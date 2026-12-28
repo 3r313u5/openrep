@@ -97,7 +97,7 @@ interface UndoStep {
   label: string;
 }
 
-export function OpenRepApp() {
+export function OpenRepApp({ version }: { version: string }) {
   const session = useSession();
   const userId = session.user?.id ?? null;
   // Un almacén por cuenta: al cambiar de cuenta no queda en memoria nada de la anterior.
@@ -128,6 +128,7 @@ export function OpenRepApp() {
   return (
     <Workspace
       key={userId ?? "local"}
+      version={version}
       store={store}
       live={live}
       session={session}
@@ -138,6 +139,7 @@ export function OpenRepApp() {
 }
 
 interface WorkspaceProps {
+  version: string;
   store: TrainingStore;
   /** `null` mientras no se sabe si hay sesión: no se enseña ninguna sesión en vivo. */
   live: LiveController | null;
@@ -149,7 +151,7 @@ interface WorkspaceProps {
 
 const readInitialLive = () => INITIAL_LIVE_STATE;
 
-function Workspace({ store, live: controller, session, accountNotice, onAccountNotice }: WorkspaceProps) {
+function Workspace({ version, store, live: controller, session, accountNotice, onAccountNotice }: WorkspaceProps) {
   const { user } = session;
   const sessionTaps = useSessionTaps();
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
@@ -280,7 +282,7 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
         : state.save === "failed"
           ? { text: `No se pudo guardar en ${place}`, tone: "warn" }
           : showingDemo
-            ? { text: "Ejemplo en el mapa: tus cambios empiezan en blanco", tone: "soft" }
+            ? { text: "Semana de ejemplo sin guardar", tone: "soft" }
             : state.save === "saved"
               ? { text: `Guardado en ${place}`, tone: "ok" }
               : { text: `Datos de ${place}`, tone: "soft" };
@@ -402,7 +404,7 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
           </p>
         </section>
 
-        <TechPanel />
+        <TechPanel version={version} />
 
         <WeekBar
           weekKey={weekKey}
@@ -411,7 +413,7 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
           status={status}
           undoLabel={undo?.label ?? null}
           onWeek={goToWeek}
-          onDemo={() => commit(demoWeek(), "Semana demo cargada")}
+          onDemo={() => commit(demoWeek(), "Semana de ejemplo cargada")}
           onBlank={() => commit(emptyWeek(), "Semana en blanco")}
           onUndo={undoLast}
         />
@@ -459,8 +461,8 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
         {showingDemo && (
           <p className="notice p-4 text-sm">
             <span className="notice-title font-semibold">Vista de ejemplo.</span> El resumen y el mapa
-            enseñan una semana demo que no está guardada. Lo que anotes abajo empieza en una semana en
-            blanco; para editar la demo, pulsa «Cargar semana demo».
+            muestran datos de ejemplo sin guardar. Tus anotaciones empiezan en una semana en blanco.
+            Para guardar y editar el ejemplo, pulsa «Cargar semana de ejemplo».
           </p>
         )}
 
@@ -510,7 +512,7 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
 
       <footer className="mt-10 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-1 text-sm text-fg-soft">
         <p>
-          <span className="font-semibold text-fg">Set2Sweat</span> · demo de seguimiento semanal
+          <span className="font-semibold text-fg">Set2Sweat</span> · Seguimiento semanal
           de volumen y pilares de salud.{" "}
           {user ? "Tus datos se guardan en tu cuenta." : "Tus datos no salen de este navegador."}
         </p>

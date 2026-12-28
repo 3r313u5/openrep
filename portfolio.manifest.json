@@ -4,32 +4,32 @@
   "kind": "product",
   "order": 2,
   "featured": true,
-  "title": "OpenRep",
-  "subtitle": "Entrenamiento, mapa SVG y 6 pilares de salud",
-  "tagline": "Hub de entrenamiento y salud sobre mapa SVG propio con semántica estricta null !== 0",
+  "title": "Set2Sweat",
+  "subtitle": "Entrenamiento y mapa semanal por grupo muscular",
+  "tagline": "Registra el peso y las repeticiones de cada serie y controla los descansos desde el móvil.",
   "category": "Micro-SaaS · Entrenamiento y Salud",
-  "phase": "Fase 2 en curso · Sesión en vivo móvil",
-  "status": "En vivo",
+  "phase": "Fase 2 en curso · Entrenamiento en móvil",
+  "status": "Versión 0.2.0",
   "statusTone": "cyan",
   "visual": "openrep",
   "demoUrl": "https://openrep.51.170.62.89.sslip.io",
   "repoUrl": "https://github.com/3r313u5/openrep",
-  "summary": "Seguimiento de entrenamiento y salud con sesión en vivo, mapa de 15 grupos musculares, 38 ejercicios y 6 pilares de salud. Funciona sin cuenta o con historial sincronizado en PostgreSQL.",
+  "summary": "Consulta tu última marca, ajusta el peso y anota cada serie. Al terminar el entrenamiento, el mapa semanal muestra cuántas series llevas en cada uno de los 15 grupos musculares.",
   "liveNow": [
-    "Sesión en vivo para móvil con registro en un toque, temporizador de descanso, borrador por cuenta y actualización del mapa al terminar.",
-    "Siluetas SVG frontal y trasera de 15 grupos, catálogo de 38 ejercicios y seis pilares de salud. El historial funciona en el navegador o con cuenta en PostgreSQL."
+    "Elige el tema claro u oscuro. Durante la sesión puedes ver las series pendientes, ajustar el descanso y retomar el entrenamiento donde lo dejaste.",
+    "La guía animada del press de banca te permite alternar entre pectoral y tríceps sin perder de vista la serie ni el temporizador."
   ],
   "nextUp": [
-    "Vista específica para entrenar en móvil, nutrición por anclas, integración con TimeTuck y exportación .ics.",
-    "Fases 3–4: entrevista guiada de 9 bloques, cápsula HUD voz/texto, HealthConnector (Oura, Fitbit, móvil) y cola offline persistente en IndexedDB."
+    "La fase 2 prevé añadir nutrición por anclas, integración con TimeTuck y exportación al calendario en formato .ics.",
+    "Para fases posteriores se plantean una entrevista guiada, controles por voz y texto, conexiones con Oura y Fitbit y sincronización al recuperar la conexión."
   ],
   "highlights": [
-    "Batería automatizada con node:test cubriendo dominio null !== 0, ejercicios, sustituciones, borrador, integración con PostgreSQL/PGlite, cifrado y contraste WCAG AA ≥ 4.5:1.",
-    "Maniquí SVG artesanal sin runtime 3D ni analítica; contabilidad muscular transparente sin doble conteo físico.",
-    "Contrato asíncrono TrainingRepository desacoplado: mismo dominio en localStorage (v2) y en API PostgreSQL."
+    "El catálogo reúne 38 ejercicios. Puedes consultar el mapa de frente o de espalda y seguir seis pilares de salud.",
+    "Cada serie cuenta una sola vez en el total semanal. El mapa distingue entre cero series y un dato sin registrar.",
+    "Guarda el historial en el navegador sin crear una cuenta o usa tu cuenta para consultarlo desde otros dispositivos."
   ],
   "stack": ["Next.js 16", "TypeScript", "PostgreSQL", "Redis / Valkey", "SVG", "Docker"],
-  "ecosystemRole": "Vertical de entrenamiento, recuperación y salud del ecosistema: exportará sesiones planificadas y completadas hacia TimeTuck sin duplicar Google OAuth.",
+  "ecosystemRole": "La integración prevista con TimeTuck permitirá llevar al calendario las sesiones planificadas y las completadas.",
   "connectsTo": ["timetuck"],
-  "liveHint": "Subdominio HTTPS propio · Sesión en vivo desplegada"
+  "liveHint": "Abre la aplicación en el navegador o añádela a la pantalla de inicio del móvil."
 }

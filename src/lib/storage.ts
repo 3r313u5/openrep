@@ -50,7 +50,7 @@ export interface LoadResult {
 const WARNING_UNREADABLE =
   "Los datos guardados en este navegador no se pueden leer. No se han modificado ni borrado: lo que registres ahora solo se guardará cuando pulses «Guardar y sustituir».";
 const WARNING_UNAVAILABLE =
-  "Este navegador no permite acceder al almacenamiento local. Puedes usar OpenRep, pero los cambios solo durarán esta visita.";
+  "Este navegador no permite acceder al almacenamiento local. Puedes usar Set2Sweat, pero los cambios solo durarán esta visita.";
 /** Aviso cuando «Guardar y sustituir» se cancela porque no se pudo conservar el original. */
 export const WARNING_BACKUP_FAILED =
   "No se ha podido crear la copia de seguridad de los datos anteriores (puede que el navegador no tenga espacio libre), así que no se ha sustituido nada: lo guardado sigue intacto. Libera espacio y vuelve a pulsar «Guardar y sustituir».";
@@ -59,8 +59,8 @@ const warningPartial = (count: number) =>
 
 const LEGACY_KEPT = "Lo anterior sigue guardado, sin cambios, en este navegador.";
 const WARNING_LEGACY_GOALS =
-  "OpenRep ha sustituido los seis objetivos de equilibrio por seis pilares de salud. Tus series se conservan; los valores de los objetivos antiguos no se trasladan a los pilares.";
-const WARNING_LEGACY_UNREADABLE = `Los datos de una versión anterior de OpenRep no se pueden leer. ${LEGACY_KEPT} Lo que registres ahora se guarda aparte.`;
+  "Set2Sweat conserva tus series. Los valores de los seis objetivos de equilibrio de la versión anterior no se trasladan a los seis pilares de salud.";
+const WARNING_LEGACY_UNREADABLE = `Los datos de una versión anterior de OpenRep no se pueden leer. ${LEGACY_KEPT} Set2Sweat guardará tus nuevos registros aparte.`;
 const warningLegacyPartial = (count: number) =>
   `${count === 1 ? "Un dato de la versión anterior no era válido y se muestra" : `${count} datos de la versión anterior no eran válidos y se muestran`} como «sin dato».`;
 

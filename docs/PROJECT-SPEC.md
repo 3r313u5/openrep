@@ -1,15 +1,15 @@
-# OpenRep · Especificación Maestra del Proyecto
+# Set2Sweat · Especificación Maestra del Proyecto
 
-> **Estado:** La Fase 1 está en producción. La Fase 2 empieza con la implementación de la sesión en vivo, verificada en local y con prioridad móvil. El siguiente paso es diseñar una vista específica para entrenar desde el móvil. Siguen pendientes la nutrición por anclas, la integración con TimeTuck y la exportación `.ics`.
+> **Fase 2 en curso · Set2Sweat 0.2.0.** OpenRep pasa a llamarse Set2Sweat. La sesión en vivo de la PR 5 conserva el historial, los borradores y las marcas. La actualización incorpora una vista específica para entrenar desde el móvil y una guía animada del press de banca. Siguen pendientes la nutrición por anclas, la integración con TimeTuck y la exportación `.ics`.
 
 ---
 
 ## 1. Visión y propósito
 
-**OpenRep** evoluciona desde un seguidor semanal de volumen muscular en navegador hacia un **hub completo de entrenamiento, recuperación y salud** conectado con **TimeTuck**:
+**Set2Sweat** reúne el registro de entrenamientos, el mapa semanal de volumen muscular y los seis pilares de salud. La hoja de ruta incluye la conexión con **TimeTuck** y las demás prestaciones previstas en esta especificación.
 
 1. **Mapa corporal SVG propio e interactivo (15 grupos musculares)** con semántica estricta **`null !== 0`** y vista dual **`Directo / Total contable (1 + 0,5)`**.
-2. **Registro ágil en el gimnasio (estilo Fitbod) y registro exprés:** sesión en vivo móvil-first con marcas previas y temporizador de descanso, botón *«Completar como planificado»* y **cápsula HUD voz/texto** para dictar series o adaptar la sesión en tiempo real.
+2. **Registro en el gimnasio y registro exprés.** La sesión móvil muestra las marcas previas y el temporizador de descanso. También permite «Completar como planificado». El dictado y las adaptaciones por voz y texto quedan para una fase posterior.
 3. **Motor determinista de intensidades:** cálculo transparente de **RIR/RPE**, **e1RM estimado (`%1RM`)**, tonelaje y **doble progresión conservadora**.
 4. **Entrevista personalizada en 9 bloques (`0`–`8`)** + **planificación nutricional por anclas** (con modo detallado opcional).
 5. **6 pilares de salud y recuperación** + conector **`HealthConnector`** (Oura Ring, Fitbit e ingesta segura desde móviles Apple Health / Health Connect).
@@ -43,10 +43,10 @@
 
 ### 3.1 Entrenamiento en vivo, mapa corporal e intensidades
 
-- **Tres vías unificadas de registro:**
-  1. **Sesión en vivo móvil-first:** cada ejercicio muestra objetivo (`series × reps × RIR`), última marca registrada, botón de **1 toque** por serie y temporizador de descanso + *Wake Lock*.
+- **Vías de registro actuales y previstas**
+  1. **Sesión en vivo.** La vista móvil muestra las series completadas, la actual y las pendientes. Permite ajustar peso, repeticiones y RIR, consultar la última marca, registrar con un toque y controlar el descanso. En press de banca, «Técnica y músculos» permite alternar entre pectoral y tríceps y pausar la animación. Con movimiento reducido se muestra inicialmente una imagen fija.
   2. **Registro exprés post-entreno:** botón *«Completar como planificado»* para cerrar toda la sesión si se entrenó sin mirar el móvil.
-  3. **Cápsula HUD voz/texto:** dicta series (*«banca 3 de 8 con 70, RIR 2»*) o pide adaptaciones al instante.
+  3. **Cápsula HUD de voz y texto, prevista.** Permitirá dictar series (*«banca 3 de 8 con 70, RIR 2»*) o pedir adaptaciones al instante.
 - **Adaptaciones en tiempo real (dos velocidades):**
   - **Sustituciones instantáneas offline (0 ms, estilo Fitbod):** catálogo local por patrón motor, grupo principal y material disponible para resolver máquina ocupada sin depender de red ni LLM.
   - **Adaptaciones combinadas con asistente (IA):** reorganizar por poco tiempo (**Sesión Mínima Viable ~25 min**), fatiga acumulada o molestia articular en tarjeta previa confirmable en **1 clic**.
@@ -92,7 +92,7 @@ Además, check-in explícito con `source.id` (`manual`, `oura`, `fitbit`, `mobil
 
 ### 3.5 Integraciones: Puente TimeTuck + `HealthConnector`
 
-- **Puente API directo OpenRep → TimeTuck:**
+- **Puente previsto entre las API de Set2Sweat y TimeTuck**
   - Bases aisladas (`openrep` y `timetuck` en `postgres-shared`); enlace autorizado por usuario mediante token/vinculación entre cuentas.
   - Envía sesiones planificadas y su actualización al completarse (título, horario/duración, enlace directo a la sesión). Si el usuario conectó Google Calendar en TimeTuck (Fase 2A), TimeTuck lo propaga automáticamente sin duplicar OAuth.
   - Sin revisión dominical obligatoria; reprogramación flexible bajo demanda. Exportación `.ics` de solo lectura disponible como alternativa sin cuenta TimeTuck.
@@ -102,7 +102,7 @@ Además, check-in explícito con `source.id` (`manual`, `oura`, `fitbit`, `mobil
 
 ### 3.6 Móvil y PWA Offline-First en 2 escalones (estilo Fitbod)
 
-1. **Escalón 1 (Fases 1–2):** `manifest.json` instalable en móvil, *Wake Lock* durante sesión activa, temporizador de descanso, **borrador local automático** de la sesión en curso ante cortes 4G, catálogo local de sustituciones instantáneas y UUID de idempotencia por serie/sesión.
+1. **Escalón 1 (fases 1–2).** La aplicación instalable conserva el mismo origen y `/manifest.webmanifest`, con `id`, `scope` y `start_url` en `/`. Mantiene las claves `openrep.*` y la elección de tema claro u oscuro. Tras cargar la página, la sesión ofrece *Wake Lock* cuando está disponible, temporizador de descanso, borrador local automático y catálogo local de sustituciones. Cada sesión se identifica con un UUID para evitar duplicados.
 2. **Escalón 2 (Fase 4):** Service Worker disciplinado (`network-first` para la shell Next.js, exclusión estricta de `/api/*`), caché de plan y catálogo en IndexedDB y cola `outbox` idempotente al recuperar conexión.
 
 ### 3.7 Multiusuario, frontera Gratis vs Premium y Panel Dev
@@ -145,7 +145,7 @@ Sigue el patrón arquitectónico auditado en TimeTuck Fase 1 (`postgres-shared` 
 | **OR-D4** | **Entrevista y seguridad** | Entrevista de **9 bloques (`0`–`8`)** con filtro inicial de seguridad sin diagnosticar; estado de tolerancia siempre declarado por el usuario y validación explícita antes de aplicar cambios |
 | **OR-D5** | **Planificación nutricional** | **Modo Anclas por defecto** (día entreno/descanso, proteína objetivo, 3–4 anclas repetibles, exclusiones y «opción cansancio») + **modo detallado opcional** de macros/kcal |
 | **OR-D6** | **6 pilares de salud** | Reemplazo total por **6 pilares 100 % salud/rendimiento**: *Sueño, Nutrición, Hidratación, Pasos, Movilidad, Energía/Recuperación* (Trabajo/Ocio/Proyectos solo en TimeTuck) |
-| **OR-D7** | **Integraciones + PWA** | **Puente API directo OpenRep → TimeTuck** (sin revisión dominical obligatoria + `.ics` opcional); **`HealthConnector`** (Oura/Fitbit OAuth + ingesta móvil Apple Health/Health Connect); **PWA offline-first estilo Fitbod en 2 escalones** (sustituciones offline + borrador + `manifest` primero; SW + IndexedDB `outbox` después) |
+| **OR-D7** | **Integraciones + PWA** | **Puente previsto de Set2Sweat a TimeTuck** (sin revisión dominical obligatoria y con `.ics` opcional), **`HealthConnector`** (Oura/Fitbit OAuth e ingesta móvil Apple Health/Health Connect) y **PWA en dos escalones** (primero sustituciones locales, borrador y manifiesto, después service worker y cola en IndexedDB) |
 | **OR-D8** | **Multiusuario y Premium** | BD `openrep` en `postgres-shared` + `redis-shared`; Gratis incluye **2–3 adaptaciones IA/semana**, mapa, sesión en vivo, sustituciones offline y 6 pilares; Premium (`Panel Dev` o BYOK) desbloquea entrevista, Coach voz/texto y nutrición IA |
 
 ---
@@ -157,15 +157,15 @@ El primer bloque de la Fase 2 implementa el registro de series en un toque, el t
 | Fase | Alcance principal | Estimación orientativa | Criterio de cierre |
 |---|---|---|---|
 | **Fase 1 · Fundación + Modelo de sesiones y 6 pilares** | BD `openrep` (`postgres-shared`/`redis-shared`), auth multiusuario + Panel Dev, migración a 6 pilares de salud, catálogo de ejercicios (`primaryGroup`/`secondaryGroups`, selector `Directo / 1+0,5`), calculadora e1RM/RIR, sustituciones deterministas offline, `manifest.json` + borrador local | **~1,5–2 h** | Registro/login aislado, `9` tests nuevos + batería existente en verde, AA verificado en `contrast.test.ts` y Panel Dev operativo |
-| **Fase 2 · Sesión en vivo + Nutrición por anclas + Puente TimeTuck** | Pantalla móvil-first de sesión en vivo (1 toque, temporizador descanso, *Wake Lock*, «Completar como planificado»), módulo nutrición por anclas (+ opcional macros) y puente API OpenRep → TimeTuck + `.ics` | **~2–2,5 h** | Sesión completa registrable en <1 toque/serie con refresco automático del mapa y exportación a TimeTuck sin duplicados |
+| **Fase 2 · Sesión en vivo + Nutrición por anclas + Puente TimeTuck** | Sesión móvil de Set2Sweat (registro en un toque, descanso, *Wake Lock*, «Completar como planificado» y guía de press de banca). Pendientes la nutrición por anclas (macros opcionales), el puente a TimeTuck y la exportación `.ics` | **~2–2,5 h** | Sesión completa registrable en <1 toque/serie con refresco automático del mapa y exportación a TimeTuck sin duplicados |
 | **Fase 3 · Entrevista 9 bloques + Coach HUD voz/texto + Nutrición IA** | Entrevista conversacional `0`–`8`, cápsula HUD compartida con TimeTuck (voz BYOK/Gemini/Web Speech, silencioso por defecto), cuota semanal `2–3/sem` en gratis + desbloqueo Premium, adaptaciones en tiempo real y generación de planes tras validación | **~2–3 h** | Entrevista completa retomable, adaptaciones en tiempo real funcionando y cuotas semanales verificadas en Redis/PostgreSQL |
 | **Fase 4 · `HealthConnector` + PWA Offline-First Escalón 2** | OAuth Oura Ring + Fitbit, endpoint `/api/health-sync/ingest` para Atajos iOS / Health Connect Android, Service Worker `network-first` + cola `outbox` en IndexedDB | **~2–2,5 h** | Ingesta multi-fuente sin duplicados ni inferencia médica y registro de sesión completo 100 % funcional sin cobertura |
 
 ---
 
-## 7. Checklist de arranque para el próximo agente (Claude / Codex)
+## 7. Historial de OpenRep antes de la fase 1
 
-Estado verificado del repositorio `C:\Users\dmmar\code\openrep`:
+Esta lista conserva el estado de partida del repositorio `openrep` y las recomendaciones originales para la fase 1.
 
 - **Lo que ya existe y debe preservarse:**
   - `src/lib/training-model.ts`: dominio puro sin React ni DOM con `null !== 0`, semanas ISO en `Europe/Madrid`, validación estricta (`VOLUME_STEP = 0.5`).
