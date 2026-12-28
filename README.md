@@ -1,8 +1,10 @@
-# OpenRep
+# Set2Sweat
 
-Seguimiento semanal de **volumen de entrenamiento** y **pilares de salud**, en una sola pantalla. Funciona sin cuenta, con los datos en tu navegador; si el despliegue tiene base de datos, también con cuenta y el historial en el servidor.
+**Set2Sweat** es el nuevo nombre de **OpenRep**. La versión **0.2.0** renueva la sesión móvil de la misma aplicación. Puedes registrar tus entrenamientos, consultar el volumen semanal por músculo y seguir seis pilares de salud. Sin cuenta, los datos se guardan en el navegador. Si el despliegue tiene base de datos, también puedes usar una cuenta con historial en el servidor.
 
-OpenRep es una demo pública de micro-producto: [← Portfolio](https://portfolio.51.170.62.89.sslip.io).
+Para continuar un entrenamiento al actualizar, abre la misma dirección en el mismo perfil del navegador y recarga la página. Se conservan el tema, la semana, las marcas, el historial y el borrador de la sesión en curso. Otra dirección, incluso si solo cambia el puerto, tiene su propio almacenamiento local. Puedes consultar la versión en el **Panel técnico**.
+
+[← Portfolio](https://portfolio.51.170.62.89.sslip.io)
 
 ## Qué hace
 
@@ -17,7 +19,7 @@ OpenRep es una demo pública de micro-producto: [← Portfolio](https://portfoli
 - **Instalable en el móvil.** Con «Añadir a pantalla de inicio» se abre a pantalla completa, con su icono.
 - **Salud y recuperación.** Seis pilares (Sueño, Nutrición, Hidratación, Pasos, Movilidad, Energía / Recuperación) de 0 a 10, valor actual frente a meta, con radar y barras.
 - **Semanas.** Anterior / actual / siguiente y selector de fecha; cualquier día se normaliza al lunes ISO de su semana según el reloj de `Europe/Madrid`.
-- **Datos demo.** «Cargar semana demo» rellena la semana con datos genéricos inventados; «Empezar en blanco» la vacía. Hay un «Deshacer» para el último cambio. En la primera visita, el resumen y el mapa enseñan esa demo como vista de ejemplo, sin guardarla; el inspector, los ejercicios y los pilares parten de la semana en blanco, así que la primera pulsación guarda exactamente lo que enseñan (+1 sobre vacío = 1).
+- **Semana de ejemplo.** En la primera visita, el resumen y el mapa muestran un ejemplo sin guardarlo. Tus anotaciones empiezan en blanco. «Cargar semana de ejemplo» sustituye los valores de la semana por los del ejemplo y los guarda. «Empezar en blanco» vacía esos valores. Puedes deshacer el último cambio. Las sesiones en vivo terminadas se guardan aparte.
 - **Cuentas (opcional).** Si el despliegue tiene base de datos, la barra superior ofrece «Iniciar sesión» y «Crear cuenta», que se abren en una ventana sobre la página; con sesión, enseña tu cuenta, «Cerrar sesión» y, para la propietaria, «Panel Dev» a un clic. Al crear la cuenta se copian las semanas y las sesiones en vivo de ese navegador. Sin base de datos, esos botones no aparecen y todo sigue en local.
 - **Panel Dev.** Solo para la cuenta propietaria: estado del sistema, cuentas con su nivel y cuota semanal, y flags.
 - **Tema oscuro (por defecto) y claro**, sin parpadeo al cargar.
@@ -54,18 +56,18 @@ Por ejercicio no existe el cero: se guardan enteros de 1 a 60 y, al quitar las s
 | Registro semanal por ejercicio (1 a 60) | `openrep.v2` / `weekly_exercise_sets` | «Ejercicios de la semana» |
 | Sesiones en vivo terminadas | `openrep.sessions.v1` / `workout_sessions` y `workout_sets` | Sesión en vivo |
 
-Cada serie física cuenta una vez (+1 al principal, +0,5 contable a cada secundario), pero **no anotes la misma serie en dos fuentes**: el mapa no lo detecta. El inspector rotula la suma «De ejercicios y sesiones (principal)». Una semana con sesiones nunca se muestra como demo.
+Cada serie física cuenta una vez (+1 al principal, +0,5 contable a cada secundario). Evita anotar la misma serie en dos fuentes porque el mapa no lo detecta. El inspector rotula la suma «De ejercicios y sesiones (principal)». La vista de ejemplo inicial se omite si ya hay sesiones terminadas esa semana.
 
 ## Sesión en vivo
 
-Pensada primero para el móvil (referencia 390 × 844, con ancho mínimo de diseño de 320 px y controles táctiles de 44 px). Se usa desde el panel «Sesión en vivo»:
+En la primera visita, «Ver entrenamiento» lleva desde la portada de Set2Sweat al panel «Sesión en vivo». También puedes ir directamente a `/#entrenamiento`. Al reanudar una sesión se omite la portada. El logotipo de la cabecera permite abrirla de nuevo. El tema oscuro o claro se elige en ambas vistas y se recuerda en `openrep.theme`.
 
 1. **Empezar.** «Empezar sesión» y, con «Añadir a la sesión», eliges ejercicios del catálogo (hasta 15). Cada uno precarga el objetivo de su última marca o, si no hay, 3 series × 10 repeticiones, RIR 2 y 90 s de descanso, sin peso. Se retoca en «Cambiar el objetivo de…».
-2. **Marcas.** Cada ejercicio enseña «Última vez (fecha): 8 × 70 kg · RIR 2…», con un 1RM estimado solo si hay peso mayor que 0, repeticiones y RIR; sin ellos no se calcula. Son datos, sin sugerencias de carga. Se toman de las 100 últimas sesiones; sin ninguna, «Sin marcas anteriores».
-3. **Un toque.** El botón grande «Hecha» registra la serie con los valores de la anterior (o del objetivo). Si quieres cambiarlos, «Retocar esta serie» antes de tocar. Cada serie hecha se puede quitar.
-4. **Descanso.** Cada serie hecha arranca una barra fija con la cuenta atrás, «+15 s» y «Saltar». Está calculada con una hora absoluta, así que no se desvía al recargar ni al pasar la app a segundo plano. Al acabar vibra si el dispositivo puede y lo avisa en pantalla y a los lectores de pantalla; no hay sonido.
+2. **Series y marcas.** La tira señala la serie actual, las completadas y las pendientes. Deslízala si hay más de las que caben. «Sesión anterior» muestra la serie equivalente de la última marca o la última serie disponible. En «RIR de esta serie y marcas anteriores» puedes ver la fecha, los valores y el 1RM estimado cuando hay datos suficientes.
+3. **Registrar serie.** Toca el peso o las repeticiones para escribir el valor, o usa los botones − y +. Arrastra la escala de peso o pulsa sus flechas del teclado para ajustar de 0,25 en 0,25 kg. Si dejas el campo vacío, queda sin dato. «Técnica y músculos» conserva lo que estabas editando. En press de banca puedes alternar entre pectoral y tríceps y pausar la animación. Con movimiento reducido se abre una imagen fija.
+4. **Descanso.** Tras registrar aparecen «Deshacer registro» y una cuenta atrás con «+15 s» y «Saltar». El descanso se calcula con una hora absoluta y se recupera al recargar. Pausar el cronómetro superior solo detiene la medición visible en esa pestaña. Al acabar el descanso se avisa en pantalla y a los lectores de pantalla, con vibración si el dispositivo la admite.
 5. **Wake Lock.** Mientras la sesión está activa pide mantener la pantalla encendida («Pantalla encendida»). Solo funciona en contexto seguro (HTTPS o `localhost`): por HTTP en red local, o en un navegador sin soporte, avisa con «Tu navegador no permite mantener la pantalla encendida» y todo lo demás sigue igual.
-6. **Terminar.** «Terminar sesión (N series)» guarda solo lo hecho. **«Completar como planificado (+N series)»** añade de una vez las series pendientes con los valores del objetivo (marcadas «planificada») y termina; la etiqueta dice exactamente cuántas añade.
+6. **Ejercicios y cierre.** Toca el nombre de la rutina para ir a las opciones de la sesión. Puedes cambiar de ejercicio, quitar series en «Series hechas» y guardar solo lo hecho con «Terminar sesión (N series)». **«Completar como planificado (+N series)»** añade las series pendientes con los valores del objetivo, las marca como «planificada» y termina.
 7. **Anular.** En «Sesiones de esta semana», «Anular» (con confirmación) retira esa sesión del mapa. Las sesiones terminadas no se editan: se anulan.
 
 **Borrador por cuenta.** La sesión en curso se guarda en cada toque, solo en este navegador, y se recupera al recargar: `openrep.live.v1:local` sin cuenta y `openrep.live.v1:u:<id>` con ella (el `<id>` es opaco, nunca el correo). Al cerrar sesión el borrador queda fuera de vista y vuelve al entrar en la misma cuenta; una cuenta nunca ve ni toca el borrador de otra ni el local. Si un borrador activo tiene más de 12 h pregunta antes de reanudarse. Descartar es siempre una acción deliberada, con confirmación si hay series, y solo descarta la sesión que se confirmó: si otra pestaña la cambió entretanto, no se toca.
@@ -84,7 +86,7 @@ Pensada primero para el móvil (referencia 390 × 844, con ancho mínimo de dise
 
 **Garantías.** `null !== 0` en todo el recorrido (un peso `0` es «sin carga», un RIR `null` es «sin dato» y nunca se trata como 0); la semana de una sesión es la de su inicio, aunque termine el lunes; cada sesión cuenta una vez; y toda fila y consulta es de la cuenta autenticada.
 
-> **Estado.** La Fase 2 está en desarrollo local; no se ha publicado ni desplegado.
+> **Fase 2 en curso.** La sesión en vivo se incorporó a OpenRep en la PR 5. Set2Sweat 0.2.0 renueva los temas claro y oscuro e incorpora una vista específica para entrenar en el móvil y una guía animada del press de banca. Siguen pendientes la nutrición por anclas, la integración con TimeTuck y la exportación al calendario.
 
 ## Sustituciones
 
@@ -92,7 +94,9 @@ Pensada primero para el móvil (referencia 390 × 844, con ancho mínimo de dise
 
 ## Borrador local e instalación
 
-El borrador de la sesión rápida vive en `openrep.draft.v1`, aparte de los datos de entrenamiento (`openrep.v2`): se escribe en cada retoque, se borra al registrar o descartar, y si no se puede leer se ignora sin bloquear nada. `src/app/manifest.ts` genera `/manifest.webmanifest` con los iconos de `public/icons/`. No hay service worker: instalada, la app necesita red para cargar; lo que funciona sin red una vez abierta es lo que ya vive en el navegador.
+El borrador de la sesión rápida se comparte en el mismo navegador y origen bajo `openrep.draft.v1`. Se guarda con cada retoque y se borra al registrar o descartar. Si es ilegible se ignora. La sesión en vivo mantiene un borrador independiente por cuenta y otro para el uso sin cuenta.
+
+`src/app/manifest.ts` genera `/manifest.webmanifest` con los iconos de `public/icons/`. Set2Sweat conserva la identidad de instalación de OpenRep en el mismo origen, con `id`, `scope` y `start_url` en `/`. La app instalada necesita red para cargar la página porque aún no hay service worker. Una vez abierta, puedes seguir trabajando con los datos locales sin conexión.
 
 ## Intensidades
 
@@ -127,7 +131,7 @@ docker run --rm -p 3000:3000 openrep
 ```
 src/
 ├─ lib/                       Dominio y persistencia (sin React)
-│  ├─ training-model.ts       Catálogos, semanas, validación, contabilidad por grupo, sesiones, demo
+│  ├─ training-model.ts       Catálogos, semanas, validación, contabilidad por grupo, sesiones, ejemplo
 │  ├─ training-exercises.ts   Catálogo de ejercicios, sustituciones y motor de intensidades (e1RM, RIR, RPE)
 │  ├─ draft.ts                Borrador local de la sesión rápida (clave aparte, nunca bloquea)
 │  ├─ api-repository.ts       El mismo contrato TrainingRepository contra la API de la cuenta
@@ -161,7 +165,7 @@ src/
 │  ├─ QuickSession.tsx        Registrador de sesión rápida, con borrador recuperable
 │  ├─ LiveSession.tsx, live/  Sesión en vivo: tarjeta de ejercicio, descanso, historial y anulación
 │  ├─ BalancePanel.tsx        Seis pilares de salud y radar
-│  ├─ WeekBar.tsx             Navegación de semanas, demo / en blanco, estado de guardado
+│  ├─ WeekBar.tsx             Navegación de semanas, ejemplo / en blanco, estado de guardado
 │  └─ Header.tsx, ThemeToggle.tsx, TechPanel.tsx, SummaryStats.tsx, Stepper.tsx
 └─ app/                       layout.tsx, page.tsx, manifest.ts, apple-icon.png, globals.css (tokens de ambos temas)
    └─ api/                    Rutas finas: cada una delega en un manejador de src/lib/server/api.ts
@@ -193,9 +197,9 @@ La interfaz solo conoce este contrato. Lo implementan dos repositorios: la API d
 
 **Varias pestañas.** Un guardado normal no vuelca todo lo que hay en memoria: relee `openrep.v2`, escribe encima solo las semanas modificadas en esa pestaña (`dirtyWeeks`) y devuelve la unión, de modo que una pestaña nunca borra las semanas que otra acaba de guardar. Además, el almacén escucha el evento `storage` y se pone al día cuando otra pestaña cambia la clave. Si dos pestañas editan la misma semana, gana la última escritura de esa semana.
 
-**Datos dañados.** Si el JSON guardado no se puede leer (incluida una clave `openrep.v2` vacía), o contiene valores, semanas o claves que el modelo no reconoce, OpenRep muestra un aviso y el repositorio **se bloquea**: no sobrescribe ni borra nada. Puedes seguir editando en memoria; solo al pulsar «Guardar y sustituir» se escribe, y antes se guarda una copia del contenido original en `openrep.v2.backup` y se comprueba que coincide. Si esa copia no se puede crear (por ejemplo, por falta de espacio), la sustitución se cancela y el original queda intacto. La protección vive en el repositorio, no en los componentes, así que ninguna pantalla puede saltársela por descuido.
+**Datos dañados.** Si el JSON guardado no se puede leer (incluida una clave `openrep.v2` vacía) o contiene valores, semanas o claves que el modelo no reconoce, Set2Sweat muestra un aviso y el repositorio **bloquea la escritura**. Puedes seguir editando en memoria. Al pulsar «Guardar y sustituir», el repositorio guarda primero el original en `openrep.v2.backup` y comprueba que la copia coincide. Si no puede crearla, cancela la sustitución y conserva el original. Esta protección se aplica a todas las pantallas.
 
-**Migración desde `openrep.v1`.** La versión anterior guardaba seis objetivos de equilibrio (Descanso, Ocio, Trabajo, Ejercicio, Relaciones, Proyectos propios) bajo `openrep.v1`. Mientras no exista `openrep.v2`, OpenRep lee esa clave y trae las series tal cual, con `null` y `0` intactos. Los valores de los objetivos antiguos no se trasladan, porque no tienen un pilar equivalente, y un aviso lo explica. El primer cambio se guarda en `openrep.v2`; `openrep.v1` nunca se escribe ni se borra, así que hace de copia de lo anterior. Por eso el formato anterior nunca bloquea el guardado, ni siquiera si está dañado.
+**Migración desde `openrep.v1`.** Las primeras versiones de OpenRep guardaban seis objetivos de equilibrio (Descanso, Ocio, Trabajo, Ejercicio, Relaciones, Proyectos propios) bajo `openrep.v1`. Mientras no exista `openrep.v2`, Set2Sweat lee esa clave y trae las series tal cual, con `null` y `0` intactos. Un aviso explica que los objetivos antiguos carecen de un pilar equivalente y sus valores no se trasladan. El primer cambio se guarda en `openrep.v2` y conserva `openrep.v1` intacta. El formato anterior nunca bloquea el guardado, ni siquiera si está dañado. Actualizar desde la sesión móvil de OpenRep, que ya usa `openrep.v2`, no requiere migración.
 
 ## Cuentas y servidor
 

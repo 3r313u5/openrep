@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { CheckCheck, CirclePlay, Flag, Plus, Trash2, TriangleAlert } from "lucide-react";
 
 import { LIVE_LIMITS, pendingPlannedSets } from "@/lib/live-session";
@@ -14,6 +14,7 @@ import { ExerciseCard } from "./live/ExerciseCard";
 import { ExercisePicker } from "./live/ExercisePicker";
 import { RestTimer } from "./live/RestTimer";
 import { SessionHistory } from "./live/SessionHistory";
+import type { SessionTaps } from "./live/session-tap";
 import type { ActionOutcome, LiveSessionActions, LiveSessionState } from "./live/types";
 import { useClock } from "./live/use-clock";
 import { useWakeLock } from "./use-wake-lock";
@@ -21,6 +22,7 @@ import { useWakeLock } from "./use-wake-lock";
 export interface LiveSessionProps {
   state: LiveSessionState;
   actions: LiveSessionActions;
+  taps: SessionTaps;
 }
 
 /** Un borrador `active` más viejo que esto pregunta «¿terminar o descartar?» antes de reanudarse. */
@@ -63,13 +65,17 @@ function pickActive(draft: LiveDraft, selected: ExerciseId | null): PlannedExerc
  *  2. el descanso siempre visible (barra fija con reloj propio, `RestTimer`);
  *  3. nada se pierde en silencio: borrador ilegible, cierre en curso y fallos se explican.
  */
-export function LiveSession({ state, actions }: LiveSessionProps) {
+export function LiveSession({ state, actions, taps }: LiveSessionProps) {
   const { ready, draft, draftUnreadable } = state;
+  const { onEntry, sessionClick } = taps;
   const titleId = useId();
   const pickerId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const panelRef = useRef<HTMLElement>(null);
+  const alertRef = useRef<HTMLParagraphElement>(null);
   const hadFocus = useRef(false);
+  const loaded = useRef(false);
+  const reveal = useRef(false);
 
   const [error, setError] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
@@ -92,6 +98,11 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
   // Sin latido: solo para saber si el borrador es viejo al abrir o al volver a la pestaña.
   const now = useClock(null);
 
+  // Si el aviso no cabe junto al botón, se revela sin quitarle el foco de reintento.
+  useLayoutEffect(() => {
+    if (error) alertRef.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
+
   // Si el elemento enfocado desaparece (quitar una serie, terminar…) el foco cae al <body>: se
   // devuelve al botón de registrar o, si no hay, al título del panel.
   useEffect(() => {
@@ -105,7 +116,7 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
     hadFocus.current = !!active && panel.contains(active);
   });
 
-  const run = (action: () => ActionOutcome | Promise<ActionOutcome>) => {
+  const run = (action: () => ActionOutcome | Promise<ActionOutcome>, onSuccess?: () => void) => {
     setError(null);
     let outcome: ActionOutcome | Promise<ActionOutcome>;
     try {
@@ -117,12 +128,18 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
     Promise.resolve(outcome).then(
       (result) => {
         if (result && typeof result === "object" && result.ok === false) setError(result.error);
+        else onSuccess?.();
       },
       () => setError("No se ha podido completar la acción."),
     );
   };
 
-  const focusSetButton = () => panelRef.current?.querySelector<HTMLElement>("[data-live-set-button]")?.focus();
+  const focusSetButton = () => {
+    const panel = panelRef.current;
+    const button = panel?.querySelector<HTMLElement>("[data-live-set-button]") ??
+      panel?.querySelector<HTMLElement>("[data-guide-toggle]");
+    button?.focus({ preventScroll: true });
+  };
 
   const active = draft && phase === "active" ? pickActive(draft, selected) : null;
   const stale =
@@ -132,6 +149,12 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
     now - Date.parse(draft.startedAt) > STALE_MS &&
     staleSeen !== draft.id;
   const note = wakeLockNote(wake);
+  const errorNotice = error && (
+    <p ref={alertRef} role="alert" className={`live-message live-message-error scroll-mb-3 ${active ? "mt-0" : ""}`}>
+      <TriangleAlert aria-hidden className="mt-0.5 h-4 w-4 flex-none" />
+      <span>{error}</span>
+    </p>
+  );
 
   const sets = draft?.sets.length ?? 0;
   const pending = draft ? pendingPlannedSets(draft) : 0;
@@ -142,18 +165,184 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
 
   const restEntry = draft?.rest ? draft.plan.find((entry) => entry.exerciseId === draft.rest?.exerciseId) : undefined;
 
+  // Solo nos desplazamos al reanudar, al elegir un ejercicio o al abrir el enlace a la sesión.
+  // Los cambios de otra pestaña y los enlaces a otros paneles respetan la posición de lectura.
+  useLayoutEffect(() => {
+    if (!ready) return;
+    const direct = location.hash === "#entrenamiento";
+    const resume = draft && !location.hash && !location.search && matchMedia("(max-width: 639px)").matches;
+    if (reveal.current || (!loaded.current && (direct || resume))) {
+      panelRef.current?.focus({ preventScroll: true });
+      panelRef.current?.scrollIntoView();
+    }
+    loaded.current = true;
+    reveal.current = false;
+  }, [ready, draft, selected, stale]);
+
+  const controls = draft && (
+    <>
+      {draft.plan.length > 1 && (
+        <nav aria-label="Ejercicios de la sesión" className="mt-4">
+          <ul className="live-plan">
+            {draft.plan.map((entry) => {
+              const name = exerciseById(entry.exerciseId)?.name ?? entry.exerciseId;
+              const count = doneCount(draft, entry.exerciseId);
+              const current = entry.exerciseId === active?.exerciseId;
+              return (
+                <li key={entry.exerciseId}>
+                  <button
+                    type="button"
+                    className="live-plan-btn"
+                    aria-current={current ? "true" : undefined}
+                    aria-label={`${name}: ${count} de ${entry.target.sets} ${setsWord(entry.target.sets)}`}
+                    onClick={(event) => {
+                      onEntry(event);
+                      if (current) panelRef.current?.scrollIntoView();
+                      else reveal.current = true;
+                      setSelected(entry.exerciseId);
+                      setPicking(false);
+                    }}
+                  >
+                    <span className="min-w-0 flex-1 truncate">{name}</span>
+                    <span className="num flex-none text-fg-soft">
+                      {count}/{entry.target.sets}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+      )}
+
+      <div className="mt-4">
+        {draft.plan.length === 0 ? (
+          <>
+            <p className="text-sm font-semibold">Elige tu primer ejercicio</p>
+            <ExercisePicker
+              onEntry={onEntry}
+              inPlan={[]}
+              full={false}
+              marks={state.marks}
+              marksReady={state.marksReady}
+              onAdd={(exerciseId, target) => {
+                reveal.current = true;
+                setSelected(exerciseId);
+                run(() => actions.addExercise(exerciseId, target));
+              }}
+            />
+            <button type="button" className="btn live-touch mt-3 w-full" onClick={() => discardDraft(draft.id)}>
+              Cancelar sesión
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="btn live-touch w-full"
+              aria-expanded={picking}
+              aria-controls={pickerId}
+              onClick={() => setPicking((open) => !open)}
+            >
+              <Plus aria-hidden className="h-4 w-4" />
+              {picking ? "Cerrar" : "Añadir ejercicio"}
+            </button>
+            <div id={pickerId} hidden={!picking} className="mt-3">
+              {picking && (
+                <ExercisePicker
+                  onEntry={onEntry}
+                  inPlan={draft.plan.map((entry) => entry.exerciseId)}
+                  full={draft.plan.length >= LIVE_LIMITS.planMax}
+                  marks={state.marks}
+                  marksReady={state.marksReady}
+                  onAdd={(exerciseId, target) => {
+                    reveal.current = true;
+                    setSelected(exerciseId);
+                    setPicking(false);
+                    run(() => actions.addExercise(exerciseId, target));
+                  }}
+                />
+              )}
+            </div>
+          </>
+        )}
+      </div>
+
+      {draft.plan.length > 0 && (
+        <div className="mt-5 space-y-2 border-t border-[color:var(--panel-border)] pt-4">
+          {pending > 0 && (
+            <button
+              type="button"
+              className="btn live-touch w-full"
+              onClick={() => run(() => actions.completeAsPlanned())}
+            >
+              <CheckCheck aria-hidden className="h-4 w-4" />
+              Completar como planificado (+{pending} {setsWord(pending)})
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-primary live-touch w-full"
+            aria-disabled={sets === 0}
+            aria-describedby={sets === 0 ? `${pickerId}-hint` : undefined}
+            onClick={() => {
+              if (sets === 0) {
+                setError("Registra al menos una serie antes de terminar.");
+                return;
+              }
+              run(() => actions.finish());
+            }}
+          >
+            <Flag aria-hidden className="h-4 w-4" />
+            Terminar sesión ({sets} {setsWord(sets)})
+          </button>
+          {sets === 0 && (
+            <p id={`${pickerId}-hint`} className="text-xs text-fg-soft">
+              Terminar guarda solo las series hechas.
+            </p>
+          )}
+          <button
+            type="button"
+            className="btn live-touch w-full"
+            onClick={() => discardDraft(draft.id)}
+          >
+            <Trash2 aria-hidden className="h-4 w-4" />
+            Descartar sesión
+          </button>
+        </div>
+      )}
+      <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1">
+        {wake === "active" && (
+          <span className="tag" data-tone="ok">
+            Pantalla encendida
+          </span>
+        )}
+        {note && <p className="text-xs text-fg-soft">{note}</p>}
+      </div>
+      <p className="mt-2 text-xs leading-snug text-fg-soft">
+        Se suma al mapa al terminar; no lo anotes también a mano.
+      </p>
+    </>
+  );
+
   return (
     <>
       <section
+        id="entrenamiento"
         ref={panelRef}
+        tabIndex={-1}
+        data-workout={!!active || undefined}
+        data-rest={(!stale && !!draft?.rest) || undefined}
         aria-labelledby={titleId}
         aria-busy={phase === "loading" || state.finishing === "sending"}
-        className="panel live-panel p-4 sm:p-6"
+        className={`panel live-panel sm:p-6 ${active ? "" : "p-4"}`}
       >
-        <p className="label">Sesión en vivo</p>
-        <h2 id={titleId} ref={headingRef} tabIndex={-1} className="mt-1 text-xl font-semibold">
-          Registra cada serie de un toque
-        </h2>
+        <div className={active ? "sr-only" : undefined}>
+          <p className="label">Sesión en vivo</p>
+          <h2 id={titleId} ref={headingRef} tabIndex={-1} className="mt-1 text-xl font-semibold">
+            Registra cada serie de un toque
+          </h2>
+        </div>
 
         {/* Anuncios: altas de serie y estado; la cuenta atrás del descanso no pasa por aquí. */}
         <p className="sr-only" role="status" aria-live="polite">
@@ -164,12 +353,7 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
             {state.message}
           </p>
         )}
-        {error && (
-          <p role="alert" className="live-message live-message-error">
-            <TriangleAlert aria-hidden className="mt-0.5 h-4 w-4 flex-none" />
-            <span>{error}</span>
-          </p>
-        )}
+        {(!active || stale) && errorNotice}
 
         {phase === "loading" && <p className="mt-3 text-sm text-fg-soft">Cargando la sesión…</p>}
 
@@ -190,7 +374,7 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
         {phase === "idle" && (
           <div className="mt-3">
             <p className="text-sm leading-relaxed text-fg-soft">
-              Elige tus ejercicios, toca «Hecha» tras cada serie y el descanso arranca solo. Al terminar, las
+              Elige tus ejercicios y toca «Registrar serie» para iniciar el descanso. Al terminar, las
               series se suman al mapa una sola vez. Funciona sin conexión.
             </p>
             <button
@@ -199,6 +383,7 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
               onClick={() => {
                 setSelected(null);
                 setPicking(false);
+                reveal.current = true;
                 run(() => actions.start());
               }}
             >
@@ -209,19 +394,7 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
         )}
 
         {phase === "active" && draft && (
-          <div className="mt-3">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              {wake === "active" && (
-                <span className="tag" data-tone="ok">
-                  Pantalla encendida
-                </span>
-              )}
-              {note && <p className="text-xs text-fg-soft">{note}</p>}
-            </div>
-            <p className="mt-2 text-xs leading-snug text-fg-soft">
-              Se suma al mapa al terminar; no lo anotes también a mano.
-            </p>
-
+          <div className={active ? undefined : "mt-3"}>
             {stale && (
               <div className="notice mt-4 p-4" role="group" aria-label="Sesión antigua">
                 <p className="notice-title text-sm font-semibold">Esta sesión empezó hace más de 12 horas</p>
@@ -235,152 +408,40 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
                   <button type="button" className="btn live-touch" onClick={() => discardDraft(draft.id)}>
                     Descartar
                   </button>
-                  <button type="button" className="btn live-touch" onClick={() => setStaleSeen(draft.id)}>
+                  <button type="button" className="btn live-touch" onClick={(event) => {
+                    onEntry(event);
+                    reveal.current = true;
+                    setStaleSeen(draft.id);
+                  }}>
                     Seguir con ella
                   </button>
                 </div>
               </div>
             )}
 
-            {draft.plan.length > 1 && (
-              <nav aria-label="Ejercicios de la sesión" className="mt-4">
-                <ul className="live-plan">
-                  {draft.plan.map((entry) => {
-                    const name = exerciseById(entry.exerciseId)?.name ?? entry.exerciseId;
-                    const count = doneCount(draft, entry.exerciseId);
-                    const current = entry.exerciseId === active?.exerciseId;
-                    return (
-                      <li key={entry.exerciseId}>
-                        <button
-                          type="button"
-                          className="live-plan-btn"
-                          aria-current={current ? "true" : undefined}
-                          aria-label={`${name}: ${count} de ${entry.target.sets} ${setsWord(entry.target.sets)}`}
-                          onClick={() => {
-                            setSelected(entry.exerciseId);
-                            setPicking(false);
-                          }}
-                        >
-                          <span className="min-w-0 flex-1 truncate">{name}</span>
-                          <span className="num flex-none text-fg-soft">
-                            {count}/{entry.target.sets}
-                          </span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </nav>
-            )}
-
-            {active && (
-              <div className="mt-4">
+            <div hidden={stale}>
+              {active ? (
                 <ExerciseCard
-                  key={active.exerciseId}
+                  key={`${draft.id}-${active.exerciseId}`}
                   entry={active}
                   draft={draft}
                   mark={state.marks[active.exerciseId] ?? null}
                   marksReady={state.marksReady}
                   actions={actions}
                   run={run}
+                  sessionClick={sessionClick}
+                  errorNotice={!stale && errorNotice}
                   onError={setError}
                   onSetChange={(message) => {
                     setAnnouncement(message);
                     setSelected(active.exerciseId);
                   }}
-                />
-              </div>
-            )}
-
-            <div className="mt-4">
-              {draft.plan.length === 0 ? (
-                <>
-                  <p className="text-sm font-semibold">Elige tu primer ejercicio</p>
-                  <ExercisePicker
-                    inPlan={[]}
-                    full={false}
-                    marks={state.marks}
-                    marksReady={state.marksReady}
-                    onAdd={(exerciseId, target) => {
-                      setSelected(exerciseId);
-                      run(() => actions.addExercise(exerciseId, target));
-                    }}
-                  />
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    className="btn live-touch w-full"
-                    aria-expanded={picking}
-                    aria-controls={pickerId}
-                    onClick={() => setPicking((open) => !open)}
-                  >
-                    <Plus aria-hidden className="h-4 w-4" />
-                    {picking ? "Cerrar" : "Añadir ejercicio"}
-                  </button>
-                  <div id={pickerId} hidden={!picking} className="mt-3">
-                    {picking && (
-                      <ExercisePicker
-                        inPlan={draft.plan.map((entry) => entry.exerciseId)}
-                        full={draft.plan.length >= LIVE_LIMITS.planMax}
-                        marks={state.marks}
-                        marksReady={state.marksReady}
-                        onAdd={(exerciseId, target) => {
-                          setSelected(exerciseId);
-                          setPicking(false);
-                          run(() => actions.addExercise(exerciseId, target));
-                        }}
-                      />
-                    )}
-                  </div>
-                </>
-              )}
+                >
+                  {controls}
+                </ExerciseCard>
+              ) : controls}
             </div>
 
-            {draft.plan.length > 0 && (
-              <div className="mt-5 space-y-2 border-t border-[color:var(--panel-border)] pt-4">
-                {pending > 0 && (
-                  <button
-                    type="button"
-                    className="btn live-touch w-full"
-                    onClick={() => run(() => actions.completeAsPlanned())}
-                  >
-                    <CheckCheck aria-hidden className="h-4 w-4" />
-                    Completar como planificado (+{pending} {setsWord(pending)})
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="btn btn-primary live-touch w-full"
-                  aria-disabled={sets === 0}
-                  aria-describedby={sets === 0 ? `${pickerId}-hint` : undefined}
-                  onClick={() => {
-                    if (sets === 0) {
-                      setError("Registra al menos una serie antes de terminar.");
-                      return;
-                    }
-                    run(() => actions.finish());
-                  }}
-                >
-                  <Flag aria-hidden className="h-4 w-4" />
-                  Terminar sesión ({sets} {setsWord(sets)})
-                </button>
-                {sets === 0 && (
-                  <p id={`${pickerId}-hint`} className="text-xs text-fg-soft">
-                    Terminar guarda solo las series hechas.
-                  </p>
-                )}
-                <button
-                  type="button"
-                  className="btn live-touch w-full"
-                  onClick={() => discardDraft(draft.id)}
-                >
-                  <Trash2 aria-hidden className="h-4 w-4" />
-                  Descartar sesión
-                </button>
-              </div>
-            )}
             {/* Hueco para que la barra de descanso fija no tape los últimos controles. */}
             {draft.rest && <div className="live-rest-spacer" aria-hidden />}
           </div>
@@ -499,17 +560,17 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
       {/* Fuera del panel: `.panel` usa backdrop-filter y haría que `position: fixed` se midiera
           contra el panel y no contra la pantalla. El envoltorio `contents` evita además que el
           `space-y-*` de `main` le ponga un margen a la barra fija. */}
-      {draft?.rest && phase === "active" && (
+      {draft?.rest && phase === "active" && !stale && (
         <div className="contents">
           <RestTimer
             rest={draft.rest}
             exerciseName={exerciseById(draft.rest.exerciseId)?.name ?? draft.rest.exerciseId}
             plannedSec={restEntry?.target.restSec ?? null}
-            onExtend={() => run(() => actions.extendRest())}
-            onSkip={() => {
+            onExtend={(event) => sessionClick(event, "extend", () => run(() => actions.extendRest()))}
+            onSkip={(event) => sessionClick(event, "skip", () => {
               run(() => actions.skipRest());
               focusSetButton();
-            }}
+            })}
           />
         </div>
       )}

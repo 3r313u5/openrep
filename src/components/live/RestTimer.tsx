@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import type { MouseEventHandler } from "react";
 import { Plus, SkipForward } from "lucide-react";
 
 import { REST_EXTEND_SEC } from "@/lib/live-session";
@@ -16,8 +17,8 @@ interface RestTimerProps {
   exerciseName: string;
   /** Duración prevista (s) para la barra de avance; `null` si no se conoce. */
   plannedSec: number | null;
-  onExtend: () => void;
-  onSkip: () => void;
+  onExtend: MouseEventHandler<HTMLButtonElement>;
+  onSkip: MouseEventHandler<HTMLButtonElement>;
 }
 
 /**
@@ -57,7 +58,9 @@ export function RestTimer({ rest, exerciseName, plannedSec, onExtend, onSkip }: 
     <section className="live-rest" aria-label="Descanso" data-phase={view.phase}>
       <div className="live-rest-inner">
         <div className="min-w-0 flex-1">
-          <p className="label truncate">{done ? "Descanso" : `Descanso · ${exerciseName}`}</p>
+          <p className="label">
+            Descanso{!done && <span className="max-sm:sr-only"> · {exerciseName}</span>}
+          </p>
           {/* No es una región «live»: la cuenta atrás se puede leer, pero no se anuncia cada segundo. */}
           <p className={`live-rest-clock num${done ? " live-rest-done" : ""}`}>{restLabel(view)}</p>
           {/* Solo el final se anuncia. La región existe desde el principio para que el cambio se detecte. */}

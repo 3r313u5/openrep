@@ -15,14 +15,14 @@ function Card({ title, children }: { title: React.ReactNode; children: React.Rea
 }
 
 /** Acordeón nativo (<details>): funciona sin JavaScript y el navegador gestiona teclado y estado. */
-export function TechPanel() {
+export function TechPanel({ version }: { version: string }) {
   return (
     <details className="tech panel">
       <summary className="flex items-center justify-between gap-3 rounded-[1.25rem] px-4 py-3 sm:px-5">
         <span>
           <span className="label block">Panel técnico</span>
           <span className="font-display mt-0.5 block text-base font-semibold">
-            Cómo está construida
+            Set2Sweat {version}
           </span>
         </span>
         <ChevronDown aria-hidden className="tech-chevron h-5 w-5 flex-none text-fg-soft" />

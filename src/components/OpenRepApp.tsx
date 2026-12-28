@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { CircleUserRound, LogIn, LogOut, Sparkles, TriangleAlert, UserPlus, Wrench } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { CircleUserRound, Dumbbell, LogIn, LogOut, Sparkles, TriangleAlert, UserPlus, Wrench } from "lucide-react";
 
 import { createApiRepository } from "@/lib/api-repository";
 import { browserLiveStorage } from "@/lib/live-draft";
@@ -46,6 +46,7 @@ import { DevPanel } from "./DevPanel";
 import { ExercisePanel } from "./ExercisePanel";
 import { Header, PORTFOLIO_URL } from "./Header";
 import { LiveSession } from "./LiveSession";
+import { useSessionTaps } from "./live/session-tap";
 import type { LiveSessionState } from "./live/types";
 import { MuscleInspector } from "./MuscleInspector";
 import { QuickSession } from "./QuickSession";
@@ -53,6 +54,7 @@ import { StrengthCalculator } from "./StrengthCalculator";
 import { SummaryStats } from "./SummaryStats";
 import { TechPanel } from "./TechPanel";
 import { WeekBar } from "./WeekBar";
+import { Welcome } from "./Welcome";
 import { api, signOut, useSession } from "./use-session";
 import type { Session } from "./use-session";
 
@@ -95,7 +97,7 @@ interface UndoStep {
   label: string;
 }
 
-export function OpenRepApp() {
+export function OpenRepApp({ version }: { version: string }) {
   const session = useSession();
   const userId = session.user?.id ?? null;
   // Un almacén por cuenta: al cambiar de cuenta no queda en memoria nada de la anterior.
@@ -126,6 +128,7 @@ export function OpenRepApp() {
   return (
     <Workspace
       key={userId ?? "local"}
+      version={version}
       store={store}
       live={live}
       session={session}
@@ -136,6 +139,7 @@ export function OpenRepApp() {
 }
 
 interface WorkspaceProps {
+  version: string;
   store: TrainingStore;
   /** `null` mientras no se sabe si hay sesión: no se enseña ninguna sesión en vivo. */
   live: LiveController | null;
@@ -147,8 +151,9 @@ interface WorkspaceProps {
 
 const readInitialLive = () => INITIAL_LIVE_STATE;
 
-function Workspace({ store, live: controller, session, accountNotice, onAccountNotice }: WorkspaceProps) {
+function Workspace({ version, store, live: controller, session, accountNotice, onAccountNotice }: WorkspaceProps) {
   const { user } = session;
+  const sessionTaps = useSessionTaps();
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
   const live = useSyncExternalStore(
     controller?.subscribe ?? subscribeToNothing,
@@ -169,6 +174,7 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
   // Ventana abierta desde la barra: entrar, crear cuenta, la ficha de la cuenta o el Panel Dev.
   const [dialog, setDialog] = useState<AuthMode | "account" | "dev" | null>(null);
   const [leaving, setLeaving] = useState(false);
+  const welcome = useRef<HTMLDialogElement>(null);
 
   const weekKey = pickedWeek ?? currentWeek;
   const ready = state.ready && weekKey !== null;
@@ -276,14 +282,20 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
         : state.save === "failed"
           ? { text: `No se pudo guardar en ${place}`, tone: "warn" }
           : showingDemo
-            ? { text: "Ejemplo en el mapa: tus cambios empiezan en blanco", tone: "soft" }
+            ? { text: "Semana de ejemplo sin guardar", tone: "soft" }
             : state.save === "saved"
               ? { text: `Guardado en ${place}`, tone: "ok" }
               : { text: `Datos de ${place}`, tone: "soft" };
 
   return (
     <div className="mx-auto w-full max-w-6xl px-3 pb-16 pt-3 sm:px-6 sm:pt-5">
-      <Header>
+      <Welcome
+        dialog={welcome}
+        onEntry={sessionTaps.onEntry}
+        ready={live.ready}
+        resume={!!live.draft || live.draftUnreadable || !!accountNotice}
+      />
+      <Header onWelcome={() => welcome.current?.showModal()}>
         {/* Sin servidor de datos no hay cuentas: la cabecera queda como en la demo local. */}
         {session.status === "ready" && session.backendConfigured && (
           <nav aria-label="Cuenta" className="flex min-w-0 items-center gap-1 sm:gap-2">
@@ -311,10 +323,9 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
                   <CircleUserRound aria-hidden className="h-4 w-4 flex-none" />
                   <span className="hidden truncate sm:inline">{user.displayName}</span>
                 </button>
-                {/* En pantallas muy estrechas se sale desde la ficha de la cuenta. */}
                 <button
                   type="button"
-                  className="btn btn-sm bar-btn max-[22.49rem]:hidden"
+                  className="btn btn-sm bar-btn"
                   aria-label="Cerrar sesión"
                   title="Cerrar sesión"
                   disabled={leaving}
@@ -334,7 +345,7 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
                   onClick={() => openDialog("login")}
                 >
                   <LogIn aria-hidden className="h-4 w-4 flex-none" />
-                  <span className="hidden sm:inline">Iniciar sesión</span>
+                  <span>Iniciar sesión</span>
                 </button>
                 <button
                   type="button"
@@ -343,10 +354,8 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
                   title="Crear cuenta"
                   onClick={() => openDialog("register")}
                 >
-                  {/* En móvil no caben icono y texto junto a la marca: por debajo de 380 px
-                      queda el icono y, desde ahí hasta 640 px, el texto. */}
-                  <UserPlus aria-hidden className="h-4 w-4 flex-none min-[23.75rem]:max-sm:hidden" />
-                  <span className="hidden min-[23.75rem]:inline">Crear cuenta</span>
+                  <UserPlus aria-hidden className="h-4 w-4 flex-none" />
+                  <span>Crear cuenta</span>
                 </button>
               </>
             )}
@@ -374,7 +383,7 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
         <DevPanel selfId={user.id} onClose={() => setDialog(null)} />
       )}
 
-      <main className="mt-8 space-y-4 sm:mt-12 sm:space-y-5">
+      <main className="mt-5 space-y-4 sm:mt-8 sm:space-y-5">
         <section className="px-1 pb-2 sm:pb-4">
           <p className="label">
             {user ? "Seguimiento semanal · en tu cuenta" : "Seguimiento semanal · sin cuenta, en tu navegador"}
@@ -382,6 +391,12 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
           <h1 className="mt-3 max-w-3xl text-[clamp(2rem,4vw+1rem,3.5rem)] font-bold leading-[1.05]">
             Tu volumen de la semana, músculo a músculo.
           </h1>
+          {controller && (
+            <a className="btn btn-primary live-touch mt-4" href="#entrenamiento" onClick={sessionTaps.onEntry}>
+              <Dumbbell aria-hidden className="h-5 w-5" />
+              {live.draft ? "Continuar entrenamiento" : "Ver entrenamiento"}
+            </a>
+          )}
           <p className="mt-4 max-w-2xl text-base leading-relaxed text-fg-soft sm:text-lg">
             Anota series efectivas sobre el mapa corporal, registra una sesión en un clic y
             compara tu semana con seis pilares de salud y recuperación. Lo que no has registrado
@@ -389,7 +404,7 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
           </p>
         </section>
 
-        <TechPanel />
+        <TechPanel version={version} />
 
         <WeekBar
           weekKey={weekKey}
@@ -398,14 +413,14 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
           status={status}
           undoLabel={undo?.label ?? null}
           onWeek={goToWeek}
-          onDemo={() => commit(demoWeek(), "Semana demo cargada")}
+          onDemo={() => commit(demoWeek(), "Semana de ejemplo cargada")}
           onBlank={() => commit(emptyWeek(), "Semana en blanco")}
           onUndo={undoLast}
         />
 
         {/* Debajo de la barra de semanas: es lo primero que se usa en el móvil. */}
         {controller && (
-          <LiveSession state={liveState} actions={controller} />
+          <LiveSession state={liveState} actions={controller} taps={sessionTaps} />
         )}
 
         {live.sessionsOffline && (
@@ -446,8 +461,8 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
         {showingDemo && (
           <p className="notice p-4 text-sm">
             <span className="notice-title font-semibold">Vista de ejemplo.</span> El resumen y el mapa
-            enseñan una semana demo que no está guardada. Lo que anotes abajo empieza en una semana en
-            blanco; para editar la demo, pulsa «Cargar semana demo».
+            muestran datos de ejemplo sin guardar. Tus anotaciones empiezan en una semana en blanco.
+            Para guardar y editar el ejemplo, pulsa «Cargar semana de ejemplo».
           </p>
         )}
 
@@ -497,7 +512,7 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
 
       <footer className="mt-10 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-1 text-sm text-fg-soft">
         <p>
-          <span className="font-semibold text-fg">OpenRep</span> · demo de seguimiento semanal
+          <span className="font-semibold text-fg">Set2Sweat</span> · Seguimiento semanal
           de volumen y pilares de salud.{" "}
           {user ? "Tus datos se guardan en tu cuenta." : "Tus datos no salen de este navegador."}
         </p>

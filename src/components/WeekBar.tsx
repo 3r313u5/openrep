@@ -117,7 +117,7 @@ export function WeekBar({
       <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[color:var(--panel-border)] pt-4">
         <button type="button" className="btn btn-primary" disabled={!ready} onClick={onDemo}>
           <Sparkles aria-hidden className="h-4 w-4" />
-          Cargar semana demo
+          Cargar semana de ejemplo
         </button>
         <button type="button" className="btn" disabled={!ready} onClick={onBlank}>
           <Eraser aria-hidden className="h-4 w-4" />

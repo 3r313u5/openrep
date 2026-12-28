@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
+import type { MouseEventHandler } from "react";
 import { Plus } from "lucide-react";
 
 import { DEFAULT_TARGET } from "@/lib/live-session";
@@ -29,7 +30,8 @@ interface ExercisePickerProps {
   marks: Marks;
   marksReady: boolean;
   disabled?: boolean;
-  /** Devuelve un texto de error si no se pudo añadir. */
+  /** El clic aún conserva las coordenadas del toque. El evento submit ya no las tiene. */
+  onEntry: MouseEventHandler<HTMLButtonElement>;
   onAdd: (exerciseId: ExerciseId, target: SessionTarget) => void;
 }
 
@@ -37,7 +39,7 @@ interface ExercisePickerProps {
  * Elegir un ejercicio y fijar su objetivo. El objetivo se precarga con el de la última marca o,
  * si no hay, con el predeterminado (3 × 10, RIR 2, 90 s, sin peso). Al elegir se ve la última marca.
  */
-export function ExercisePicker({ inPlan, full, marks, marksReady, disabled, onAdd }: ExercisePickerProps) {
+export function ExercisePicker({ inPlan, full, marks, marksReady, disabled, onEntry, onAdd }: ExercisePickerProps) {
   const selectId = useId();
   const hintId = useId();
   const [picked, setPicked] = useState<ExerciseId>(EXERCISES[0].id);
@@ -106,6 +108,7 @@ export function ExercisePicker({ inPlan, full, marks, marksReady, disabled, onAd
         aria-describedby={fields.invalid ? hintId : undefined}
         onClick={(event) => {
           if (blocked) event.preventDefault();
+          else onEntry(event);
         }}
       >
         <Plus aria-hidden className="h-4 w-4" />
