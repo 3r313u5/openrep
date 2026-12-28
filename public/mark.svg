@@ -1,9 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" role="img" aria-labelledby="title">
-  <title id="title">OpenRep</title>
-  <rect x="1" y="1" width="26" height="26" rx="8" fill="#7dd3fc" />
-  <g fill="none" stroke="#06121c" stroke-width="2.2" stroke-linecap="round">
-    <path d="M5.5 14h17" />
-    <path d="M8.5 9.5v9M19.5 9.5v9" />
-  </g>
-  <circle cx="14" cy="14" r="2.6" fill="#7dd3fc" stroke="#06121c" stroke-width="1.8" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 210 210" role="img" aria-labelledby="title">
+  <title id="title">Set2Sweat</title>
+  <rect width="210" height="210" rx="43" fill="#bea2fb"/>
+  <path fill="#29163b" fill-rule="evenodd" d="M92 33.5h25.5c24 0 43 20 38 43l-5.3 15.8c14.8 12 21 29 19.7 47.8l-60 15.1 22.8-20.4c5.6-5.3 8-11.4 7-18.2-2-15-16-23.4-35-23.4-22 0-35.3 8.6-38.4 26.2h19.3c2.4-6.3 7-9.2 14.2-9.2 9.5 0 15.6 6.7 8.2 13.7l-32.5 29.8-1 16.3h39.1l55-21.1a57 57 0 0 1-15.5 29.5H59c-24.3-24.1-23-61.5 1.6-86.1L56 77C50.6 53.9 68.5 33.5 92 33.5ZM76.6 82.4a67.8 67.8 0 0 1 57.8 0l2.2-7.5c3.4-12.5-5.8-22.7-18.7-22.7H93.1c-12.9 0-21.8 10.1-18.7 22.7Z"/>
 </svg>

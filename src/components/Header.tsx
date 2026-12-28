@@ -2,35 +2,23 @@ import { ThemeToggle } from "./ThemeToggle";
 
 export const PORTFOLIO_URL = "https://portfolio.51.170.62.89.sslip.io";
 
-/** Marca: una barra cargada vista de frente, con el hueco de la «O» de Open. */
-function BrandMark() {
+export function Brand({ stacked = false }: { stacked?: boolean }) {
   return (
-    <svg viewBox="0 0 28 28" className="h-7 w-7 flex-none" aria-hidden="true">
-      <rect x="1" y="1" width="26" height="26" rx="8" fill="var(--accent)" />
-      <g fill="none" stroke="var(--accent-ink)" strokeWidth="2.2" strokeLinecap="round">
-        <path d="M5.5 14h17" />
-        <path d="M8.5 9.5v9M19.5 9.5v9" />
-      </g>
-      <circle cx="14" cy="14" r="2.6" fill="var(--accent)" stroke="var(--accent-ink)" strokeWidth="1.8" />
-    </svg>
+    <span role="img" aria-label="Set2Sweat" className={`s2s-brand ${stacked ? "s2s-stacked" : ""}`}>
+      <span className="s2s-sign" />
+      <span className="s2s-word" />
+    </span>
   );
 }
 
-/** `children`: controles a la derecha, antes del conmutador de tema (el acceso a la cuenta). */
-export function Header({ children }: { children?: React.ReactNode }) {
+export function Header({ children, onWelcome }: { children?: React.ReactNode; onWelcome: () => void }) {
   return (
-    <header className="nav-pill flex items-center gap-1.5 px-2 py-2 sm:gap-3 sm:px-4">
-      <div className="flex min-w-0 items-center gap-2">
-        <BrandMark />
-        <span className="font-display truncate text-base font-bold tracking-tight sm:text-lg">
-          OpenRep
-        </span>
-      </div>
-
-      <div className="ml-auto flex flex-none items-center gap-1.5 sm:gap-2">
-        {children}
-        <ThemeToggle />
-      </div>
+    <header id="inicio" className="nav-pill s2s-header">
+      <button type="button" className="s2s-home" aria-label="Set2Sweat · Ver portada" onClick={onWelcome}>
+        <Brand />
+      </button>
+      {children}
+      <ThemeToggle />
     </header>
   );
 }

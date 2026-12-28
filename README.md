@@ -1,6 +1,6 @@
 # OpenRep
 
-Seguimiento semanal de **volumen de entrenamiento** y **pilares de salud**, en una sola pantalla. Funciona sin cuenta, con los datos en tu navegador; si el despliegue tiene base de datos, también con cuenta y el historial en el servidor.
+**Set2Sweat** es la interfaz de OpenRep para registrar entrenamientos y seguir el **volumen semanal** y los **pilares de salud**. Funciona sin cuenta, con los datos en tu navegador. Si el despliegue tiene base de datos, también puedes usar una cuenta con historial en el servidor.
 
 OpenRep es una demo pública de micro-producto: [← Portfolio](https://portfolio.51.170.62.89.sslip.io).
 
@@ -58,14 +58,14 @@ Cada serie física cuenta una vez (+1 al principal, +0,5 contable a cada secunda
 
 ## Sesión en vivo
 
-Pensada primero para el móvil (referencia 390 × 844, con ancho mínimo de diseño de 320 px y controles táctiles de 44 px). Se usa desde el panel «Sesión en vivo»:
+En la primera visita, «Ver entrenamiento» lleva desde la portada de Set2Sweat al panel «Sesión en vivo». También puedes ir directamente a `/#entrenamiento`. Al reanudar una sesión se omite la portada. El logotipo de la cabecera permite abrirla de nuevo. El tema oscuro o claro se elige en ambas vistas y se recuerda en `openrep.theme`.
 
 1. **Empezar.** «Empezar sesión» y, con «Añadir a la sesión», eliges ejercicios del catálogo (hasta 15). Cada uno precarga el objetivo de su última marca o, si no hay, 3 series × 10 repeticiones, RIR 2 y 90 s de descanso, sin peso. Se retoca en «Cambiar el objetivo de…».
-2. **Marcas.** Cada ejercicio enseña «Última vez (fecha): 8 × 70 kg · RIR 2…», con un 1RM estimado solo si hay peso mayor que 0, repeticiones y RIR; sin ellos no se calcula. Son datos, sin sugerencias de carga. Se toman de las 100 últimas sesiones; sin ninguna, «Sin marcas anteriores».
-3. **Un toque.** El botón grande «Hecha» registra la serie con los valores de la anterior (o del objetivo). Si quieres cambiarlos, «Retocar esta serie» antes de tocar. Cada serie hecha se puede quitar.
-4. **Descanso.** Cada serie hecha arranca una barra fija con la cuenta atrás, «+15 s» y «Saltar». Está calculada con una hora absoluta, así que no se desvía al recargar ni al pasar la app a segundo plano. Al acabar vibra si el dispositivo puede y lo avisa en pantalla y a los lectores de pantalla; no hay sonido.
+2. **Series y marcas.** La tira señala la serie actual, las completadas y las pendientes. Deslízala si hay más de las que caben. «Sesión anterior» muestra la serie equivalente de la última marca o la última serie disponible. En «RIR de esta serie y marcas anteriores» puedes ver la fecha, los valores y el 1RM estimado cuando hay datos suficientes.
+3. **Registrar serie.** Toca el peso o las repeticiones para escribir el valor, o usa los botones − y +. Arrastra la escala de peso o pulsa sus flechas del teclado para ajustar de 0,25 en 0,25 kg. Si dejas el campo vacío, queda sin dato. «Técnica y músculos» conserva lo que estabas editando. En press de banca puedes alternar entre pectoral y tríceps y pausar la animación. Con movimiento reducido se abre una imagen fija.
+4. **Descanso.** Tras registrar aparecen «Deshacer registro» y una cuenta atrás con «+15 s» y «Saltar». El descanso se calcula con una hora absoluta y se recupera al recargar. Pausar el cronómetro superior solo detiene la medición visible en esa pestaña. Al acabar el descanso se avisa en pantalla y a los lectores de pantalla, con vibración si el dispositivo la admite.
 5. **Wake Lock.** Mientras la sesión está activa pide mantener la pantalla encendida («Pantalla encendida»). Solo funciona en contexto seguro (HTTPS o `localhost`): por HTTP en red local, o en un navegador sin soporte, avisa con «Tu navegador no permite mantener la pantalla encendida» y todo lo demás sigue igual.
-6. **Terminar.** «Terminar sesión (N series)» guarda solo lo hecho. **«Completar como planificado (+N series)»** añade de una vez las series pendientes con los valores del objetivo (marcadas «planificada») y termina; la etiqueta dice exactamente cuántas añade.
+6. **Ejercicios y cierre.** Toca el nombre de la rutina para ir a las opciones de la sesión. Puedes cambiar de ejercicio, quitar series en «Series hechas» y guardar solo lo hecho con «Terminar sesión (N series)». **«Completar como planificado (+N series)»** añade las series pendientes con los valores del objetivo, las marca como «planificada» y termina.
 7. **Anular.** En «Sesiones de esta semana», «Anular» (con confirmación) retira esa sesión del mapa. Las sesiones terminadas no se editan: se anulan.
 
 **Borrador por cuenta.** La sesión en curso se guarda en cada toque, solo en este navegador, y se recupera al recargar: `openrep.live.v1:local` sin cuenta y `openrep.live.v1:u:<id>` con ella (el `<id>` es opaco, nunca el correo). Al cerrar sesión el borrador queda fuera de vista y vuelve al entrar en la misma cuenta; una cuenta nunca ve ni toca el borrador de otra ni el local. Si un borrador activo tiene más de 12 h pregunta antes de reanudarse. Descartar es siempre una acción deliberada, con confirmación si hay series, y solo descarta la sesión que se confirmó: si otra pestaña la cambió entretanto, no se toca.

@@ -66,6 +66,11 @@ export function ThemeToggle() {
     if (stored && stored !== readTheme()) applyTheme(stored);
   }, []);
 
+  useLayoutEffect(() => {
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (meta) meta.content = getComputedStyle(document.documentElement).getPropertyValue("--workout-top").trim();
+  }, [theme]);
+
   const choose = (next: Theme) => {
     applyTheme(next);
     try {
@@ -93,7 +98,7 @@ export function ThemeToggle() {
             onClick={() => choose(option.id)}
             className="theme-btn"
           >
-            <Icon aria-hidden className="h-3.5 w-3.5" />
+            <Icon aria-hidden className="h-4 w-4" />
             <span className="hidden sm:inline">{option.label}</span>
           </button>
         );

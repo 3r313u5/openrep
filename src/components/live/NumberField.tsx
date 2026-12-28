@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useId, useState } from "react";
+import { useCallback, useId, useRef, useState } from "react";
 import { Minus, Plus, X } from "lucide-react";
 
 import { formatReading } from "@/lib/training-model";
@@ -21,6 +21,7 @@ interface NumberFieldProps {
   nullable: boolean;
   integer?: boolean;
   disabled?: boolean;
+  presentation?: "weight" | "reps";
   onChange: (value: number | null) => void;
   /**
    * Avisa, en cada pulsación, de si lo escrito vale (`false` mientras haya texto que no se puede
@@ -32,7 +33,7 @@ interface NumberFieldProps {
 
 /**
  * Campos con texto inválido de un formulario. Mientras `invalid` sea `true`, la acción que usa esos
- * valores (Añadir, Hecha, Guardar objetivo) queda bloqueada: el valor anterior no se usa en silencio.
+ * valores (Añadir, Registrar serie, Guardar objetivo) queda bloqueada.
  */
 export function useFieldValidity() {
   const [fields, setFields] = useState<ReadonlySet<string>>(() => new Set());
@@ -72,12 +73,14 @@ export function NumberField({
   nullable,
   integer = false,
   disabled = false,
+  presentation,
   onChange,
   onValidity,
 }: NumberFieldProps) {
   const id = useId();
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const original = useRef(value);
 
   const rangeText = `Escribe un valor entre ${formatReading(min)} y ${formatReading(max)}${
     step === 1 ? "" : ` en pasos de ${formatReading(step)}`
@@ -131,6 +134,80 @@ export function NumberField({
   const inputId = `${id}-input`;
   const errorId = `${id}-error`;
 
+  const input = (
+    <input
+      id={inputId}
+      className={presentation ? "s2s-reading" : "live-num-input num"}
+      type="text"
+      inputMode={integer || step >= 1 ? "numeric" : "decimal"}
+      autoComplete="off"
+      enterKeyHint="done"
+      value={shown}
+      placeholder={nullable ? "—" : undefined}
+      disabled={disabled}
+      aria-invalid={error !== null}
+      aria-describedby={error ? errorId : undefined}
+      onFocus={(event) => {
+        original.current = value;
+        if (presentation) event.currentTarget.select();
+      }}
+      onChange={(event) => {
+        const raw = event.target.value;
+        const parsed = parse(raw);
+        setText(raw);
+        setError(null);
+        onValidity?.(parsed.ok);
+        // La serie actual también se ve en la tira mientras se edita.
+        if (presentation && parsed.ok) onChange(parsed.value);
+      }}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          if (presentation) event.currentTarget.blur();
+          else commit();
+        } else if (event.key === "Escape" && text !== null) {
+          setText(null);
+          setError(null);
+          onValidity?.(true);
+          if (presentation) onChange(original.current);
+        }
+      }}
+    />
+  );
+
+  if (presentation) {
+    const weight = presentation === "weight";
+    return (
+      <div className={weight ? "s2s-weight" : "s2s-reps"}>
+        <label htmlFor={inputId} className={weight ? "s2s-caption" : "sr-only"}>{label}</label>
+        <div className="s2s-adjust">
+          <button type="button" className="s2s-minus"
+            aria-label={`Restar ${formatReading(stepBy)} a ${label}`}
+            aria-disabled={disabled || cannotSubtract} onClick={subtract}>
+            <Minus aria-hidden />
+          </button>
+          <div className="s2s-value" data-digits={Math.min(6, shown.length)}>
+            <span className="s2s-measure">
+              <span aria-hidden>{shown || "—"}</span>
+              {input}
+            </span>
+            <em aria-hidden>{weight ? "kg" : "reps"}</em>
+          </div>
+          <button type="button" className="s2s-plus"
+            aria-label={`Sumar ${formatReading(stepBy)} a ${label}`}
+            aria-disabled={disabled || atMax} onClick={add}>
+            <Plus aria-hidden />
+          </button>
+          {weight && !disabled && (
+            <WeightScale value={value} max={max} step={step} onChange={apply} />
+          )}
+        </div>
+        {error && <p id={errorId} role="alert" className="live-field-error">{error}</p>}
+      </div>
+    );
+  }
+
   return (
     <div className="live-field-row">
       <label htmlFor={inputId} className="live-field-label">
@@ -147,35 +224,7 @@ export function NumberField({
         >
           <Minus aria-hidden className="h-4 w-4" />
         </button>
-        <input
-          id={inputId}
-          className="live-num-input num"
-          type="text"
-          inputMode={integer || step >= 1 ? "numeric" : "decimal"}
-          autoComplete="off"
-          enterKeyHint="done"
-          value={shown}
-          placeholder={nullable ? "—" : undefined}
-          disabled={disabled}
-          aria-invalid={error !== null}
-          aria-describedby={error ? errorId : undefined}
-          onChange={(event) => {
-            setText(event.target.value);
-            setError(null);
-            onValidity?.(parse(event.target.value).ok);
-          }}
-          onBlur={commit}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              commit();
-            } else if (event.key === "Escape" && text !== null) {
-              setText(null);
-              setError(null);
-              onValidity?.(true);
-            }
-          }}
-        />
+        {input}
         <button
           type="button"
           className="live-num-btn"
@@ -204,6 +253,68 @@ export function NumberField({
           {error}
         </p>
       )}
+    </div>
+  );
+}
+
+/** Un punto por paso de peso. El gesto equivale a las flechas, sin capturar el scroll vertical. */
+function WeightScale({ value, max, step, onChange }: {
+  value: number | null;
+  max: number;
+  step: number;
+  onChange: (value: number) => void;
+}) {
+  const drag = useRef<{ start: number; initial: number; moved: boolean } | null>(null);
+  const adjust = (initial: number, steps: number) => {
+    if (steps < 0 && value === null) return;
+    onChange(Math.min(max, Math.max(0, initial + steps * step)));
+  };
+  return (
+    <div
+      className="s2s-scale"
+      role="slider"
+      tabIndex={0}
+      aria-label="Ajustar peso en kilogramos"
+      aria-valuemin={0}
+      aria-valuemax={max}
+      aria-valuenow={value ?? 0}
+      aria-valuetext={value === null ? "Sin dato" : `${formatReading(value)} kg`}
+      onKeyDown={(event) => {
+        const steps: Record<string, number> = {
+          ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10,
+        };
+        if (event.key === "Home") onChange(0);
+        else if (event.key === "End") onChange(max);
+        else if (Object.hasOwn(steps, event.key)) adjust(value ?? 0, steps[event.key]);
+        else return;
+        event.preventDefault();
+      }}
+      onPointerDown={(event) => {
+        if (!event.isPrimary || event.button !== 0) return;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        drag.current = { start: event.clientX, initial: value ?? 0, moved: false };
+      }}
+      onPointerMove={(event) => {
+        const gesture = drag.current;
+        if (!gesture || !event.isPrimary) return;
+        const delta = event.clientX - gesture.start;
+        if (!gesture.moved && Math.abs(delta) < 6) return;
+        gesture.moved = true;
+        adjust(gesture.initial, Math.round(delta * 30 / event.currentTarget.clientWidth));
+      }}
+      onPointerUp={(event) => {
+        const gesture = drag.current;
+        if (!gesture || !event.isPrimary) return;
+        if (!gesture.moved) {
+          const rect = event.currentTarget.getBoundingClientRect();
+          const steps = Math.round(((event.clientX - rect.left) / rect.width - 0.5) * 30);
+          if (steps) adjust(gesture.initial, steps);
+        }
+        drag.current = null;
+      }}
+      onLostPointerCapture={() => { drag.current = null; }}
+    >
+      {Array.from({ length: 31 }, (_, i) => <i key={i} aria-hidden />)}
     </div>
   );
 }

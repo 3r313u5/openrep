@@ -106,6 +106,20 @@ for (const [name, tokens] of THEMES) {
       assert.ok(selection >= 4.5);
     });
 
+    test("apertura, cronómetro, rutina y estados de la tira de series", () => {
+      for (const [front, back] of [
+        ["--fg-soft", "--workout-top"],
+        ["--workout-title", "--workout-top"],
+        ["--workout-highlight", "--workout-top"],
+        ["--accent", "--workout-top"],
+        ["--fg-soft", "--workout-empty"],
+        ["--accent-ink", "--accent"],
+      ]) {
+        const ratio = contrast(color(front), color(back));
+        assert.ok(ratio >= 4.5, `${front} sobre ${back}: ${ratio.toFixed(2)}:1`);
+      }
+    });
+
     test("el mapa distingue sus estados sin depender de un único tono", () => {
       const ramp = ["--lvl-1", "--lvl-2", "--lvl-3", "--lvl-4", "--lvl-5"].map((t) =>
         luminance(color(t)),
