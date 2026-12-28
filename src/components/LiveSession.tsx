@@ -14,6 +14,8 @@ import { ExerciseCard } from "./live/ExerciseCard";
 import { ExercisePicker } from "./live/ExercisePicker";
 import { RestTimer } from "./live/RestTimer";
 import { SessionHistory } from "./live/SessionHistory";
+import { isRepeatedTap } from "./live/session-tap";
+import type { SessionClick, SessionTap } from "./live/session-tap";
 import type { ActionOutcome, LiveSessionActions, LiveSessionState } from "./live/types";
 import { useClock } from "./live/use-clock";
 import { useWakeLock } from "./use-wake-lock";
@@ -69,6 +71,8 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
   const pickerId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const panelRef = useRef<HTMLElement>(null);
+  const alertRef = useRef<HTMLParagraphElement>(null);
+  const lastTap = useRef<SessionTap | null>(null);
   const hadFocus = useRef(false);
   const loaded = useRef(false);
   const reveal = useRef(false);
@@ -93,6 +97,24 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
   const wake = useWakeLock(phase === "active");
   // Sin latido: solo para saber si el borrador es viejo al abrir o al volver a la pestaña.
   const now = useClock(null);
+
+  // La referencia pertenece a la sesión. Sobrevive a la sustitución del botón y al
+  // desmontaje de la barra. El teclado y los lectores de pantalla no tienen punto de toque.
+  const sessionClick: SessionClick = (event, control, action) => {
+    const tap = {
+      control,
+      at: performance.now(),
+      point: event.detail === 0 ? null : { x: event.clientX, y: event.clientY },
+    };
+    if (isRepeatedTap(lastTap.current, tap)) return;
+    lastTap.current = tap;
+    action();
+  };
+
+  // Si el aviso no cabe junto al botón, se revela sin quitarle el foco de reintento.
+  useLayoutEffect(() => {
+    if (error) alertRef.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
 
   // Si el elemento enfocado desaparece (quitar una serie, terminar…) el foco cae al <body>: se
   // devuelve al botón de registrar o, si no hay, al título del panel.
@@ -140,6 +162,12 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
     now - Date.parse(draft.startedAt) > STALE_MS &&
     staleSeen !== draft.id;
   const note = wakeLockNote(wake);
+  const errorNotice = error && (
+    <p ref={alertRef} role="alert" className={`live-message live-message-error scroll-mb-3 ${active ? "mt-0" : ""}`}>
+      <TriangleAlert aria-hidden className="mt-0.5 h-4 w-4 flex-none" />
+      <span>{error}</span>
+    </p>
+  );
 
   const sets = draft?.sets.length ?? 0;
   const pending = draft ? pendingPlannedSets(draft) : 0;
@@ -335,12 +363,7 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
             {state.message}
           </p>
         )}
-        {error && (
-          <p role="alert" className="live-message live-message-error">
-            <TriangleAlert aria-hidden className="mt-0.5 h-4 w-4 flex-none" />
-            <span>{error}</span>
-          </p>
-        )}
+        {(!active || stale) && errorNotice}
 
         {phase === "loading" && <p className="mt-3 text-sm text-fg-soft">Cargando la sesión…</p>}
 
@@ -412,6 +435,8 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
                   marksReady={state.marksReady}
                   actions={actions}
                   run={run}
+                  sessionClick={sessionClick}
+                  errorNotice={!stale && errorNotice}
                   onError={setError}
                   onSetChange={(message) => {
                     setAnnouncement(message);
@@ -547,11 +572,11 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
             rest={draft.rest}
             exerciseName={exerciseById(draft.rest.exerciseId)?.name ?? draft.rest.exerciseId}
             plannedSec={restEntry?.target.restSec ?? null}
-            onExtend={() => run(() => actions.extendRest())}
-            onSkip={() => {
+            onExtend={(event) => sessionClick(event, "extend", () => run(() => actions.extendRest()))}
+            onSkip={(event) => sessionClick(event, "skip", () => {
               run(() => actions.skipRest());
               focusSetButton();
-            }}
+            })}
           />
         </div>
       )}

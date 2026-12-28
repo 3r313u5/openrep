@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import type { MouseEventHandler } from "react";
 import { Plus, SkipForward } from "lucide-react";
 
 import { REST_EXTEND_SEC } from "@/lib/live-session";
@@ -16,8 +17,8 @@ interface RestTimerProps {
   exerciseName: string;
   /** Duración prevista (s) para la barra de avance; `null` si no se conoce. */
   plannedSec: number | null;
-  onExtend: () => void;
-  onSkip: () => void;
+  onExtend: MouseEventHandler<HTMLButtonElement>;
+  onSkip: MouseEventHandler<HTMLButtonElement>;
 }
 
 /**

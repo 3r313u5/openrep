@@ -14,6 +14,7 @@ import { MarkLine } from "./MarkLine";
 import { NumberField, useFieldValidity } from "./NumberField";
 import { SetAction } from "./SetAction";
 import { SetStrip } from "./SetStrip";
+import type { SessionClick } from "./session-tap";
 import { TargetFields } from "./TargetFields";
 import { Technique } from "./Technique";
 import type { LiveSessionActions } from "./types";
@@ -26,6 +27,8 @@ interface ExerciseCardProps {
   mark: Mark | null;
   marksReady: boolean;
   actions: LiveSessionActions;
+  sessionClick: SessionClick;
+  errorNotice: ReactNode;
   run: (action: () => ReturnType<LiveSessionActions["recordSet"]>, onSuccess?: () => void) => void;
   onError: (message: string) => void;
   onSetChange: (message: string) => void;
@@ -34,7 +37,7 @@ interface ExerciseCardProps {
 
 /** Cabecera común de serie y guía. El formulario sigue montado al consultar la técnica. */
 export function ExerciseCard({
-  entry, draft, mark, marksReady, actions, run, onError, onSetChange, children,
+  entry, draft, mark, marksReady, actions, run, sessionClick, errorNotice, onError, onSetChange, children,
 }: ExerciseCardProps) {
   const { exerciseId, target } = entry;
   const name = exerciseById(exerciseId)?.name ?? exerciseId;
@@ -183,7 +186,7 @@ export function ExerciseCard({
             {guide && <Technique exerciseId={exerciseId} />}
           </div>
           {guide ? (
-            <button type="button" className="s2s-action" onClick={toggleGuide}>
+            <button type="button" className="s2s-action" onClick={(event) => sessionClick(event, "back", toggleGuide)}>
               <ArrowLeft aria-hidden /> Volver {atLimit ? "al ejercicio" : `a la serie ${number}`}
             </button>
           ) : (
@@ -193,19 +196,23 @@ export function ExerciseCard({
               atLimit={atLimit}
               extra={extra}
               label={label}
-              onRecord={record}
-              onUndo={() => { if (last) remove(last.index, done.length, last.set); }}
+              onRecord={(event) => sessionClick(event, "set", record)}
+              onUndo={(event) => sessionClick(event, "set", () => {
+                if (last) remove(last.index, done.length, last.set);
+              })}
             />
           )}
+          {errorNotice}
         </div>
       </div>
 
       <div className="s2s-tools" ref={options} tabIndex={-1} role="group" aria-label="Opciones de entrenamiento">
-        <button type="button" className="btn live-touch w-full" onClick={showScreen}>
+        <button type="button" className="btn live-touch w-full" onClick={(event) => sessionClick(event, "back", showScreen)}>
           <ArrowLeft aria-hidden className="h-4 w-4" /> Volver a {name}
         </button>
         {last && !atLimit && draft.rest?.exerciseId !== exerciseId && (
-          <button type="button" className="btn live-touch mt-2 w-full" onClick={() => remove(last.index, done.length, last.set)}>
+          <button type="button" className="btn live-touch mt-2 w-full"
+            onClick={(event) => sessionClick(event, "undo", () => remove(last.index, done.length, last.set))}>
             <History aria-hidden className="h-4 w-4" /> Deshacer registro de la serie {done.length}
           </button>
         )}
