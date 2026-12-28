@@ -20,6 +20,8 @@ HISTORY = "openrep.sessions.v1"
 NOW = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
 SIZES = [(390, 844), (390, 784), (360, 721), (412, 825), (430, 862), (320, 568)]
 CASES = ("volver", "volver-descanso", "saltar", "listo", "registrar-saltar", "registrar-ampliar")
+FIRST_EXERCISE = [(390, 664), (360, 721), (360, 740), (375, 667)]
+NEXT_EXERCISE = [(412, 915), (430, 932)]
 
 
 def button(page, name):
@@ -79,6 +81,7 @@ def examples(browser, args):
 
 
 def twice(page, target, delay, fx=0.5, fy=0.5):
+    source = target.evaluate("el => el.getAttribute('aria-label') || el.innerText")
     rect = target.bounding_box()
     x = round(rect["x"] + fx * rect["width"])
     y = round(rect["y"] + fy * rect["height"])
@@ -89,12 +92,22 @@ def twice(page, target, delay, fx=0.5, fy=0.5):
     page.touchscreen.tap(x, y)
     hits = page.evaluate("window.hits.slice(-2)")
     assert len(hits) == 2 and all(h[4] and h[5] > 0 for h in hits), hits
+    assert hits[0][0] == source, hits
     # Chromium puede redondear un píxel al convertir la coordenada táctil a CSS.
     assert all(abs(h[1] - x) <= 1 and abs(h[2] - y) <= 1 for h in hits), hits
     assert hits[1][3] - hits[0][3] == delay, hits
     label = " → ".join(h[0].split(" de Press")[0] for h in hits)
     print(f"({x},{y}) {label}", end=" ")
     return first, read(page), hits[1][0]
+
+
+def tap_after_guard(page, delay):
+    # El toque rechazado no alarga el bloqueo. A los 600 ms desde el primero
+    # el nuevo control debe funcionar en el mismo punto.
+    page.clock.fast_forward(600 - delay)
+    _, x, y, *_ = page.evaluate("window.hits.at(-1)")
+    page.touchscreen.tap(x, y)
+    return read(page)
 
 
 def check_pair(page, case, delay):
@@ -125,12 +138,7 @@ def check_pair(page, case, delay):
     assert len(after["sets"]) == page.locator(".s2s-sets li[data-done]").count()
     print(f"series={len(after['sets'])}, descanso={bool(after['rest'])}", end=" ")
 
-    # El toque rechazado no alarga el bloqueo. En el mismo punto, a los 600 ms
-    # desde el primero, el nuevo control debe funcionar.
-    page.clock.fast_forward(600 - delay)
-    _, x, y, *_ = page.evaluate("window.hits.at(-1)")
-    page.touchscreen.tap(x, y)
-    released = read(page)
+    released = tap_after_guard(page, delay)
     if case == "volver-descanso":
         assert not released["sets"] and released["rest"] is None
         page.clock.fast_forward(600)
@@ -147,6 +155,109 @@ def check_pair(page, case, delay):
     assert [(s["weightKg"], s["reps"]) for s in read(page)["sets"]] == [(60, 8)] * expected
     finish(page)
     print(f"600ms OK, historial={expected}")
+
+
+def entry_cases(empty, resting, quick):
+    for size in FIRST_EXERCISE[:1] if quick else FIRST_EXERCISE:
+        yield size, "primero", None
+    for size in NEXT_EXERCISE[:1] if quick else NEXT_EXERCISE:
+        yield size, "segundo", resting
+        yield size, "segundo-descanso", resting
+    for case in ("lista", "actual", "antigua", "plegar"):
+        for state in (empty, resting):
+            yield SIZES[0], case, state
+    yield SIZES[0], "quitar", empty
+    yield SIZES[0], "portada", empty
+    yield SIZES[0], "portada-saltar", resting
+    yield SIZES[0], "portada-ampliar", resting
+
+
+def select_exercise(page, first):
+    if first:
+        button(page, "Empezar sesión").tap()
+    else:
+        page.locator(".s2s-routine").tap()
+        button(page, "Añadir ejercicio").tap()
+    page.locator(".live-picker select").select_option("press_banca" if first else "sentadilla")
+    return button(page, "Añadir a la sesión")
+
+
+def entry_target(page, case):
+    # Los dos selectores y la portada se prueban sin desplazar la página a mano.
+    # Las opciones de la lista pueden estar a cualquier altura al desplazarse.
+    fx, fy = 0.5, 0.5
+    hit_expected = "Registrar"
+    if case == "primero" or case.startswith("segundo"):
+        if case == "segundo":
+            button(page, "Saltar").tap()
+            page.clock.fast_forward(600)
+        target = select_exercise(page, case == "primero")
+    elif case.startswith("portada"):
+        button(page, "Set2Sweat · Ver portada").tap()
+        target = button(page, "Ver entrenamiento")
+        if case == "portada-saltar":
+            fx, fy, hit_expected = 0.86, 0.8, "Saltar"
+        elif case == "portada-ampliar":
+            fx, fy, hit_expected = 0.60, 0.8, "Añadir 15"
+    else:
+        rect = primary(page).bounding_box()
+        y = rect["y"] + rect["height"] / 2
+        if case == "antigua":
+            page.clock.fast_forward(13 * 3_600_000)
+            page.reload()
+            target = button(page, "Seguir con ella")
+        elif case == "plegar":
+            target = button(page, "Técnica y músculos")
+            target.tap()
+        else:
+            select_exercise(page, False).tap()
+            page.clock.fast_forward(600)
+            if case == "quitar":
+                target = button(page, "Quitar Sentadilla con barra")
+                hit_expected = "Quitar Press de banca"
+            else:
+                target = page.locator(".live-plan-btn").nth(0 if case == "lista" else 1)
+        if case in ("lista", "plegar") and read(page)["rest"]:
+            hit_expected = "Deshacer registro"
+        target.evaluate("""(el, y) => {
+            const b = el.getBoundingClientRect();
+            window.scrollBy(0, b.top + b.height / 2 - y);
+        }""", y)
+    return target, fx, fy, hit_expected
+
+
+def check_entry(page, case, delay=150):
+    target, fx, fy, hit_expected = entry_target(page, case)
+    before = read(page)
+    first, after, hit = twice(page, target, delay, fx, fy)
+    assert hit.startswith(hit_expected), hit
+    assert first == after and not read(page, HISTORY), "El segundo toque alteró la sesión"
+    assert {**after, "plan": before["plan"]} == before, "Cambiaron las series o el descanso"
+    if case == "primero" or case.startswith("segundo"):
+        assert after["plan"][:-1] == before["plan"]
+        assert after["plan"][-1]["exerciseId"] == ("press_banca" if case == "primero" else "sentadilla")
+    elif case == "quitar":
+        assert after["plan"] == before["plan"][:-1]
+    else:
+        assert after["plan"] == before["plan"]
+    print(f"ejercicios={len(after['plan'])}, series={len(after['sets'])}, descanso={bool(after['rest'])}", end=" ")
+    released = tap_after_guard(page, delay)
+    if hit_expected == "Registrar":
+        assert len(released["sets"]) == len(after["sets"]) + 1 and released["rest"]
+        exercise = "sentadilla" if case.startswith("segundo") or case == "actual" else "press_banca"
+        assert released["sets"][-1]["exerciseId"] == released["rest"]["exerciseId"] == exercise
+    elif hit_expected == "Deshacer registro":
+        assert not released["sets"] and not released["rest"]
+    elif case == "quitar":
+        assert not released["plan"]
+    elif case == "portada-saltar":
+        assert released["rest"] is None
+    else:
+        end = datetime.fromisoformat(after["rest"]["endsAt"])
+        assert datetime.fromisoformat(released["rest"]["endsAt"]) == end + timedelta(seconds=15)
+    if released["sets"]:
+        finish(page)
+    print("600ms OK")
 
 
 def finish(page):
@@ -178,6 +289,22 @@ def check_fast_controls(page):
     assert len(read(page)["sets"]) == 2
     finish(page)
     print("Peso y repeticiones rápidos, teclado, foco y dos ampliaciones intencionadas OK.")
+
+
+def check_entry_keyboard(browser, args):
+    for keyboard_first in (True, False):
+        page = start(browser, args, FIRST_EXERCISE[0])
+        add = select_exercise(page, True)
+        if keyboard_first:
+            add.press("Enter")
+            primary(page).tap()
+        else:
+            add.tap()
+            primary(page).press("Space")
+        assert len(read(page)["sets"]) == 1 and read(page)["rest"]
+        finish(page)
+        page.context.close()
+    print("Añadir con Intro y registrar al tacto, y añadir al tacto y registrar con espacio OK.")
 
 
 def check_write_failure(page, screenshots):
@@ -217,6 +344,16 @@ def check_write_failure(page, screenshots):
     print("Reintento e historial correctos con una única serie editada.")
 
 
+def tap_cases(empty, resting, quick):
+    timings = [(size, 150) for size in SIZES] + [(SIZES[0], ms) for ms in (40, 100, 250, 400)]
+    for size, delay in timings[:1] if quick else timings:
+        for case in CASES:
+            state = empty if case == "volver" or case.startswith("registrar") else resting
+            yield size, delay, case, state, check_pair
+    for size, case, state in entry_cases(empty, resting, quick):
+        yield size, 150, case, state, check_entry
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("url", type=lambda value: value.rstrip("/"))
@@ -230,21 +367,19 @@ def main():
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=args.chromium)
         empty, resting = examples(browser, args)
-        matrix = [(size, 150) for size in SIZES] + [(SIZES[0], ms) for ms in (40, 100, 250, 400)]
         failed = 0
-        for size, delay in (matrix[:1] if args.quick else matrix):
-            for case in CASES:
-                state = empty if case == "volver" or case.startswith("registrar") else resting
-                page = start(browser, args, size, state)
-                try:
-                    print(f"{size[0]}×{size[1]} {delay}ms {case}", end=" ", flush=True)
-                    check_pair(page, case, delay)
-                except AssertionError as err:
-                    failed += 1
-                    print("FALLO", err)
-                finally:
-                    page.context.close()
+        for size, delay, case, state, check in tap_cases(empty, resting, args.quick):
+            page = start(browser, args, size, state)
+            try:
+                print(f"{size[0]}×{size[1]} {delay}ms {case}", end=" ", flush=True)
+                check(page, case, delay)
+            except AssertionError as err:
+                failed += 1
+                print("FALLO", err)
+            finally:
+                page.context.close()
         print(f"Fallos en dobles toques: {failed}")
+        check_entry_keyboard(browser, args)
         page = start(browser, args, SIZES[0], empty)
         check_fast_controls(page)
         page.context.close()

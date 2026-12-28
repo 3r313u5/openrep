@@ -46,6 +46,7 @@ import { DevPanel } from "./DevPanel";
 import { ExercisePanel } from "./ExercisePanel";
 import { Header, PORTFOLIO_URL } from "./Header";
 import { LiveSession } from "./LiveSession";
+import { useSessionTaps } from "./live/session-tap";
 import type { LiveSessionState } from "./live/types";
 import { MuscleInspector } from "./MuscleInspector";
 import { QuickSession } from "./QuickSession";
@@ -150,6 +151,7 @@ const readInitialLive = () => INITIAL_LIVE_STATE;
 
 function Workspace({ store, live: controller, session, accountNotice, onAccountNotice }: WorkspaceProps) {
   const { user } = session;
+  const sessionTaps = useSessionTaps();
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
   const live = useSyncExternalStore(
     controller?.subscribe ?? subscribeToNothing,
@@ -287,6 +289,7 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
     <div className="mx-auto w-full max-w-6xl px-3 pb-16 pt-3 sm:px-6 sm:pt-5">
       <Welcome
         dialog={welcome}
+        onEntry={sessionTaps.onEntry}
         ready={live.ready}
         resume={!!live.draft || live.draftUnreadable || !!accountNotice}
       />
@@ -387,7 +390,7 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
             Tu volumen de la semana, músculo a músculo.
           </h1>
           {controller && (
-            <a className="btn btn-primary live-touch mt-4" href="#entrenamiento">
+            <a className="btn btn-primary live-touch mt-4" href="#entrenamiento" onClick={sessionTaps.onEntry}>
               <Dumbbell aria-hidden className="h-5 w-5" />
               {live.draft ? "Continuar entrenamiento" : "Ver entrenamiento"}
             </a>
@@ -415,7 +418,7 @@ function Workspace({ store, live: controller, session, accountNotice, onAccountN
 
         {/* Debajo de la barra de semanas: es lo primero que se usa en el móvil. */}
         {controller && (
-          <LiveSession state={liveState} actions={controller} />
+          <LiveSession state={liveState} actions={controller} taps={sessionTaps} />
         )}
 
         {live.sessionsOffline && (

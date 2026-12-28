@@ -1,11 +1,12 @@
-import type { MouseEvent } from "react";
+import { useRef } from "react";
+import type { MouseEvent, MouseEventHandler } from "react";
 
-/** Un dedo puede caer sobre otro botón cuando cambia la guía o aparece la barra de descanso. */
+/** Un dedo puede caer sobre otro botón al cambiar de vista o aparecer la barra de descanso. */
 const BOUNCE_MS = 600;
 const FINGER_RADIUS_PX = 24;
 
 export interface SessionTap {
-  control: "set" | "undo" | "back" | "skip" | "extend";
+  control: "entry" | "set" | "undo" | "back" | "skip" | "extend" | "remove";
   at: number;
   point: { x: number; y: number } | null;
 }
@@ -13,6 +14,37 @@ export interface SessionTap {
 export type SessionClick = (
   event: MouseEvent<HTMLButtonElement>, control: SessionTap["control"], action: () => void,
 ) => void;
+
+export interface SessionTaps {
+  onEntry: MouseEventHandler<HTMLElement>;
+  sessionClick: SessionClick;
+}
+
+function tapFrom(event: MouseEvent<HTMLElement>, control: SessionTap["control"]): SessionTap {
+  return {
+    control,
+    at: performance.now(),
+    // El teclado y los lectores de pantalla no tienen punto de toque.
+    point: event.detail === 0 ? null : { x: event.clientX, y: event.clientY },
+  };
+}
+
+/** Una referencia por cuenta, compartida entre la portada, el selector y la tarjeta. */
+export function useSessionTaps(): SessionTaps {
+  const lastTap = useRef<SessionTap | null>(null);
+  return {
+    // La navegación y el envío nativo del formulario no se retrasan ni se cancelan.
+    onEntry(event) {
+      lastTap.current = tapFrom(event, "entry");
+    },
+    sessionClick(event, control, action) {
+      const tap = tapFrom(event, control);
+      if (isRepeatedTap(lastTap.current, tap)) return;
+      lastTap.current = tap;
+      action();
+    },
+  };
+}
 
 export function isRepeatedTap(previous: SessionTap | null, next: SessionTap): boolean {
   if (!previous || next.at - previous.at >= BOUNCE_MS) return false;

@@ -177,7 +177,10 @@ export function ExerciseCard({
             aria-expanded={guide}
             aria-controls={guideId}
             className="s2s-toggle"
-            onClick={toggleGuide}
+            onClick={(event) => {
+              if (guide) sessionClick(event, "back", toggleGuide);
+              else toggleGuide();
+            }}
           >
             <CirclePlay aria-hidden /> Técnica y músculos
             {guide ? <ChevronDown aria-hidden /> : <ChevronUp aria-hidden />}
@@ -283,7 +286,8 @@ export function ExerciseCard({
             </ol>
           </details>
         ) : (
-          <button type="button" className="btn live-touch mt-3" onClick={() => run(() => actions.removeExercise(exerciseId))}>
+          <button type="button" className="btn live-touch mt-3"
+            onClick={(event) => sessionClick(event, "remove", () => run(() => actions.removeExercise(exerciseId)))}>
             <Trash2 aria-hidden className="h-4 w-4" />
             Quitar {name}
           </button>

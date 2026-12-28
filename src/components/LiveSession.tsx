@@ -14,8 +14,7 @@ import { ExerciseCard } from "./live/ExerciseCard";
 import { ExercisePicker } from "./live/ExercisePicker";
 import { RestTimer } from "./live/RestTimer";
 import { SessionHistory } from "./live/SessionHistory";
-import { isRepeatedTap } from "./live/session-tap";
-import type { SessionClick, SessionTap } from "./live/session-tap";
+import type { SessionTaps } from "./live/session-tap";
 import type { ActionOutcome, LiveSessionActions, LiveSessionState } from "./live/types";
 import { useClock } from "./live/use-clock";
 import { useWakeLock } from "./use-wake-lock";
@@ -23,6 +22,7 @@ import { useWakeLock } from "./use-wake-lock";
 export interface LiveSessionProps {
   state: LiveSessionState;
   actions: LiveSessionActions;
+  taps: SessionTaps;
 }
 
 /** Un borrador `active` más viejo que esto pregunta «¿terminar o descartar?» antes de reanudarse. */
@@ -65,14 +65,14 @@ function pickActive(draft: LiveDraft, selected: ExerciseId | null): PlannedExerc
  *  2. el descanso siempre visible (barra fija con reloj propio, `RestTimer`);
  *  3. nada se pierde en silencio: borrador ilegible, cierre en curso y fallos se explican.
  */
-export function LiveSession({ state, actions }: LiveSessionProps) {
+export function LiveSession({ state, actions, taps }: LiveSessionProps) {
   const { ready, draft, draftUnreadable } = state;
+  const { onEntry, sessionClick } = taps;
   const titleId = useId();
   const pickerId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const alertRef = useRef<HTMLParagraphElement>(null);
-  const lastTap = useRef<SessionTap | null>(null);
   const hadFocus = useRef(false);
   const loaded = useRef(false);
   const reveal = useRef(false);
@@ -97,19 +97,6 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
   const wake = useWakeLock(phase === "active");
   // Sin latido: solo para saber si el borrador es viejo al abrir o al volver a la pestaña.
   const now = useClock(null);
-
-  // La referencia pertenece a la sesión. Sobrevive a la sustitución del botón y al
-  // desmontaje de la barra. El teclado y los lectores de pantalla no tienen punto de toque.
-  const sessionClick: SessionClick = (event, control, action) => {
-    const tap = {
-      control,
-      at: performance.now(),
-      point: event.detail === 0 ? null : { x: event.clientX, y: event.clientY },
-    };
-    if (isRepeatedTap(lastTap.current, tap)) return;
-    lastTap.current = tap;
-    action();
-  };
 
   // Si el aviso no cabe junto al botón, se revela sin quitarle el foco de reintento.
   useLayoutEffect(() => {
@@ -208,7 +195,8 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
                     className="live-plan-btn"
                     aria-current={current ? "true" : undefined}
                     aria-label={`${name}: ${count} de ${entry.target.sets} ${setsWord(entry.target.sets)}`}
-                    onClick={() => {
+                    onClick={(event) => {
+                      onEntry(event);
                       if (current) panelRef.current?.scrollIntoView();
                       else reveal.current = true;
                       setSelected(entry.exerciseId);
@@ -232,6 +220,7 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
           <>
             <p className="text-sm font-semibold">Elige tu primer ejercicio</p>
             <ExercisePicker
+              onEntry={onEntry}
               inPlan={[]}
               full={false}
               marks={state.marks}
@@ -261,6 +250,7 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
             <div id={pickerId} hidden={!picking} className="mt-3">
               {picking && (
                 <ExercisePicker
+                  onEntry={onEntry}
                   inPlan={draft.plan.map((entry) => entry.exerciseId)}
                   full={draft.plan.length >= LIVE_LIMITS.planMax}
                   marks={state.marks}
@@ -418,7 +408,11 @@ export function LiveSession({ state, actions }: LiveSessionProps) {
                   <button type="button" className="btn live-touch" onClick={() => discardDraft(draft.id)}>
                     Descartar
                   </button>
-                  <button type="button" className="btn live-touch" onClick={() => { reveal.current = true; setStaleSeen(draft.id); }}>
+                  <button type="button" className="btn live-touch" onClick={(event) => {
+                    onEntry(event);
+                    reveal.current = true;
+                    setStaleSeen(draft.id);
+                  }}>
                     Seguir con ella
                   </button>
                 </div>

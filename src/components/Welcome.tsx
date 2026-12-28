@@ -1,7 +1,7 @@
 "use client";
 
 import { useLayoutEffect, useRef } from "react";
-import type { RefObject } from "react";
+import type { MouseEventHandler, RefObject } from "react";
 import { ArrowRight } from "lucide-react";
 
 import { Brand } from "./Header";
@@ -11,12 +11,13 @@ const SEEN = "openrep.welcome.v1";
 
 interface WelcomeProps {
   dialog: RefObject<HTMLDialogElement | null>;
+  onEntry: MouseEventHandler<HTMLButtonElement>;
   ready: boolean;
   resume: boolean;
 }
 
 /** Solo decide la apertura automática una vez, después de leer el borrador de la cuenta actual. */
-export function Welcome({ dialog, ready, resume }: WelcomeProps) {
+export function Welcome({ dialog, onEntry, ready, resume }: WelcomeProps) {
   const checked = useRef(false);
 
   useLayoutEffect(() => {
@@ -59,7 +60,8 @@ export function Welcome({ dialog, ready, resume }: WelcomeProps) {
           type="button"
           className="s2s-enter"
           disabled={!ready}
-          onClick={() => {
+          onClick={(event) => {
+            onEntry(event);
             dismiss();
             const training = document.getElementById("entrenamiento");
             training?.focus({ preventScroll: true });
