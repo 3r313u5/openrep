@@ -143,7 +143,11 @@ export function latestSessions(reads: readonly SessionRead[], pointers: readonly
     if (entry.state === "voided" || last?.state === "voided") {
       result.set(sessionId, { sessionId, rev, state: "voided", data: null });
     } else if (validateSessionRead(entry) && entry.state === "completed") {
-      if (last?.rev === rev && last.state === "completed" && last.data.provenance === "method" && entry.data.provenance === "legacy") continue;
+      if (entry.data.provenance === "legacy" && last && (last.state === "incomplete" ||
+        (last.state === "completed" && last.data.provenance === "method"))) {
+        if (rev > last.rev) result.set(sessionId, { sessionId, rev, state: "incomplete", data: null });
+        continue;
+      }
       result.set(sessionId, entry);
     } else if (!last || rev > last.rev || entry.state === "incomplete") {
       result.set(sessionId, { sessionId, rev, state: "incomplete", data: null });
