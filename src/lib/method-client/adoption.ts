@@ -69,7 +69,10 @@ export async function adopt(access: Access) {
         const next = { ...facts, v1: value, voided: facts.voided || value.status === "voided" };
         const read = effectiveSession(next);
         ensure(read.state !== "incomplete", "blocked");
-        await rows.put("facts", next, value.id);
+        if (!stored?.v1 || stored.voided !== next.voided) {
+          await rows.put("facts", next, value.id);
+          await rows.invalidateActivity();
+        }
       }
     }
     unchanged();

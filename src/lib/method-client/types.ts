@@ -117,6 +117,8 @@ export interface MethodState {
   status: "loading" | "ready" | "blocked";
   /** Invalidación local de citas y reservas. Nunca se envía como baseRev del plan. */
   agendaRevision: number;
+  /** Invalida historial, detalle y hábito del titular, incluso en sesiones libres. */
+  activityRevision: number;
   guest: boolean;
   readable: boolean;
   writable: boolean;

@@ -53,6 +53,7 @@ export async function closeLocal(rows: RowsForOwner, reviewed: ActiveSession, cl
   const reached = offerRirPractice(before, current, !!await rows.get("offered"));
   const summary = { ...view, ...(reached ? await award(rows, view.opId) : {}) };
   await rows.put("facts", facts, sessionId);
+  await rows.invalidateActivity();
   await reserve(rows, closure.start, "completed", view.opId);
   await rows.put("operation", { view: { ...summary, inviteRir: false } }, view.opId);
   return { ...summary, current };
@@ -94,6 +95,7 @@ export function guestRecords(read: Run, write: Run, now: () => string, zone?: st
       : { ...original, rev: rev + 1, voided: true };
     ensure(effectiveSession(next).state === (correction ? "completed" : "voided"));
     await rows.put("facts", next, id);
+    await rows.invalidateActivity();
     if (!correction) {
       const hold = await rows.get("session", id);
       if (hold) await reserve(rows, prior.data.closure.start, "voided", hold.opId);

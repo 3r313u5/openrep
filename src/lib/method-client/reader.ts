@@ -58,7 +58,13 @@ export function createReader(access: Access, port: Transport, changed: () => voi
     latest.set(key, n);
     const stamp = async (rows: RowsForOwner) => {
       if (collection) return await rows.get("counter", "cut") ?? 0;
-      const revision = (await rows.get("floor", key))?.rev ?? 0;
+      const minimum = await rows.get("floor", key);
+      const revision = minimum?.rev ?? 0;
+      if (key.startsWith("/sessions/")) {
+        const pointer = await rows.get("pointer", decodeURIComponent(key.slice("/sessions/".length)));
+        return revision + ":" + pointer?.state;
+      }
+      if (minimum?.deleted) return revision + ":deleted";
       return key === "/plans/current" ? revision + ":" + (await rows.get("counter", "agenda") ?? 0) : revision;
     };
     const start = await read(stamp);
@@ -66,12 +72,14 @@ export function createReader(access: Access, port: Transport, changed: () => voi
     ensure(latest.get(key) === n, "stale");
     const data = await port.request("read:" + key, ROOT + url, undefined, valid);
     ensure(await valid(), "stale");
-    return transaction(access, "readwrite", async rows => {
+    const observed = await transaction(access, "readwrite", async rows => {
       ensure(latest.get(key) === n && await stamp(rows) === start, "stale");
       const result = await parse(data, rows);
       ensure(latest.get(key) === n, "stale");
-      return result;
+      return { result, invalidated: rows.invalidated };
     });
+    if (observed.invalidated) changed();
+    return observed.result;
   }
 
   function document<T>(key: string, accepts: Guard<T>, fence?: Fence): Promise<ResourceRead<T>> {
@@ -92,13 +100,13 @@ export function createReader(access: Access, port: Transport, changed: () => voi
       }
       ensure(rev > 0 && !body.deleted && accepts(data), "blocked");
       await observedDocument(rows, key, rev, false);
-      if (key === "/profile" && validProfile(data)) await rows.put("profile", { rev, data });
+      if (key === "/profile" && validProfile(data) && (await rows.get("profile"))?.rev !== rev)
+        await rows.put("profile", { rev, data });
       return { rev, data };
     }, fence);
   }
   async function current(fence?: Fence): Promise<CurrentPlan> {
-    let invalidate = false;
-    const result = await get("/plans/current", "/plans/current", async (body, rows) => {
+    return get("/plans/current", "/plans/current", async (body, rows) => {
       requireCalendar(body);
       const doc: CurrentPlanRead = body;
       const previous = await rows.get("current");
@@ -120,22 +128,17 @@ export function createReader(access: Access, port: Transport, changed: () => voi
         !doc.agenda?.states.some(n => s.occurrenceId === n.occurrenceId && n.status === s.status)) ||
         previous.occurrences.some(o => !doc.occurrences.some(n => o.occurrenceId === n.occurrenceId && o.date === n.date)))) {
         await rows.invalidateAgenda();
-        invalidate = true;
-      }
-      await rows.put("current", doc);
+        await rows.put("current", doc);
+      } else if (!previous) await rows.put("current", doc);
       return projected;
     }, fence);
-    if (invalidate) changed();
-    return result;
   }
   const session = async (id: string, fence?: Fence) => {
-    const detail = await get(sessionKey(id), "/history?sessionId=" + segment(id), async (data, rows) => {
+    return get(sessionKey(id), "/history?sessionId=" + segment(id), async (data, rows) => {
       ensure(validateSessionRead(data) && data.sessionId === id, "blocked");
       ensure(await observeSession(rows, data), "stale");
       return data;
     }, fence);
-    changed();
-    return detail;
   };
   function habit(period: Period = {}, fence?: Fence): Promise<Habit> {
     const route = "/habit" + queryString({ from: period.from, to: period.to });
@@ -163,7 +166,7 @@ export function createReader(access: Access, port: Transport, changed: () => voi
         ensure(!seen.has(key), "conflict", "cursor_stale");
         seen.add(key);
         if (validateSessionRead(item)) {
-          ensure(await observeSession(r, item), "conflict", "cursor_stale");
+          ensure(await observeSession(r, item, !!previous), "conflict", "cursor_stale");
         } else {
           ensure(!(await r.get("floor", route + "/" + segment(key)))?.deleted, "conflict", "cursor_stale");
         }
@@ -172,7 +175,6 @@ export function createReader(access: Access, port: Transport, changed: () => voi
     }, undefined, true);
     if (!query.cursor) for (const [k, v] of cursors) if (v.filter === filter) cursors.delete(k);
     if (result.nextCursor) cursors.set(result.nextCursor, { filter, seen, cut: result.cut });
-    if (route === "/history") changed();
     return { items: result.items, nextCursor: result.nextCursor };
   }
 
@@ -200,9 +202,9 @@ export function createReader(access: Access, port: Transport, changed: () => voi
     history: (query = {}) => attempt(access, () => page("/history", query, validateSessionRead, s => s.sessionId)),
     habit: period => attempt(access, () => habit(period)),
     references: cursor => attempt(access, () => page("/references", { cursor }, validReference, r => r.referenceId)),
-    reference: id => attempt(access, async () => { const doc = await reference(id); if (doc.deleted) changed(); return doc; }),
+    reference: id => attempt(access, () => reference(id)),
     measures: cursor => attempt(access, () => page("/measures", { cursor }, validMeasure, m => m.measureId)),
-    measure: id => attempt(access, async () => { const doc = await measure(id); if (doc.deleted) changed(); return doc; }),
+    measure: id => attempt(access, () => measure(id)),
   };
 
   async function effective(e: AnyOperationEnvelope, fence: Fence): Promise<ResourceRead<unknown> | SessionRead> {

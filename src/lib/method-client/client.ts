@@ -9,7 +9,7 @@ import type { Access, MethodClient, MethodState, Operation, Task } from "./types
 
 const SIGNAL = "openrep.method.changed";
 const INITIAL: MethodState = {
-  status: "loading", agendaRevision: 0, guest: false, readable: false, writable: false,
+  status: "loading", agendaRevision: 0, activityRevision: 0, guest: false, readable: false, writable: false,
   active: null, pending: [], summaries: [], preferences: DEFAULT_PREFERENCES,
 };
 
@@ -46,6 +46,7 @@ export function createMethodClient(access: Access): MethodClient {
     const result = await read(async rows => {
       const active = await activeSession(rows);
       const agendaRevision = await rows.get("counter", "agenda") ?? 0;
+      const activityRevision = await rows.get("counter", "activity") ?? 0;
       const preferences = await rows.get("preferences") ?? DEFAULT_PREFERENCES;
       const pending: Operation[] = [];
       const summaries: Operation[] = [];
@@ -62,7 +63,7 @@ export function createMethodClient(access: Access): MethodClient {
           if (view.current?.state === "completed") summaries.push(view);
         } else pending.push(view);
       }
-      return { active, agendaRevision, pending, summaries: summaries.map(summary => ({ ...summary,
+      return { active, agendaRevision, activityRevision, pending, summaries: summaries.map(summary => ({ ...summary,
         inviteRir: awarded.has(summary.opId) && preferences.challenges && preferences.achievements && !preferences.practice,
       })), preferences };
     });
