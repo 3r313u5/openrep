@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { CircleUserRound, Dumbbell, Sparkles, TriangleAlert, Wrench } from "lucide-react";
 
 import { exerciseLogFromSessions, canonicalSession } from "@/lib/live-session";
@@ -52,6 +52,16 @@ import { isCurrent, useSession, type Session } from "./use-session";
 const DEMO_WEEK = demoWeek();
 const EMPTY_WEEK = emptyWeek();
 const GOAL_FIELD_LABEL = { current: "actual", target: "meta" } as const;
+const CHECK_MESSAGES = {
+  initial: "",
+  voiding: "Anulación en curso…",
+  found: "La sesión aparece en el historial. Conservamos la copia hasta comprobar el cierre.",
+  unknown: "Seguimos sin poder confirmarlo. Tus series siguen aquí",
+  voided: "Anulación confirmada. La copia sigue en este navegador.",
+  voidUnverified: "No podemos verificar el historial tras la anulación. Conservamos la copia en este navegador.",
+  voidFailed: "No se pudo confirmar la anulación. Conservamos la copia en este navegador.",
+};
+type CheckPhase = keyof typeof CHECK_MESSAGES;
 
 // «Semana actual» depende del reloj: en el servidor (y al hidratar) es `null`, de modo que el
 // HTML prerenderizado nunca contradice al cliente. No hay nada a lo que suscribirse.
@@ -72,7 +82,7 @@ export function OpenRepApp({ version }: { version: string }) {
 
 function Workspace({ version, session }: { version: string; session: Session }) {
   const { user } = session;
-  const [{ store, scope, controller, actions, inspector, volatile }] = useState(() => workspace(session));
+  const [{ store, scope, controller, actions, inspectWeek, volatile }] = useState(() => workspace(session));
   const sessionTaps = useSessionTaps();
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
   const live = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot);
@@ -80,25 +90,55 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   const [editing, setEditing] = useState<{ id: string; sets: number } | null>(null);
   const [quickPending, setQuickPending] = useState(() => hasPendingQuick(scope));
   const [email, setEmail] = useState("");
-  const [checking, setChecking] = useState(false);
-  const [checked, setResult] = useState<{ id: string; message: string } | null>(null);
-  const result = checked?.id === live.draft?.id ? checked?.message : "";
+  const [review, setReview] = useState<{ id: string; phase: CheckPhase; busy: boolean } | null>(null);
+  const frozen = live.draft?.frozen;
+  const { phase, busy } = review && review.id === frozen?.id ? review : { phase: "initial" as const, busy: false };
+  const voided = phase === "voided" || phase === "voidUnverified";
+  const pendingTitle = voided ? "Copia de la sesión" : "Una sesión está por confirmar";
+  const result = CHECK_MESSAGES[phase];
   const checkSequence = useRef(0);
   const uncertain = live.draft?.status === "finishing";
-  const check = async () => {
-    const frozen = live.draft?.frozen;
-    if (!frozen || checking || !isCurrent(session)) return;
+  // La consulta y la baja de la misma sesión comparten secuencia. Solo la operación
+  // vigente puede sustituir el aviso o terminar la espera de esta visita.
+  function begin(id: string, phase: CheckPhase) {
     const seq = ++checkSequence.current;
-    setChecking(true);
-    const week = await inspector.loadWeek(frozen.weekMonday);
-    if (!isCurrent(session) || seq !== checkSequence.current) return;
-    setChecking(false);
-    if (controller.getSnapshot().draft?.frozen?.id !== frozen.id) return;
-    setResult({ id: frozen.id, message: week.ok && !week.blocked && week.sessions.some(s =>
-      s.id === frozen.id && canonicalSession(s) === canonicalSession(frozen))
-      ? "La sesión aparece en el historial. Conservamos la copia hasta comprobar el cierre."
-      : "Seguimos sin poder confirmarlo. Tus series siguen aquí" });
+    setReview({ id, phase, busy: true });
+    const valid = () => isCurrent(session) && seq === checkSequence.current &&
+      controller.getSnapshot().draft?.frozen?.id === id;
+    const finish = (phase: CheckPhase) => { if (valid()) setReview({ id, phase, busy: false }); };
+    return { valid, finish };
+  }
+  const check = async () => {
+    if (!frozen || busy || !isCurrent(session)) return;
+    const { valid, finish } = begin(frozen.id, phase);
+    const week = await inspectWeek(frozen.weekMonday, valid);
+    if (!week.ok || week.blocked) return finish(voided ? "voidUnverified" : "unknown");
+    const entry = week.sessions.find(s => s.id === frozen.id);
+    if (voided) return finish(entry ? "voidUnverified" : "voided");
+    finish(entry && canonicalSession(entry) === canonicalSession(frozen) ? "found" : "unknown");
   };
+  const voidFromHistory = async (id: string) => {
+    if (!isCurrent(session)) return;
+    if (id !== frozen?.id) {
+      await controller.voidSession(id);
+      return;
+    }
+    if (phase === "voiding" || voided) return;
+    const { finish } = begin(id, "voiding");
+    const outcome = await controller.voidSession(id);
+    finish(outcome.ok ? "voided" : "voidFailed");
+  };
+  const historyAction = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const trigger = historyAction.current;
+    if (!trigger || trigger.isConnected) return;
+    historyAction.current = null;
+    if (view !== "Sesión" || !isCurrent(session) || document.activeElement !== document.body) return;
+    const next = document.querySelector<HTMLElement>('[aria-labelledby="live-history-title"] button');
+    const title = document.getElementById("live-history-title");
+    if (title) title.tabIndex = -1;
+    (next ?? title)?.focus();
+  }, [live.weekSessions, view, session]);
   const currentWeek = useSyncExternalStore<string | null>(
     subscribeToNothing,
     readCurrentWeek,
@@ -245,11 +285,11 @@ function Workspace({ version, session }: { version: string; session: Session }) 
         <h1 className="text-3xl font-bold" data-view-title tabIndex={-1}>{view}</h1>
         <section hidden={view !== "Hoy"} className="panel space-y-4 p-4 sm:p-6">
           <p className="label">{user ? "Tu cuenta" : "Invitado · en este navegador"}</p>
-          <p>{!live.ready ? "Cargando la sesión…" : uncertain ? "Una sesión está por confirmar"
+          <p>{!live.ready ? "Cargando la sesión…" : uncertain ? pendingTitle
             : live.draftUnreadable ? "Hay una sesión guardada que no se puede leer"
             : live.draft ? "Tienes una sesión a medias" : "Elige tus ejercicios y registra cada serie."}</p>
-          {uncertain && <button type="button" className="btn btn-primary w-full" aria-disabled={checking}
-            onClick={check}>{checking ? "Comprobando…" : "Comprobar ahora"}</button>}
+          {uncertain && <button type="button" className="btn btn-primary w-full" aria-disabled={busy}
+            onClick={check}>{busy ? "Comprobando…" : "Comprobar ahora"}</button>}
           <p role="status">{uncertain && result}</p>
           <a className={`btn live-touch w-full ${uncertain ? "" : "btn-primary"}`} href="#entrenamiento" onClick={event => {
             event.preventDefault();
@@ -268,9 +308,14 @@ function Workspace({ version, session }: { version: string; session: Session }) 
         }}>
           <button type="button" className="btn" data-navigate onClick={() => go("Hoy")}>Volver a Hoy</button>
           {uncertain ? (
-            <section id="entrenamiento" tabIndex={-1} className="panel space-y-3 p-4">
-              <h2 className="text-xl font-semibold">Una sesión está por confirmar</h2>
-              <p>{live.finishing === "sending" ? "Guardando sesión" : "Falta confirmar si se ha guardado."}</p>
+            <section id="entrenamiento" tabIndex={-1} className="panel space-y-3 p-4"
+              onFocusCapture={event => {
+                if (!event.target.closest("dialog")) {
+                  historyAction.current = event.target.closest('[aria-labelledby="live-history-title"] button');
+                }
+              }}>
+              <h2 className="text-xl font-semibold">{pendingTitle}</h2>
+              {!result && <p>{live.finishing === "sending" ? "Guardando sesión" : "Falta confirmar si se ha guardado."}</p>}
               <ul>{live.draft?.sets.map(({ exerciseId, weightKg, reps }, index) => {
                 const exercise = exerciseById(exerciseId);
                 return (
@@ -284,10 +329,10 @@ function Workspace({ version, session }: { version: string; session: Session }) 
                 );
               })}</ul>
               <p role="status">{result}</p>
-              <button type="button" className="btn btn-primary w-full" aria-disabled={checking}
-                onClick={check}>{checking ? "Comprobando…" : "Comprobar ahora"}</button>
+              <button type="button" className="btn btn-primary w-full" aria-disabled={busy}
+                onClick={check}>{busy ? "Comprobando…" : "Comprobar ahora"}</button>
               <SessionHistory week={live.week} sessions={live.weekSessions} ready={live.sessionsReady}
-                offline={live.sessionsOffline} onVoid={id => void controller.voidSession(id)} />
+                offline={live.sessionsOffline} onVoid={voidFromHistory} />
             </section>
           ) : <LiveSession state={liveState} actions={actions} taps={sessionTaps} />}
         </div>

@@ -78,7 +78,8 @@ export function workspace(access: Session) {
     finish: () => submit(controller.finish),
     completeAsPlanned: () => submit(controller.completeAsPlanned),
   };
-  // Las comprobaciones manuales tienen su propia secuencia de lecturas.
-  const inspector = local ? repository : createApiSessionRepository(accountRequest(access));
-  return { store, controller, actions, inspector, scope, volatile: !storage };
+  // Una baja puede invalidar incluso un 401 de una comprobación anterior.
+  const inspectWeek = (monday: string, valid: () => boolean) =>
+    (local ? repository : createApiSessionRepository(accountRequest(access, valid))).loadWeek(monday);
+  return { store, controller, actions, inspectWeek, scope, volatile: !storage };
 }
