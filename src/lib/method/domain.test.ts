@@ -5,6 +5,7 @@ import { parseCompletedSession } from "../live-session.ts";
 import type { SessionClosure, SessionRead } from "./contracts.ts";
 import { applyCorrection, effectiveSession, latestSessions, projectV1 } from "./history.ts";
 import { REFERENCE_CASES as rc } from "./reference-cases.test.ts";
+import { applyPlanReview, buildPlanReview } from "./review.ts";
 import { validateOperationData } from "./validation.ts";
 
 function completed(closure: SessionClosure) {
@@ -70,10 +71,53 @@ test("T-INC y T-LIB · no degradar registros nuevos ni duplicar proyecciones y p
 test("RC-17 · acuse 1, baja 3 y lectura tardía 2, sin retroceso ni datos incompletos", () => {
   const { voidedLater, incompleteDetail } = rc.revisionNeverGoesBack.expected;
   const pointer = voidedLater.lookup.current!;
+  const tombstone = effectiveSession({ sessionId, rev: 3, voided: true, provenance: "method", v1: null, closure: null });
+  assert.deepEqual(tombstone, voidedLater.steps[1].read);
+  assert.deepEqual(latestSessions([{ ...tombstone, rev: 2 }, tombstone]), [tombstone]);
   const reads: SessionRead[] = [completed(partial), voidedLater.steps[0].read];
   assert.deepEqual(latestSessions(reads, [pointer]), [voidedLater.steps[1].read]);
   assert.deepEqual(latestSessions([voidedLater.steps[1].read, ...reads]), [voidedLater.steps[1].read]);
   assert.equal(latestSessions(reads, [{ ...pointer, state: "completed" }])[0].state, "incomplete");
   assert.equal(latestSessions([incompleteDetail.steps[0].read])[0].data, null);
   assert.deepEqual(latestSessions(incompleteDetail.steps.map(s => s.read)), [completed(partial)]);
+});
+
+test("RC-20 · versiones, cinco escenarios y dos decisiones independientes por destino", () => {
+  const { input, expected } = rc.draftReview;
+  const { base, draft, draftRev, proposalId, profile } = input;
+  const selected = (accepted: readonly string[], storedRev = draftRev, proposed = draft) => {
+    const review = buildPlanReview(base, proposed, draftRev, proposalId);
+    const { changes, ...identity } = review.proposal;
+    assert.deepEqual(identity, expected.proposal);
+    assert.equal(changes.length, proposed.timeBudget ? 3 : 2);
+    const decisions = changes.map(({ changeId, dependsOn }) => {
+      assert.deepEqual(dependsOn, []);
+      const c = review.changes[changeId];
+      const topic = c.kind === "time" ? "time" : c.kind === "slots" && c.after[0].slotId === "s2" ? "row" : "arms";
+      return { changeId, decision: accepted.includes(topic) ? "accepted" as const : "rejected" as const };
+    });
+    return applyPlanReview(base, proposed, storedRev, review, { proposalId, base: base.plan, decisions }, partial.closedAt);
+  };
+  for (const scenario of [expected.acceptTwo, expected.acceptAll, expected.rejectAll, expected.draftChangedElsewhere]) {
+    const result = selected(scenario.accepted, scenario.draftRevNow);
+    assert.equal(result === null, scenario === expected.draftChangedElsewhere);
+    assert.equal(result?.version?.plan.version ?? null, scenario.newVersion);
+    assert.deepEqual((result?.version ?? base).timeBudget, scenario.timeBudget);
+    assert.deepEqual((result?.version ?? base).days, scenario.days);
+  }
+  for (const without of input.draftsWithoutTime) {
+    const next = selected(["arms", "row"], draftRev, without)?.version;
+    assert.deepEqual(next?.timeBudget, expected.withoutOwnTime.outcome.timeBudget);
+    assert.deepEqual(next?.days, draft.days);
+  }
+  const arms = selected(["arms"])!.version!;
+  const row = selected(["row"])!.version!;
+  assert.equal(arms.days[0].slots.length, 4);
+  assert.deepEqual(arms.days[0].slots[1], base.days[0].slots[1]);
+  assert.equal(row.days[0].slots.length, 3);
+  assert.deepEqual(row.days[0].slots[1], draft.days[0].slots[1]);
+  assert.deepEqual([arms.timeBudget, row.timeBudget], [base.timeBudget, base.timeBudget]);
+  assert.deepEqual(profile, expected.profile);
+  const reversed = { ...draft, days: draft.days.map(d => ({ ...d, slots: [...d.slots].reverse() })) };
+  assert.deepEqual(buildPlanReview(base, reversed, draftRev, proposalId), buildPlanReview(base, draft, draftRev, proposalId));
 });

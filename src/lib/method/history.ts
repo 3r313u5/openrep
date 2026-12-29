@@ -139,8 +139,8 @@ export function latestSessions(reads: readonly SessionRead[], pointers: readonly
     const { sessionId, rev } = entry;
     if (typeof sessionId !== "string" || !Number.isSafeInteger(rev) || rev <= 0) continue;
     const last = result.get(sessionId);
-    if (last && (last.rev > rev || last.state === "voided")) continue;
-    if (entry.state === "voided") {
+    if (last && last.rev > rev) continue;
+    if (entry.state === "voided" || last?.state === "voided") {
       result.set(sessionId, { sessionId, rev, state: "voided", data: null });
     } else if (validateSessionRead(entry) && entry.state === "completed") {
       if (last?.rev === rev && last.state === "completed" && last.data.provenance === "method" && entry.data.provenance === "legacy") continue;
