@@ -56,3 +56,49 @@ test("las capacidades no se infieren y una petición invalidada antes del envío
   }));
   assert.equal(spy.mock.callCount(), 1);
 });
+
+test("RC-18 · la base condiciona el envío, no la recepción del acuse de esa misma escritura", async t => {
+  const port = transport(access);
+  const e = await makeEnvelope(access, { kind: "POST /closures", data, baseRev: 0, id }, "scope");
+  const proof = { opId: e.command.opId, kind: e.kind, resourceId: id, appliedRev: 1, fingerprint: e.fingerprint };
+  let observed = 0;
+  const phases: string[] = [];
+  const spy = t.mock.method(globalThis, "fetch", async (path: string) => {
+    if (path.endsWith("capabilities"))
+      return Response.json({ minClient: 2, methodEnabled: true, methodReadable: true, dedupScope: "scope" });
+    observed = 3;
+    return Response.json({ outcome: "existing", receipt: proof });
+  });
+  await port.capabilities();
+  const guard = async (phase: "write" | "verify") => {
+    phases.push(phase);
+    return phase !== "write" || observed === e.command.baseRev;
+  };
+  const reply = await port.request("op", e.path, e, guard);
+  assert.deepEqual(receipt(reply.receipt, e), proof);
+  assert.deepEqual(phases, ["write", "verify"]);
+  await assert.rejects(port.request("op", e.path, e, guard));
+  assert.equal(spy.mock.callCount(), 2);
+  assert.throws(() => receipt({ ...proof, appliedRev: 3 }, e));
+  assert.throws(() => receipt({ ...proof, outcome: "existing" }, e));
+  assert.throws(() => lookup({ opId: proof.opId, status: "recorded", retryAllowed: false,
+    current: null, receipt: proof, dedupScope: "scope", outcome: "created" }, e));
+});
+
+test("RC-18 · una respuesta retenida todavía exige la misma visita y la misma operación", async t => {
+  let valid = true;
+  const port = transport({ ...access, current: () => valid });
+  const e = await makeEnvelope(access, { kind: "POST /closures", data, baseRev: 0, id }, "scope");
+  const spy = t.mock.method(globalThis, "fetch", async (path: string) => {
+    if (path.endsWith("capabilities"))
+      return Response.json({ minClient: 2, methodEnabled: true, methodReadable: true, dedupScope: "scope" });
+    return Response.json({ outcome: "created" });
+  });
+  await port.capabilities();
+  await assert.rejects(port.request("op", e.path, e, async phase => phase === "write"));
+  await assert.rejects(port.request("op", e.path, e, async phase => {
+    if (phase === "verify") valid = false;
+    return true;
+  }));
+  assert.equal(spy.mock.callCount(), 3);
+});

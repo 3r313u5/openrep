@@ -19,12 +19,18 @@ function waiting(e: AnyOperationEnvelope): Held {
     state: "queued", canRetry: false, ...(e.kind === "POST /closures" ? { frozen: e.command.data } : {}) } };
 }
 
-async function match(rows: RowsForOwner, key: OperationKey): Promise<Held> {
+async function match(rows: RowsForOwner, key: OperationKey, expected?: AnyOperationEnvelope): Promise<Held> {
   const item = await rows.get("operation", key.opId);
   ensure(item?.envelope && item.view.rev === key.rev && item.envelope.command.opId === key.opId &&
     item.view.opId === key.opId && item.view.kind === item.envelope.kind &&
     item.view.resourceId === item.envelope.resourceId, "stale");
-  return { ...item, envelope: item.envelope };
+  const saved = item.envelope;
+  if (expected) ensure(saved.owner === expected.owner && saved.accessGeneration === expected.accessGeneration &&
+    saved.contractVersion === expected.contractVersion && saved.fingerprint === expected.fingerprint &&
+    saved.kind === expected.kind && saved.resourceId === expected.resourceId && saved.verb === expected.verb &&
+    saved.path === expected.path && saved.body === expected.body && JSON.stringify(saved.command) === saved.body &&
+    (saved.kind !== "POST /closures" || JSON.stringify(item.view.frozen) === JSON.stringify(saved.command.data)), "stale");
+  return { ...item, envelope: saved };
 }
 
 async function checkBase(rows: RowsForOwner, e: AnyOperationEnvelope) {
@@ -50,11 +56,12 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
   const tickets = new Map<string, { rev: number; scope: string }>();
   const sending = new Set<string>();
   const write = <T>(work: (r: RowsForOwner) => Promise<T>) => transaction(access, "readwrite", work);
-  const fence = (item: Held, sending = false) => async () => {
+  const fence = (item: Held) => async (phase: "write" | "verify" = "verify") => {
     return transaction(access, "readonly", async rows => {
-      const current = await match(rows, item.view);
-      ensure(current.envelope.fingerprint === item.envelope.fingerprint && current.envelope.owner === access.owner, "stale");
-      if (sending) await checkBase(rows, current.envelope);
+      const current = await match(rows, item.view, item.envelope);
+      ensure(current.envelope.owner === access.owner, "stale");
+      // Otra pestaña puede haber observado ya el efecto. La base solo condiciona el envío.
+      if (phase === "write") await checkBase(rows, current.envelope);
       return true;
     });
   };
@@ -73,7 +80,7 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
     const rejected = initial && !item.repeated && (reason === "invalid" || reason === "limit");
     const conflict = reason === "conflict" && code !== "cursor_stale";
     return write(async rows => {
-      const current = await match(rows, item.view);
+      const current = await match(rows, item.view, item.envelope);
       const state = current.receipt ? "acknowledged" : conflict ? "conflict" : rejected ? "rejected" : "uncertain";
       if (state === "conflict" && current.view.frozen?.start.occurrenceId) await rows.invalidateAgenda();
       if (rejected) await rows.remove("inflight", resourceKey(current.envelope));
@@ -83,7 +90,7 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
 
   async function acknowledge(item: Held, ack: OperationReceipt, current?: SessionPointer | null) {
     const saved = await write(async rows => {
-      const pending = await match(rows, item.view);
+      const pending = await match(rows, item.view, item.envelope);
       const key = resourceKey(pending.envelope);
       if (pending.envelope.kind === "POST /plans/{planId}/versions" ||
           pending.envelope.kind === "POST /plans/{planId}/decisions" ||
@@ -107,13 +114,11 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
   async function reconcile(item: Held): Promise<Operation> {
     const { envelope: e, view } = item;
     ensure(item.receipt, "blocked");
+    receipt(item.receipt, e);
     const guard = fence(item);
     try {
       const read = await reader.effective(e, guard);
-      if ("deleted" in read && read.deleted) {
-        // La lectura ya ha retirado en la misma transacción las órdenes con valores eliminados.
-        return { ...view, state: "confirmed", canRetry: false, rev: view.rev + 1 };
-      }
+      const deleted = "deleted" in read && read.deleted;
       const current = "sessionId" in read ? read : undefined;
       ensure(read.rev >= item.receipt.appliedRev && current?.state !== "incomplete", "uncertain");
       if (current?.state === "completed" && e.kind === "POST /closures") {
@@ -122,7 +127,7 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
         "uncertain");
       }
       if (e.kind === "POST /sessions/{sessionId}/void") ensure(current?.state === "voided", "uncertain");
-      if (e.verb === "DELETE") throw new ClientError("uncertain");
+      if (e.verb === "DELETE") ensure(deleted, "uncertain");
       let invited = false;
       if (e.kind === "POST /closures" && !e.command.source && current?.state === "completed") {
         const habit = await reader.habit({}, guard);
@@ -131,10 +136,10 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
         if (invited) await reader.profile(guard);
       }
       const result = await write(async rows => {
-        const pending = await match(rows, view);
+        const pending = await match(rows, view, e);
         const key = resourceKey(e);
         const minimum = await rows.get("floor", key);
-        ensure(minimum && read.rev >= minimum.rev && (!minimum.deleted || current?.state === "voided"), "uncertain");
+        ensure(minimum && read.rev >= minimum.rev && (!minimum.deleted || deleted || current?.state === "voided"), "uncertain");
         const milestone = invited ? await award(rows, view.opId) : {};
         const confirmed: Operation = { ...view, ...milestone, rev: view.rev + 1, state: "confirmed", current,
           canRetry: false, frozen: undefined, failure: undefined };
@@ -164,11 +169,11 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
 
   async function send(item: Held) {
     const { envelope: e } = item;
+    await verifyEnvelope(access, e);
     let ack: OperationReceipt;
     try {
-      await verifyEnvelope(access, e);
-      const reply = await port.request("op:" + e.command.opId, e.path, e, fence(item, true));
-      ensure(reply.outcome === "created" || reply.outcome === "existing", "uncertain");
+      const reply = await port.request("op:" + e.command.opId, e.path, e, fence(item));
+      ensure(Object.keys(reply).length === 2 && (reply.outcome === "created" || reply.outcome === "existing"), "uncertain");
       ack = receipt(reply.receipt, e);
     } catch (error) {
       return rememberFailure(item, error, error instanceof HttpFailure);
@@ -244,7 +249,7 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
       } catch (error) { return rememberFailure(item, error); }
       if (resolved.status === "recorded") return reconcile(await acknowledge(item, resolved.receipt, resolved.current));
       const saved = await write(async rows => {
-        const current = await match(rows, item.view);
+        const current = await match(rows, item.view, item.envelope);
         if (resolved.current) await observeSession(rows, resolved.current);
         const known = await rows.get("floor", resourceKey(e));
         const canRetry = resolved.status === "absent" && resolved.retryAllowed && !resolved.current &&
