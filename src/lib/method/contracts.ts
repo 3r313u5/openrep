@@ -37,8 +37,11 @@ import type { RuleKey, RulesVersion } from "./rules.ts";
 
 // ───────────────────────────── Versiones e identidad ─────────────────────────────
 
-/** Versión de estos contratos. Sube cuando cambia la forma de un dato compartido. */
-export const METHOD_CONTRACT_VERSION = 2;
+/**
+ * Versión de estos contratos. Sube cuando cambia la forma de un dato compartido. No es el número
+ * de protocolo que el cliente envía en la cabecera ni `minClient`: esos los fija la API.
+ */
+export const METHOD_CONTRACT_VERSION = 3;
 
 export type CatalogVersion = `catalogo@${number}`;
 /** Versión del catálogo de variantes de `training-exercises.ts`. Sube si cambia un `id` o sus grupos. */
@@ -326,6 +329,13 @@ export interface PlanContent {
   catalogVersion: CatalogVersion;
   /** Revisión del perfil del que salió la propuesta · `null` en un plan manual, que no sale de ninguno. */
   profileRev: Rev | null;
+  /**
+   * Presupuesto de tiempo propio de este borrador o de esta versión · ausente o `null` = el plan no
+   * trae referencia de tiempo propia. Cambiarlo es un cambio expreso del plan, que se acepta o se
+   * rechaza aparte de los demás. En una propuesta, que falte no pide borrar la duración vigente, y
+   * ningún cambio del plan toca la preferencia del perfil. El vestuario se descuenta una sola vez.
+   */
+  timeBudget?: TimeBudget | null;
   /** Reglas que explican la propuesta. */
   reasons: readonly RuleKey[];
   days: readonly PlanDay[];
@@ -379,11 +389,19 @@ export interface ProposalChange {
   decision: ProposalDecision;
 }
 
-/** Propuesta de ajuste del plan. Se acepta por partes y no toca el entrenamiento ya hecho. */
+/**
+ * Propuesta de ajuste del plan. Se acepta por partes y no toca el entrenamiento ya hecho. Sus
+ * cambios son la diferencia entre la versión de partida y una revisión concreta del borrador.
+ */
 export interface PlanProposal {
   proposalId: string;
   /** Versión de partida: si ya no es la vigente, no se activa una mezcla. */
   base: PlanRef;
+  /**
+   * Revisión exacta, ya guardada, del borrador que se propone. Si el borrador guardado ya no está
+   * en esa revisión, la propuesta no se aplica, ni entera ni en parte, y no pisa el borrador.
+   */
+  draftRev: Rev;
   changes: readonly ProposalChange[];
 }
 

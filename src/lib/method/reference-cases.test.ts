@@ -23,6 +23,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { describe, test } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 
 import {
   LIVE_LIMITS,
@@ -83,6 +84,7 @@ import type {
   Measure,
   MethodApiErrorCode,
   MethodCapabilities,
+  MethodProfile,
   OperationCommand,
   OperationData,
   OperationEnvelope,
@@ -91,11 +93,16 @@ import type {
   OperationResult,
   Owner,
   PendingOperationState,
+  PlanContent,
+  PlanDay,
   PlanDraft,
   PlanProposal,
+  PlanSlot,
+  PlanVersion,
   PositionState,
   ReceiptLookup,
   ResourceRead,
+  Rev,
   RirPerception,
   RirSource,
   SessionClosure,
@@ -972,6 +979,166 @@ const zeroKgStaysZero: ReferenceCase<SessionClosure, ClosureExpectation> = {
   },
 };
 
+const slot = (ordinal: number, variant: VariantId, weightKg: number, reps: number): PlanSlot => ({
+  slotId: `s${ordinal}`,
+  ordinal,
+  kind: "work",
+  variant,
+  unit: "reps",
+  loadMode: "total",
+  target: { ...figures({ weightKg, reps }), restSec: 90 },
+});
+
+/** La versión aceptada de la que parte la revisión: 60 minutos con 15 de vestuario. */
+const reviewBase: PlanVersion = {
+  plan: { planId: PLAN_ID, version: 1 },
+  parentVersion: 0,
+  acceptedAt: "2026-11-26T18:00:00.000Z",
+  origin: "method",
+  rulesVersion: RULES_VERSION,
+  catalogVersion: CATALOG_VERSION,
+  profileRev: 1,
+  timeBudget: usefulTime.input,
+  reasons: [],
+  days: [
+    {
+      dayId: "dia-a",
+      name: "Día de ejemplo",
+      slots: [slot(1, "press_banca", 60, 10), slot(2, "remo_con_barra", 40, 10), slot(3, "curl_barra", 10, 10)],
+    },
+  ],
+};
+
+/** El borrador sin presupuesto propio: cambia el remo del hueco `s2` y añade el hueco `s4` para los brazos. */
+const reviewDraftContent: PlanDraft = {
+  planId: PLAN_ID,
+  baseVersion: reviewBase.plan.version,
+  origin: reviewBase.origin,
+  rulesVersion: reviewBase.rulesVersion,
+  catalogVersion: reviewBase.catalogVersion,
+  profileRev: reviewBase.profileRev,
+  reasons: [],
+  days: [
+    {
+      dayId: "dia-a",
+      name: "Día de ejemplo",
+      slots: [
+        slot(1, "press_banca", 60, 10),
+        slot(2, "remo_mancuerna", 40, 10),
+        slot(3, "curl_barra", 10, 10),
+        slot(4, "curl_barra", 10, 10),
+      ],
+    },
+  ],
+};
+const shorterBudget: TimeBudget = { declaredMinutes: 50, changingRoomMinutes: 15 };
+/** El borrador que se propone, además con la sesión acortada a 50 minutos. */
+const reviewDraft: PlanDraft = { ...reviewDraftContent, timeBudget: shorterBudget };
+const reviewProfile: MethodProfile = { level: "advanced", detail: "detailed", timeBudget: usefulTime.input, equipment: null };
+
+/** Los tres cambios del ejemplo: acortar el tiempo, dar prioridad a los brazos y cambiar el remo. */
+type ReviewTopic = "time" | "arms" | "row";
+
+interface ReviewScenario {
+  /** Revisión del borrador guardado en el momento de decidir. */
+  readonly draftRevNow: Rev;
+  readonly accepted: readonly ReviewTopic[];
+  readonly rejected: readonly ReviewTopic[];
+  /** Versión nueva del plan · `null` = el plan vigente no se mueve y no hay ningún cambio parcial. */
+  readonly newVersion: number | null;
+  /** Lo que queda vigente: el presupuesto, su tiempo útil (el vestuario se resta una sola vez) y los días. */
+  readonly timeBudget: TimeBudget | null;
+  readonly usefulMinutes: number | null;
+  readonly days: readonly PlanDay[];
+}
+
+const baseStays = {
+  newVersion: null,
+  timeBudget: usefulTime.input,
+  usefulMinutes: usefulTime.expected.usefulMinutes,
+  days: reviewBase.days,
+} as const;
+
+const draftReview: ReferenceCase<
+  {
+    base: PlanVersion;
+    draft: PlanDraft;
+    /** Revisión guardada del borrador que se propone. */
+    draftRev: Rev;
+    proposalId: string;
+    /** El mismo borrador sin presupuesto propio: con el campo ausente y con `null`. */
+    draftsWithoutTime: readonly PlanDraft[];
+    profile: MethodProfile;
+  },
+  {
+    /** Lo que la propuesta fija al crearla. Sus cambios los deriva Dominio de las dos instantáneas. */
+    proposal: Pick<PlanProposal, "proposalId" | "base" | "draftRev">;
+    /** Los cambios que separa la revisión. Ninguno depende de otro. */
+    topics: readonly ReviewTopic[];
+    acceptTwo: ReviewScenario;
+    acceptAll: ReviewScenario;
+    rejectAll: ReviewScenario;
+    /** Otro dispositivo guardó el borrador después: la propuesta antigua no cambia nada ni pisa ese borrador. */
+    draftChangedElsewhere: ReviewScenario & { draftRevAfter: Rev };
+    /** Con un borrador sin presupuesto propio no hay cambio de tiempo que decidir, y la duración sigue. */
+    withoutOwnTime: { topics: readonly ReviewTopic[]; outcome: ReviewScenario };
+    /** El perfil queda igual en todos los escenarios. */
+    profile: MethodProfile;
+  }
+> = {
+  id: "RC-20",
+  title: "Tres cambios y se aceptan dos: brazos y remo sí, acortar no, y siguen los 60 minutos",
+  sources: ["guia03:7", "acuerdos:1"],
+  pendingOn: ["domain", "client", "server"],
+  subject:
+    "Revisión del plan: los cambios salen de comparar la versión aceptada con una revisión concreta del borrador y se deciden por separado. Si el borrador o la base cambiaron, no se aplica nada.",
+  input: {
+    base: reviewBase,
+    draft: reviewDraft,
+    draftRev: 4,
+    proposalId: "propuesta-0002",
+    draftsWithoutTime: [reviewDraftContent, { ...reviewDraftContent, timeBudget: null }],
+    profile: reviewProfile,
+  },
+  expected: {
+    proposal: { proposalId: "propuesta-0002", base: reviewBase.plan, draftRev: 4 },
+    topics: ["time", "arms", "row"],
+    acceptTwo: {
+      draftRevNow: 4,
+      accepted: ["arms", "row"],
+      rejected: ["time"],
+      newVersion: 2,
+      timeBudget: usefulTime.input,
+      usefulMinutes: 45,
+      days: reviewDraft.days,
+    },
+    acceptAll: {
+      draftRevNow: 4,
+      accepted: ["time", "arms", "row"],
+      rejected: [],
+      newVersion: 2,
+      timeBudget: shorterBudget,
+      usefulMinutes: 35,
+      days: reviewDraft.days,
+    },
+    rejectAll: { draftRevNow: 4, accepted: [], rejected: ["time", "arms", "row"], ...baseStays },
+    draftChangedElsewhere: { draftRevNow: 5, accepted: ["time", "arms", "row"], rejected: [], ...baseStays, draftRevAfter: 5 },
+    withoutOwnTime: {
+      topics: ["arms", "row"],
+      outcome: {
+        draftRevNow: 4,
+        accepted: ["arms", "row"],
+        rejected: [],
+        newVersion: 2,
+        timeBudget: usefulTime.input,
+        usefulMinutes: 45,
+        days: reviewDraft.days,
+      },
+    },
+    profile: reviewProfile,
+  },
+};
+
 export const REFERENCE_CASES = {
   estimatedMax,
   loadForSixReps,
@@ -992,6 +1159,7 @@ export const REFERENCE_CASES = {
   revisionNeverGoesBack,
   readableNotEnabled,
   zeroKgStaysZero,
+  draftReview,
 } as const;
 
 const ALL_CASES = Object.values(REFERENCE_CASES) as readonly ReferenceCase<unknown, unknown>[];
@@ -1041,6 +1209,7 @@ const planDraftExample: PlanDraft = {
 const proposalExample: PlanProposal = {
   proposalId: "propuesta-0001",
   base: { planId: PLAN_ID, version: 1 },
+  draftRev: 4,
   changes: [
     { changeId: "cambio-1", summary: "Subir el press a 62,5 kg.", reasons: ["progression.double"], dependsOn: [], decision: "pending" },
     { changeId: "cambio-2", summary: "Volver a 8 repeticiones en el press.", reasons: ["progression.double"], dependsOn: ["cambio-1"], decision: "pending" },
@@ -1386,6 +1555,57 @@ function readStepIssues(scenario: ReadScenario): string[] {
   return issues;
 }
 
+/** En qué se diferencian una versión y un borrador, por hueco y no por el orden de las filas. */
+function reviewDifferences(base: PlanVersion, draft: PlanDraft) {
+  const byId = (days: readonly PlanDay[]) =>
+    new Map(days.flatMap((day) => day.slots.map((planSlot) => [`${day.dayId}/${planSlot.slotId}`, planSlot] as const)));
+  const before = byId(base.days);
+  const after = byId(draft.days);
+  const ownBudget = draft.timeBudget ?? null;
+  return {
+    // Un borrador sin presupuesto propio no pide borrar la duración: no hay cambio de tiempo.
+    time: ownBudget !== null && !isDeepStrictEqual(ownBudget, base.timeBudget ?? null),
+    added: [...after.keys()].filter((id) => !before.has(id)).sort(),
+    removed: [...before.keys()].filter((id) => !after.has(id)).sort(),
+    changed: [...after.keys()].filter((id) => before.has(id) && !isDeepStrictEqual(after.get(id), before.get(id))).sort(),
+  };
+}
+
+/**
+ * Contraste de un escenario de RC-20 con sus dos instantáneas. NO es `applyPlanReview`, que
+ * entrega Dominio: solo compone este ejemplo, donde los dos cambios de día se deciden juntos.
+ */
+function reviewScenarioIssues(
+  base: PlanVersion,
+  draft: PlanDraft,
+  frozenDraftRev: Rev,
+  topics: readonly ReviewTopic[],
+  scenario: ReviewScenario,
+): string[] {
+  const issues: string[] = [];
+  const decided = [...scenario.accepted, ...scenario.rejected];
+  if (decided.length !== topics.length || !topics.every((topic) => decided.includes(topic))) {
+    issues.push("las decisiones no cubren cada cambio una sola vez");
+  }
+  // Una propuesta sobre otra revisión del borrador no aplica nada.
+  const applied = scenario.draftRevNow === frozenDraftRev ? scenario.accepted : [];
+  const dayChanges = applied.filter((topic) => topic !== "time");
+  if (dayChanges.length === 1) issues.push("este contraste no separa los dos cambios de día");
+  const ownBudget = draft.timeBudget ?? null;
+  const budget = applied.includes("time") && ownBudget !== null ? ownBudget : (base.timeBudget ?? null);
+  const useful =
+    budget === null || budget.changingRoomMinutes === null ? null : budget.declaredMinutes - budget.changingRoomMinutes;
+  if (scenario.newVersion !== (applied.length > 0 ? base.plan.version + 1 : null)) {
+    issues.push("la versión nueva no sigue a los cambios aplicados");
+  }
+  if (!isDeepStrictEqual(scenario.timeBudget, budget)) issues.push("el presupuesto vigente no es el esperado");
+  if (scenario.usefulMinutes !== useful) issues.push("el tiempo útil no es lo declarado menos el vestuario, una sola vez");
+  if (!isDeepStrictEqual(scenario.days, dayChanges.length > 0 ? draft.days : base.days)) {
+    issues.push("los días vigentes no son los esperados");
+  }
+  return issues;
+}
+
 const CLOSURE_CASES = [partialClosure, confirmedPending, differentReps, timedPlanks, emptyClosure, zeroKgStaysZero] as const;
 
 /**
@@ -1721,6 +1941,19 @@ describe("P0 · B · coherencia de contratos y reglas", () => {
     for (const reason of proposalExample.changes.flatMap((change) => change.reasons)) assert.ok((RULE_KEYS as readonly string[]).includes(reason), reason);
   });
 
+  test("la propuesta fija una revisión existente del borrador, y el presupuesto de un plan puede faltar", () => {
+    assert.ok(Number.isInteger(proposalExample.draftRev) && proposalExample.draftRev > NEW_RESOURCE_REV);
+    // La revisión del borrador y la versión del plan son contadores distintos.
+    assert.notEqual(proposalExample.draftRev, proposalExample.base.version);
+    assert.equal(OPERATION_EXAMPLES["POST /plans/{planId}/proposals"].draftRev, proposalExample.draftRev);
+    // Ausente o `null` = el plan no trae referencia de tiempo propia. Ninguno de los dos es un presupuesto.
+    const contents: readonly PlanContent[] = [planDraftExample, { ...planDraftExample, timeBudget: null }, reviewBase];
+    assert.deepEqual(contents.map((content) => "timeBudget" in content), [false, true, true]);
+    assert.deepEqual(contents.map((content) => content.timeBudget ?? null), [null, null, usefulTime.input]);
+    // El presupuesto del plan tiene la forma del del perfil: lo declarado y, aparte, el vestuario.
+    assert.deepEqual(Object.keys(reviewBase.timeBudget ?? {}).sort(), ["changingRoomMinutes", "declaredMinutes"]);
+  });
+
   test("la posición heredada se enlaza con su fila v1 por el índice original, también tras una corrección", () => {
     assert.deepEqual(legacyLinkIssues(legacyPositions), []);
     assert.deepEqual(positionIssues(legacyPositions), []);
@@ -1995,16 +2228,71 @@ describe("P0 · C · coherencia de los casos de referencia (no es lógica de Dom
     const enabled = { ...capabilities, methodEnabled: true };
     assert.notDeepEqual(pendingStepIssues(absentWhileDisabled, envelope, enabled, before), []);
   });
+  test("RC-20: tres cambios independientes sobre una revisión concreta del borrador; rechazar acortar conserva los 60 minutos", () => {
+    const { base, draft, draftRev, proposalId, draftsWithoutTime, profile } = draftReview.input;
+    const expected = draftReview.expected;
+    const { acceptTwo, acceptAll, rejectAll, draftChangedElsewhere, withoutOwnTime } = expected;
+    // La propuesta fija el plan, la versión de partida y la revisión exacta del borrador.
+    assert.deepEqual(expected.proposal, { proposalId, base: base.plan, draftRev });
+    assert.ok(Number.isInteger(draftRev) && draftRev > NEW_RESOURCE_REV);
+    assert.deepEqual([draft.planId, draft.baseVersion], [base.plan.planId, base.plan.version]);
+    // Tres diferencias, cada una con un destino estable que no depende del orden de las filas.
+    const differences = { time: true, added: ["dia-a/s4"], removed: [], changed: ["dia-a/s2"] };
+    assert.deepEqual(reviewDifferences(base, draft), differences);
+    const reordered = { ...draft, days: draft.days.map((day) => ({ ...day, slots: [...day.slots].reverse() })) };
+    assert.deepEqual(reviewDifferences(base, reordered), differences);
+    assert.equal(new Set(expected.topics).size, 3);
+    for (const scenario of [acceptTwo, acceptAll, rejectAll, draftChangedElsewhere]) {
+      assert.deepEqual(reviewScenarioIssues(base, draft, draftRev, expected.topics, scenario), []);
+    }
+    // Se aceptan dos: el tiempo conserva el valor anterior y el vestuario se resta una sola vez.
+    assert.deepEqual([acceptTwo.accepted.length, acceptTwo.rejected], [2, ["time"]]);
+    assert.equal(acceptTwo.newVersion, base.plan.version + 1);
+    assert.equal(acceptTwo.timeBudget?.declaredMinutes, 60);
+    assert.equal(acceptTwo.usefulMinutes, usefulTime.expected.usefulMinutes);
+    assert.notEqual(acceptTwo.usefulMinutes, 60 - 2 * 15);
+    // Aceptar el tiempo es un cambio expreso del plan: el perfil no se toca.
+    assert.equal(acceptAll.timeBudget?.declaredMinutes, 50);
+    assert.deepEqual(expected.profile, profile);
+    assert.equal(expected.profile.timeBudget?.declaredMinutes, 60);
+    // Rechazarlo todo, o decidir sobre un borrador que ya cambió, deja el mismo plan sin cambios parciales.
+    for (const unchanged of [rejectAll, draftChangedElsewhere]) {
+      assert.deepEqual([unchanged.newVersion, unchanged.timeBudget, unchanged.days], [null, base.timeBudget, base.days]);
+    }
+    assert.notEqual(draftChangedElsewhere.draftRevNow, draftRev);
+    assert.equal(draftChangedElsewhere.draftRevAfter, draftChangedElsewhere.draftRevNow);
+    // Sin presupuesto propio en el borrador, ausente o `null`, no hay cambio de tiempo y la duración sigue.
+    assert.deepEqual(draftsWithoutTime.map((withoutTime) => "timeBudget" in withoutTime), [false, true]);
+    for (const withoutTime of draftsWithoutTime) {
+      assert.equal(withoutTime.timeBudget ?? null, null);
+      assert.deepEqual(reviewDifferences(base, withoutTime), { ...differences, time: false });
+      assert.deepEqual(reviewScenarioIssues(base, withoutTime, draftRev, withoutOwnTime.topics, withoutOwnTime.outcome), []);
+    }
+    assert.equal(withoutOwnTime.outcome.timeBudget?.declaredMinutes, 60);
+  });
+
+  test("fallo inducido: el contraste de RC-20 detecta una propuesta antigua aplicada, un tiempo rechazado que se aplica, el vestuario descontado dos veces y una duración borrada por ausencia", () => {
+    const { base, draft, draftRev, draftsWithoutTime } = draftReview.input;
+    const { topics, acceptTwo, draftChangedElsewhere, withoutOwnTime } = draftReview.expected;
+    const shortened = { timeBudget: draft.timeBudget ?? null, usefulMinutes: 35 };
+    const staleApplied = { ...draftChangedElsewhere, ...shortened, newVersion: 2, days: draft.days };
+    assert.notDeepEqual(reviewScenarioIssues(base, draft, draftRev, topics, staleApplied), []);
+    assert.notDeepEqual(reviewScenarioIssues(base, draft, draftRev, topics, { ...acceptTwo, ...shortened }), []);
+    assert.notDeepEqual(reviewScenarioIssues(base, draft, draftRev, topics, { ...acceptTwo, usefulMinutes: 30 }), []);
+    const erased = { ...withoutOwnTime.outcome, timeBudget: null, usefulMinutes: null };
+    assert.notDeepEqual(reviewScenarioIssues(base, draftsWithoutTime[0], draftRev, withoutOwnTime.topics, erased), []);
+  });
 });
 
 // ───────────────────────────── D · Pendiente ─────────────────────────────
 
 const AREA_LABELS: Readonly<Record<CaseArea, string>> = { domain: "Dominio", client: "el cliente", server: "el servidor" };
+const AREA_LIST = new Intl.ListFormat("es", { type: "conjunction" });
 
 describe("P0 · D · pendiente: salida esperada fijada, función por llegar", () => {
   for (const c of ALL_CASES) {
     if (c.pendingOn.length === 0) continue;
-    const owners = c.pendingOn.map((area) => AREA_LABELS[area]).join(" y ");
+    const owners = AREA_LIST.format(c.pendingOn.map((area) => AREA_LABELS[area]));
     test.todo(`${c.id} · pendiente de ${owners} · ${c.title} — ${c.subject}`);
   }
 });
