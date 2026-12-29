@@ -98,12 +98,19 @@ function Profile({settings, bindBack}: Props) {
 }
 
 export function MethodProfileView(props: Props) {
-  const {state, client, view} = useMethod();
+  const {state, client, view, target, go} = useMethod();
   if (!client.current() || view !== "Perfil") return null;
   if (state.status === "loading") return <p>Cargando tu historial</p>;
   if (state.status === "blocked") return <div className={css.stack}>
     <Reading failed retry={() => void client.refresh()}/>
   </div>;
   if (!client.records || !state.readable) return <>{props.settings}</>;
-  return <Visit><Profile {...props}/></Visit>;
+  // Desde Hoy, P5 enfoca el destino y conserva la vuelta. Solo el detalle
+  // y sus diálogos añaden capas internas a la pila de esta visita.
+  return <Visit>{target === "perfil-historial" ?
+    <section className={css.root + " " + css.stack}>
+      <h2 id="perfil-historial" tabIndex={-1}>Historial</h2>
+      <button type="button" onClick={() => go("Perfil")}>Volver al perfil</button>
+      <History bindBack={props.bindBack}/>
+    </section> : <Profile {...props}/>}</Visit>;
 }
