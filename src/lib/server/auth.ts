@@ -171,29 +171,19 @@ export function sessionCookie(grant: SessionGrant, request: Request, now: Date) 
 }
 export function clearSessionCookie(request: Request) { return cookie("", 0, request); }
 
-// Si el cliente declara una cuenta y la cookie pertenece a otra, la sesión cambió en otra pestaña.
-// Se corta antes de tocar datos para que una pestaña desfasada no escriba en la cuenta equivocada.
-export function assertSessionUser(request: Request, user: AppUser) {
-  const declared = request.headers.get(SESSION_USER_HEADER)?.trim();
-  if (declared && declared !== user.id) {
-    throw new HttpError(409, "La sesión activa cambió en otra pestaña. Recargando tu cuenta.", "session_mismatch");
-  }
-}
-
 export async function logoutSession(ctx: AppContext, request: Request) {
+  const user = await requireUser(ctx, request);
   const token = readSessionToken(request);
-  if (!token) return;
-  // Una pestaña desfasada tampoco cierra la sesión de otra cuenta.
-  const user = await authenticate(ctx, request);
-  if (user) assertSessionUser(request, user);
-  await ctx.db.query(`DELETE FROM user_sessions WHERE token_hash = $1`, [hashToken(token)]);
+  if (token) await ctx.db.query(`DELETE FROM user_sessions WHERE user_id = $1 AND token_hash = $2`, [user.id, hashToken(token)]);
 }
 
 const LAST_SEEN_STEP_MS = 5 * 60_000;
 // Resuelve el usuario de la petición siempre contra PostgreSQL. Sin caché de sesión, desactivar una
 // cuenta o revocar una sesión surte efecto en la petición siguiente, con cualquier número de réplicas
 // y aunque Redis esté caído.
-export async function authenticate(ctx: AppContext, request: Request): Promise<AppUser | null> {
+export async function authenticate(ctx: AppContext, request: Request, mode: "identity" | "private"): Promise<AppUser | null> {
+  const declared = request.headers.get(SESSION_USER_HEADER)?.trim();
+  if (mode === "private" && !declared) throw new HttpError(400, "Indica la cuenta esperada.", "invalid");
   const token = readSessionToken(request);
   if (!token) return null;
   const tokenHash = hashToken(token);
@@ -204,6 +194,10 @@ export async function authenticate(ctx: AppContext, request: Request): Promise<A
      WHERE s.token_hash = $1 AND s.expires_at > $2 AND u.is_active = TRUE`,
     [tokenHash, now.toISOString()]);
   if (!rows[0]) return null;
+  // Ni la actividad de la sesión ni el rol de otra cuenta deben cambiar por una petición desfasada.
+  if (declared && declared !== rows[0].id) {
+    throw new HttpError(409, "La sesión activa cambió en otra pestaña. Recargando tu cuenta.", "session_mismatch");
+  }
   // last_seen_at es informativo: se refresca como mucho cada cinco minutos para no escribir en cada petición.
   if (now.getTime() - Date.parse(isoTime(rows[0].session_last_seen_at)) >= LAST_SEEN_STEP_MS) {
     await ctx.db.query(`UPDATE user_sessions SET last_seen_at = $2 WHERE token_hash = $1`, [tokenHash, now.toISOString()]);
@@ -212,9 +206,8 @@ export async function authenticate(ctx: AppContext, request: Request): Promise<A
 }
 
 export async function requireUser(ctx: AppContext, request: Request): Promise<AppUser> {
-  const user = await authenticate(ctx, request);
+  const user = await authenticate(ctx, request, "private");
   if (!user) throw new HttpError(401, "Inicia sesión para continuar.", "unauthenticated");
-  assertSessionUser(request, user);
   return user;
 }
 export async function requireDeveloper(ctx: AppContext, request: Request): Promise<AppUser> {

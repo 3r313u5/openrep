@@ -1,4 +1,6 @@
 // Utilidades HTTP sobre Request y Response estándar. Sin dependencias de Next para poder probarlas con node:test.
+export const CLIENT_PROTOCOL = 2;
+
 export class HttpError extends Error {
   status: number;
   code: string;

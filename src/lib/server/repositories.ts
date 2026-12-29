@@ -1,4 +1,5 @@
 // Repositorios SQL. Toda función de datos recibe el userId autenticado y toda consulta filtra por user_id.
+import { isDeepStrictEqual } from "node:util";
 import { EXERCISES, EXERCISE_SETS_MAX } from "../training-exercises.ts";
 import { defaultLimitsForTier, evaluateQuota, isQuotaTier, isRole, limitFor, validWeeklyLimit } from "../quotas.ts";
 import type { QuotaDecision, QuotaKind } from "../quotas.ts";
@@ -20,6 +21,7 @@ const isRecord = (value: unknown): value is Input => typeof value === "object" &
 // ---------- Semanas de entrenamiento ----------
 // Tope por petición y por cuenta (diez años de semanas): un cliente defectuoso no llena la base.
 export const MAX_WEEKS_PER_REQUEST = 60;
+const MAX_WEEKS_PER_IMPORT = 50;
 export const MAX_WEEKS_PER_USER = 520;
 
 const MUSCLE_IDS = new Set<string>(MUSCLES.map(muscle => muscle.id));
@@ -28,11 +30,11 @@ const EXERCISE_IDS = new Set<string>(EXERCISES.map(exercise => exercise.id));
 
 // Valida las semanas que envía un cliente. El servidor no «arregla» nada: si una clave no es un lunes
 // o una semana trae algo que el modelo no reconoce, se rechaza la petición entera y no se guarda nada.
-export function parseWeeksInput(raw: unknown): Weeks {
+export function parseWeeksInput(raw: unknown, limit = MAX_WEEKS_PER_REQUEST): Weeks {
   if (!isRecord(raw)) throw invalid("Se esperaba un objeto con las semanas a guardar.", "invalid_weeks");
   const keys = Object.keys(raw);
   if (keys.length === 0) throw invalid("No hay semanas que guardar.", "invalid_weeks");
-  if (keys.length > MAX_WEEKS_PER_REQUEST) throw invalid("Demasiadas semanas en una sola petición.", "too_many_weeks");
+  if (keys.length > limit) throw invalid("Demasiadas semanas en una sola petición.", "too_many_weeks");
   const weeks: Weeks = {};
   for (const key of keys) {
     if (weekFromInput(key) !== key) throw new HttpError(400, "La semana " + key.slice(0, 20) + " no es un lunes válido.", "invalid_week", { week: key.slice(0, 20) });
@@ -45,29 +47,42 @@ export function parseWeeksInput(raw: unknown): Weeks {
   return weeks;
 }
 
-async function readWeeks(db: SqlExecutor, userId: string): Promise<Weeks> {
+async function storedMondays(db: SqlExecutor, userId: string) {
+  const rows = await db.query<Row>(`SELECT week_monday FROM training_weeks WHERE user_id = $1 ORDER BY week_monday`, [userId]);
+  return rows.map(row => String(row.week_monday));
+}
+
+async function readWeeks(db: SqlExecutor, userId: string, selected?: string[]) {
   const weeks: Weeks = {};
-  for (const row of await db.query<Row>(`SELECT week_monday FROM training_weeks WHERE user_id = $1 ORDER BY week_monday`, [userId])) {
-    weeks[String(row.week_monday)] = emptyWeek();
-  }
+  const unreadable = new Set<string>();
+  const mondays = selected ?? await storedMondays(db, userId);
+  if (!mondays.length) return { weeks, unreadable };
+  for (const key of mondays) weeks[key] = emptyWeek();
+  const where = selected ? "WHERE user_id = $1 AND week_monday = ANY($2::text[])" : "WHERE user_id = $1";
+  const params = selected ? [userId, selected] : [userId];
   // Lo leído pasa por la misma validación del dominio: un identificador que el catálogo ya no conoce
-  // o un valor fuera de rango se quedan como «sin dato», nunca como 0.
-  for (const row of await db.query<Row>(`SELECT week_monday, muscle_id, direct_sets FROM weekly_muscle_overrides WHERE user_id = $1`, [userId])) {
-    const week = weeks[String(row.week_monday)], id = String(row.muscle_id);
-    if (week && MUSCLE_IDS.has(id)) week.volume[id as MuscleId] = numeric(String(row.direct_sets), VOLUME_MAX, VOLUME_STEP);
+  // o un valor fuera de rango siguen sin mostrarse, pero impiden declarar igualdad al importar.
+  for (const row of await db.query<Row>(`SELECT week_monday, muscle_id, direct_sets FROM weekly_muscle_overrides ${where}`, params)) {
+    const key = String(row.week_monday), week = weeks[key], id = String(row.muscle_id);
+    const sets = numeric(String(row.direct_sets), VOLUME_MAX, VOLUME_STEP);
+    if (week && MUSCLE_IDS.has(id) && sets !== null) week.volume[id as MuscleId] = sets;
+    else unreadable.add(key);
   }
-  for (const row of await db.query<Row>(`SELECT week_monday, pillar_id, current_value, target_value FROM health_pillars_weekly WHERE user_id = $1`, [userId])) {
-    const week = weeks[String(row.week_monday)], id = String(row.pillar_id);
-    if (!week || !PILLAR_IDS.has(id)) continue;
+  for (const row of await db.query<Row>(`SELECT week_monday, pillar_id, current_value, target_value FROM health_pillars_weekly ${where}`, params)) {
+    const key = String(row.week_monday), week = weeks[key], id = String(row.pillar_id);
+    if (!week || !PILLAR_IDS.has(id)) { unreadable.add(key); continue; }
     const read = (value: unknown) => (value === null || value === undefined ? null : numeric(Number(value), GOAL_MAX, GOAL_STEP));
-    week.goals[id as GoalId] = { current: read(row.current_value), target: read(row.target_value) };
+    const current = read(row.current_value), target = read(row.target_value);
+    if ((row.current_value !== null && current === null) || (row.target_value !== null && target === null)) unreadable.add(key);
+    week.goals[id as GoalId] = { current, target };
   }
-  for (const row of await db.query<Row>(`SELECT week_monday, exercise_id, sets FROM weekly_exercise_sets WHERE user_id = $1`, [userId])) {
-    const week = weeks[String(row.week_monday)], id = String(row.exercise_id);
+  for (const row of await db.query<Row>(`SELECT week_monday, exercise_id, sets FROM weekly_exercise_sets ${where}`, params)) {
+    const key = String(row.week_monday), week = weeks[key], id = String(row.exercise_id);
     const sets = numeric(Number(row.sets), EXERCISE_SETS_MAX, 1);
     if (week && EXERCISE_IDS.has(id) && sets !== null && sets > 0) week.exercises[id as ExerciseId] = sets;
+    else unreadable.add(key);
   }
-  return weeks;
+  return { weeks, unreadable };
 }
 
 // Inserta varias filas de una vez. Las columnas son literales del código; los valores viajan como parámetros.
@@ -78,14 +93,16 @@ async function insertRows(db: SqlExecutor, table: string, columns: readonly stri
   await db.query(`INSERT INTO ${table} (${columns.join(", ")}) VALUES ${tuples.join(", ")}`, rows.flat());
 }
 
-async function writeWeek(db: SqlExecutor, userId: string, weekKey: string, week: WeekData, now: Date) {
-  // Lo primero es la fila de la semana: bloquea la semana y pone en fila a quien la esté guardando a la vez.
+async function writeWeek(db: SqlExecutor, userId: string, weekKey: string, week: WeekData, now: Date, mode: "create" | "replace") {
+  // La importación solo hace INSERT. Incluso una colisión inesperada revierte el lote sin sustituir nada.
+  const onConflict = mode === "replace" ? "ON CONFLICT (user_id, week_monday) DO UPDATE SET updated_at = $3" : "";
   await db.query(
-    `INSERT INTO training_weeks (user_id, week_monday, created_at, updated_at) VALUES ($1, $2, $3, $3)
-     ON CONFLICT (user_id, week_monday) DO UPDATE SET updated_at = $3`,
+    `INSERT INTO training_weeks (user_id, week_monday, created_at, updated_at) VALUES ($1, $2, $3, $3) ${onConflict}`,
     [userId, weekKey, now.toISOString()]);
-  for (const table of ["weekly_muscle_overrides", "health_pillars_weekly", "weekly_exercise_sets"]) {
-    await db.query(`DELETE FROM ${table} WHERE user_id = $1 AND week_monday = $2`, [userId, weekKey]);
+  if (mode === "replace") {
+    for (const table of ["weekly_muscle_overrides", "health_pillars_weekly", "weekly_exercise_sets"]) {
+      await db.query(`DELETE FROM ${table} WHERE user_id = $1 AND week_monday = $2`, [userId, weekKey]);
+    }
   }
   // Solo se escribe lo registrado. Un 0 es un dato y se guarda; un null no genera fila.
   await insertRows(db, "weekly_muscle_overrides", ["user_id", "week_monday", "muscle_id", "direct_sets"],
@@ -97,8 +114,23 @@ async function writeWeek(db: SqlExecutor, userId: string, weekKey: string, week:
     EXERCISES.filter(({ id }) => week.exercises[id] !== undefined).map(({ id }) => [userId, weekKey, id, week.exercises[id]]));
 }
 
-export function listWeeks(ctx: AppContext, userId: string): Promise<Weeks> {
-  return readWeeks(ctx.db, userId);
+export async function listWeeks(ctx: AppContext, userId: string): Promise<Weeks> {
+  return (await readWeeks(ctx.db, userId)).weeks;
+}
+
+// Un lunes ausente no se puede bloquear. Ambos escritores toman primero la fila de la cuenta
+// hasta el COMMIT, también entre réplicas. El recuento y la comparación se hacen después del bloqueo.
+async function lockWeekWrites(tx: SqlExecutor, userId: string, weeks: Weeks) {
+  const account = await tx.query(`SELECT id FROM users WHERE id = $1 AND is_active = TRUE FOR NO KEY UPDATE`, [userId]);
+  if (!account.length) throw new HttpError(401, "Inicia sesión para continuar.", "unauthenticated");
+  const existing = new Set(await storedMondays(tx, userId));
+  const keys = Object.keys(weeks).sort();
+  const missing = keys.filter(key => !existing.has(key));
+  return { keys, missing, existing, total: existing.size + missing.length };
+}
+
+function assertWeekLimit(total: number) {
+  if (total > MAX_WEEKS_PER_USER) throw new HttpError(409, "La cuenta ha alcanzado el máximo de semanas guardadas.", "weeks_limit");
 }
 
 // Guarda las semanas indicadas (cada una sustituye entera a la que hubiera) y devuelve todas las de la cuenta.
@@ -107,11 +139,28 @@ export async function saveWeeks(ctx: AppContext, userId: string, raw: unknown): 
   const weeks = parseWeeksInput(raw);
   const now = ctx.now();
   return ctx.db.transaction(async tx => {
-    const existing = new Set((await tx.query<Row>(`SELECT week_monday FROM training_weeks WHERE user_id = $1`, [userId])).map(row => String(row.week_monday)));
-    const added = Object.keys(weeks).filter(key => !existing.has(key)).length;
-    if (existing.size + added > MAX_WEEKS_PER_USER) throw new HttpError(409, "La cuenta ha alcanzado el máximo de semanas guardadas.", "weeks_limit");
-    for (const key of Object.keys(weeks).sort()) await writeWeek(tx, userId, key, weeks[key], now);
-    return readWeeks(tx, userId);
+    const { keys, total } = await lockWeekWrites(tx, userId, weeks);
+    assertWeekLimit(total);
+    for (const key of keys) await writeWeek(tx, userId, key, weeks[key], now, "replace");
+    return (await readWeeks(tx, userId)).weeks;
+  });
+}
+
+export async function importWeeks(ctx: AppContext, userId: string, raw: unknown) {
+  const weeks = parseWeeksInput(raw, MAX_WEEKS_PER_IMPORT);
+  const now = ctx.now();
+  return ctx.db.transaction(async tx => {
+    const { keys, missing, existing, total } = await lockWeekWrites(tx, userId, weeks);
+    const existingMondays = keys.filter(key => existing.has(key));
+    const stored = await readWeeks(tx, userId, existingMondays);
+    const conflictMondays = existingMondays.filter(key =>
+      stored.unreadable.has(key) || !isDeepStrictEqual(stored.weeks[key], weeks[key]));
+    if (conflictMondays.length) {
+      throw new HttpError(409, "Hay semanas distintas en la cuenta. No se ha importado el lote.", "import_conflict", { conflictMondays });
+    }
+    assertWeekLimit(total);
+    for (const key of missing) await writeWeek(tx, userId, key, weeks[key], now, "create");
+    return { createdMondays: missing, existingMondays };
   });
 }
 

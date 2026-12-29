@@ -1,8 +1,8 @@
-import { systemHealth } from "@/lib/server/api";
-import { getAppContext } from "@/lib/server/context";
-import { isBackendConfigured } from "@/lib/server/db";
-import { json } from "@/lib/server/http";
-import { getCache } from "@/lib/server/redis";
+import { systemHealth } from "../../../lib/server/api.ts";
+import { getAppContext } from "../../../lib/server/context.ts";
+import { isBackendConfigured } from "../../../lib/server/db.ts";
+import { json } from "../../../lib/server/http.ts";
+import { getCache } from "../../../lib/server/redis.ts";
 
 export const dynamic = "force-dynamic";
 // Solo estados y modos. Nunca credenciales, correos ni cadenas de conexión.

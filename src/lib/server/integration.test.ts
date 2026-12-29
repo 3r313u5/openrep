@@ -32,17 +32,25 @@ let ctx: AppContext;
 let clock = new Date("2026-12-02T11:00:00Z");
 // Todas las claves que la aplicación escribe en la caché, para comprobar que ninguna es de sesión.
 const writtenKeys = new Set<string>();
+// El cliente de prueba conserva la identidad que recibió al entrar. Las pruebas sin sesión válida
+// siguen declarando una cuenta para comprobar que la cabecera por sí sola no concede acceso.
+const signedInUsers = new Map<string, string>();
 type Reply = { status: number; body: Record<string, any>; cookie: string; setCookie: string }; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 async function call(handler: api.Handler, options: { method?: string; body?: unknown; cookie?: string; params?: api.Params; headers?: Record<string, string>; query?: string } = {}): Promise<Reply> {
   const method = options.method ?? (options.body === undefined ? "GET" : "POST");
-  const headers: Record<string, string> = { ...options.headers };
+  const headers: Record<string, string> = { "x-openrep-client": "2", ...options.headers };
+  if (![api.register, api.login, api.me].includes(handler)) {
+    headers[SESSION_USER_HEADER] ??= signedInUsers.get(options.cookie ?? "") ?? "cuenta-sin-sesion";
+  }
   if (options.cookie) headers.cookie = options.cookie;
   if (method !== "GET" && !("origin" in headers)) headers.origin = ORIGIN;
   const request = new Request(ORIGIN + "/api/test" + (options.query ?? ""), { method, headers, body: options.body === undefined ? undefined : JSON.stringify(options.body) });
   const response = await api.dispatch(ctx, handler, request, options.params);
   const setCookie = response.headers.get("set-cookie") ?? "";
-  return { status: response.status, body: await response.json(), cookie: setCookie.split(";")[0], setCookie };
+  const cookie = setCookie.split(";")[0], body = await response.json();
+  if (cookie && body.user) signedInUsers.set(cookie, body.user.id);
+  return { status: response.status, body, cookie, setCookie };
 }
 async function signUp(email: string, displayName = "Persona de prueba", extra: Record<string, unknown> = {}) {
   const reply = await call(api.register, { body: { email, password: PASSWORD, displayName, ...extra } });

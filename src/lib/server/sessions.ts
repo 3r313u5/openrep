@@ -103,8 +103,7 @@ export async function saveSessions(ctx: AppContext, userId: string, raw: unknown
     .sort((a, b) => (sessions[a].id < sessions[b].id ? -1 : sessions[a].id > sessions[b].id ? 1 : a - b));
   return ctx.db.transaction(async tx => {
     // Pone en fila las escrituras de sesiones de la misma cuenta: el recuento de los topes no puede
-    // quedarse viejo por otra petición simultánea. NO KEY UPDATE no bloquea las claves ajenas que
-    // apuntan a la cuenta, así que el guardado de semanas sigue en paralelo.
+    // quedarse viejo por otra petición simultánea. El guardado de semanas usa el mismo bloqueo de cuenta.
     const account = await tx.query(`SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE`, [userId]);
     if (!account.length) throw new HttpError(401, "Inicia sesión para continuar.", "unauthenticated");
     const stamp = now.toISOString();

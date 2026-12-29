@@ -4,18 +4,28 @@ import { authenticate, clearSessionCookie, loginUser, logoutSession, normalizeEm
 import type { AppUser } from "./auth.ts";
 import type { AppContext } from "./context.ts";
 import { fingerprint } from "./crypto.ts";
-import { HttpError, assertSameOrigin, clientAddress, errorResponse, json, readJson } from "./http.ts";
+import { CLIENT_PROTOCOL, HttpError, assertSameOrigin, clientAddress, errorResponse, json, readJson } from "./http.ts";
 import * as repo from "./repositories.ts";
 import * as sessions from "./sessions.ts";
 
 export type Params = Record<string, string | string[] | undefined>;
 export type Handler = (ctx: AppContext, request: Request, params: Params) => Promise<Response>;
 
-// Punto de entrada común: comprueba el origen y convierte los errores en respuestas JSON.
-export async function dispatch(ctx: AppContext, handler: Handler, request: Request, params: Params = {}): Promise<Response> {
+// Las rutas de cuenta y privadas comprueban el protocolo antes de abrir la base, incluso en modo local.
+export async function dispatch(
+  context: AppContext | (() => Promise<AppContext | null>), handler: Handler, request: Request,
+  params: Params | Promise<Params> = {}, whenUnconfigured?: () => Response,
+): Promise<Response> {
   try {
     assertSameOrigin(request);
-    return await handler(ctx, request, params);
+    if (request.headers.get("x-openrep-client") !== String(CLIENT_PROTOCOL)) {
+      throw new HttpError(409, "Actualiza la página", "client_outdated");
+    }
+    const ctx = typeof context === "function" ? await context() : context;
+    if (!ctx) {
+      return whenUnconfigured?.() ?? json({ error: "Este despliegue funciona solo en modo demo local.", code: "backend_not_configured" }, 503);
+    }
+    return await handler(ctx, request, await params);
   } catch (error) { return errorResponse(error); }
 }
 
@@ -54,7 +64,7 @@ export const logout: Handler = async (ctx, request) => {
   return json({ ok: true }, 200, { "set-cookie": clearSessionCookie(request) });
 };
 export const me: Handler = async (ctx, request) => {
-  const user = await authenticate(ctx, request);
+  const user = await authenticate(ctx, request, "identity");
   return json({ backendConfigured: true, user: user ? publicUser(user) : null });
 };
 
@@ -68,6 +78,13 @@ export const weeksSave: Handler = async (ctx, request) => {
   const user = await requireUser(ctx, request);
   await rateLimit(ctx, "weeks-save", user.id, 600, 300);
   return json({ weeks: await repo.saveWeeks(ctx, user.id, (await readJson(request)).weeks) });
+};
+export const weeksImport: Handler = async (ctx, request) => {
+  const user = await requireUser(ctx, request);
+  await rateLimit(ctx, "weeks-save", user.id, 600, 300);
+  const body = await readJson(request);
+  if (Object.keys(body).some(key => key !== "weeks")) throw new HttpError(400, "Se esperaba solo el campo weeks.", "invalid_weeks");
+  return json(await repo.importWeeks(ctx, user.id, body.weeks));
 };
 
 // ---------- Sesiones en vivo ----------
