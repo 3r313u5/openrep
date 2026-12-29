@@ -1,10 +1,13 @@
 /**
  * Set2Sweat · contratos compartidos del método (paquete P0).
  *
- * Solo tipos y listas cerradas de valores: aquí no hay fórmulas, validadores, red ni
+ * Solo tipos y listas cerradas de valores: aquí no hay fórmulas, validadores, huellas, red ni
  * almacenamiento. Los cálculos llegan con Dominio, las rutas con el servidor y el borrador con el
  * cliente. Lo que ya existe se reutiliza sin cambiar su firma: el ámbito del borrador como
  * titular, el `id` del catálogo como variante y las cifras de la serie v1.
+ *
+ * El transporte (orden, acuse, consulta, lecturas y códigos) es el del acuerdo de API del método
+ * entre servidor y cliente. Este archivo es su única definición en TypeScript.
  *
  * Reglas que atraviesan el módulo:
  *
@@ -17,24 +20,36 @@
  *   C4  Una serie se mide en repeticiones o en segundos, nunca en las dos. Una serie por tiempo
  *       no lleva repeticiones ni kilos inventados.
  *   C5  El número de una posición no cambia: quitar u omitir nunca renumera.
+ *   C6  El titular nunca viaja en un cuerpo de red: sale del acceso verificado. Ningún dato que
+ *       se envía lleva `owner`. Solo la copia local de una operación lo guarda.
+ *   C7  Una revisión existente es un entero ≥ 1. `0` significa «todavía no existe» (un alta), que
+ *       no es lo mismo que `null` («sin dato»).
+ *   C8  La lectura vigente manda. Un acuse confirma una operación, no el estado actual: después
+ *       se lee el recurso, que puede estar anulado. La revisión más reciente conocida de un
+ *       recurso nunca retrocede.
  */
 
 import type { DraftScope, SetSource, SetValues, StoredSession } from "../live-session.ts";
 import type { SessionFailureReason } from "../session-repository.ts";
 import type { Equipment, ExerciseId } from "../training-exercises.ts";
+import type { MuscleId } from "../training-model.ts";
 import type { RuleKey, RulesVersion } from "./rules.ts";
 
 // ───────────────────────────── Versiones e identidad ─────────────────────────────
 
 /** Versión de estos contratos. Sube cuando cambia la forma de un dato compartido. */
-export const METHOD_CONTRACT_VERSION = 1;
+export const METHOD_CONTRACT_VERSION = 2;
 
 export type CatalogVersion = `catalogo@${number}`;
 /** Versión del catálogo de variantes de `training-exercises.ts`. Sube si cambia un `id` o sus grupos. */
 export const CATALOG_VERSION: CatalogVersion = "catalogo@1";
 
-/** Revisión de un objeto: entero ≥ 1 que sube de uno en uno con cada cambio confirmado. */
+/** Revisión de un recurso que existe: entero ≥ 1 que sube con cada cambio confirmado (C7). */
 export type Rev = number;
+/** Revisión de un recurso que todavía no existe: la de partida de un alta y la de una lectura vacía. */
+export const NEW_RESOURCE_REV = 0;
+/** Revisión remota observada antes de escribir: `NEW_RESOURCE_REV` en un alta o una `Rev` existente. */
+export type BaseRev = number;
 /** Instante ISO UTC, como `startedAt` en la sesión v1. */
 export type IsoInstant = string;
 /** Fecha local `AAAA-MM-DD`. Es un atributo: no identifica una sesión ni una cita. */
@@ -44,19 +59,6 @@ export type Owner = DraftScope;
 /** Variante de ejercicio. Hoy cada ejercicio del catálogo es una variante. */
 export type VariantId = ExerciseId;
 
-/**
- * Lo que fija toda operación privada antes de salir. El servidor comprueba el titular contra la
- * sesión autenticada y la revisión dentro de su transacción. El cliente descarta la respuesta si
- * su generación de acceso ya no es esta, también al pasar por A → B → A.
- */
-export interface OperationStamp {
-  owner: Owner;
-  /** Sube en cada entrada, salida o cambio de cuenta de este navegador. */
-  accessGeneration: number;
-  /** Revisión de partida del objeto que se cambia · `null` si la operación lo crea. */
-  baseRev: Rev | null;
-}
-
 // ───────────────────────────── Unidad, carga y cifras ─────────────────────────────
 
 export const SET_UNITS = ["reps", "seconds"] as const;
@@ -65,8 +67,9 @@ export type SetUnit = (typeof SET_UNITS)[number];
 /**
  * Cómo se lee `weightKg`:
  * `total` = kilos totales movidos · `per_side` = kilos de un solo lado · `bodyweight` = autocarga,
- * y `weightKg` es solo el lastre añadido · `unknown` = no consta (series heredadas).
- * Qué modos entran en el tonelaje lo dice la regla `tonnage.definition`.
+ * y `weightKg` es solo el lastre añadido · `unknown` = no consta y no se puede deducir.
+ * Un modo documentado se conserva: `unknown` solo se usa cuando falta, y nunca sustituye a uno
+ * conocido. Qué modos entran en el tonelaje lo dice la regla `tonnage.definition`.
  */
 export const LOAD_MODES = ["total", "per_side", "bodyweight", "unknown"] as const;
 export type LoadMode = (typeof LOAD_MODES)[number];
@@ -85,19 +88,25 @@ export interface PositionTarget extends SetFigures {
 
 /**
  * De dónde sale el `rir` de una serie hecha:
- * `visible` = el control de RIR estaba a la vista al tocar y la persona confirmó ese valor ·
- * `bulk_target` = confirmación en bloque: copia del objetivo, rotulada «objetivo confirmado» ·
+ * `visible` = la persona informó ese valor en el control que tenía a la vista. El control empieza
+ * en «Sin dato»: registrar sin tocarlo guarda `null`, que no es RIR 0 ·
+ * `bulk_target` = confirmación en bloque: copia del objetivo, rotulada «objetivo confirmado». No
+ * es un esfuerzo declarado (regla `estimation.bulkTargetRirFeeds`) ·
  * `legacy` = serie heredada: no consta si se veía, así que no sirve para calibrar.
  */
 export const RIR_SOURCES = ["visible", "bulk_target", "legacy"] as const;
 export type RirSource = (typeof RIR_SOURCES)[number];
 
+export const RIR_PERCEPTION_ANSWERS = ["value", "at_least", "unknown", "skipped"] as const;
 /**
  * Percepción expresa del esfuerzo: la respuesta al reto opcional, dada después de guardar la
- * serie. «No lo sé» y omitir son respuestas válidas y no equivalen a RIR 0.
+ * serie. `value` = un RIR exacto · `at_least` = «4 o más»: un mínimo, que no es un 4 exacto ·
+ * `unknown` = «No lo sé» · `skipped` = se preguntó y se omitió, también al seguir sin responder.
+ * Ninguna equivale a RIR 0. Si no se preguntó, la posición lleva `perceived: null`.
  */
 export type RirPerception =
   | { answer: "value"; rir: number; answeredAt: IsoInstant }
+  | { answer: "at_least"; rir: number; answeredAt: IsoInstant }
   | { answer: "unknown"; answeredAt: IsoInstant }
   | { answer: "skipped"; answeredAt: IsoInstant };
 
@@ -112,8 +121,9 @@ export interface DoneSet extends SetFigures {
   /** De dónde sale `rir` · `null` si y solo si `rir` es `null` (C1 y C3). */
   rirSource: RirSource | null;
   /**
-   * Índice de su fila en `sets` de la sesión v1 del mismo cierre · `null` si la v1 no la
-   * representa con fidelidad (serie por tiempo o aproximación).
+   * Índice original de su fila en `sets` de la sesión v1 del mismo cierre · `null` si la v1 no la
+   * representa con fidelidad (serie por tiempo o aproximación). Es el índice con el que se guardó
+   * la fila: ninguna corrección lo cambia ni lo reutiliza.
    */
   v1Index: number | null;
 }
@@ -136,6 +146,12 @@ export const POSITION_STATES = ["pending", "done", "skipped", "removed"] as cons
 export type PositionState = (typeof POSITION_STATES)[number];
 
 /**
+ * Identificador de una posición en una sesión heredada: `v1:` y el índice original de la serie en
+ * `sets`, el mismo de `DoneSet.v1Index`. No depende del orden en pantalla ni de otras series.
+ */
+export type LegacyPositionId = `v1:${number}`;
+
+/**
  * Ajuste en edición de una posición pendiente: el texto tal como está en pantalla, aunque esté
  * incompleto («62,»). Hay como mucho uno por posición. Solo vive en el borrador del navegador:
  * en un cierre es siempre `null`.
@@ -143,7 +159,7 @@ export type PositionState = (typeof POSITION_STATES)[number];
 export type PositionAdjustment = Partial<Record<keyof SetFigures, string>>;
 
 export interface SessionPosition {
-  /** Estable y propio de esta sesión. Con `sessionId`, es la clave de la serie. */
+  /** Estable y propio de esta sesión. En una sesión heredada es un `LegacyPositionId`. */
   positionId: string;
   /** Número previsto, desde 1. Una extra toma el siguiente libre (C5). */
   ordinal: number;
@@ -168,7 +184,7 @@ export interface SessionPosition {
   perceived: RirPerception | null;
 }
 
-// ───────────────────────────── Sesión, cierre, operación y acuse ─────────────────────────────
+// ───────────────────────────── Sesión, cierre y corrección ─────────────────────────────
 
 export interface PlanRef {
   planId: string;
@@ -178,19 +194,22 @@ export interface PlanRef {
 
 export type SessionOrigin = { kind: "routine"; plan: PlanRef; dayId: string } | { kind: "free" };
 
-/** Lo que se fija al empezar y ya no se recalcula. */
+/** Lo que se fija al empezar y ya no se recalcula. No lleva titular (C6). */
 export interface SessionStart {
   sessionId: string;
-  owner: Owner;
-  /** Cita estable si la sesión responde a una · `null` si no. Una cita admite un solo cierre vigente. */
-  appointmentId: string | null;
+  /**
+   * Cita estable si la sesión responde a una · `null` si no. Una cita admite un solo cierre
+   * vigente por titular, y sigue reservada aunque cambien el plan o la fecha en pantalla.
+   */
+  occurrenceId: string | null;
   startedAt: IsoInstant;
   /** Zona IANA fijada al empezar. */
   startZone: string;
   /** Fecha local de inicio en `startZone`: la fecha de hábito. */
   habitDate: LocalDate;
   origin: SessionOrigin;
-  rulesVersion: RulesVersion;
+  /** Tabla de reglas con la que se hizo · `null` en una sesión heredada, anterior a toda tabla. */
+  rulesVersion: RulesVersion | null;
   catalogVersion: CatalogVersion;
   /**
    * `positionId` de las posiciones de trabajo previstas al empezar: el denominador del
@@ -206,23 +225,23 @@ export const CLOSURE_MODES = ["complete", "partial", "empty"] as const;
  */
 export type ClosureMode = (typeof CLOSURE_MODES)[number];
 
-/** Un cierre por sesión, también si está vacío. */
+/**
+ * El contenido congelado de un cierre. Hay uno por sesión, también si está vacío. Su revisión y
+ * su estado no van dentro: son del recurso y llegan con la lectura (`SessionRead`).
+ */
 export interface SessionClosure {
   start: SessionStart;
-  /** 1 al cerrar; una más por cada corrección o baja. */
-  rev: Rev;
   closedAt: IsoInstant;
   mode: ClosureMode;
   /** Motivo voluntario para terminar antes. */
   endReason: string | null;
   positions: readonly SessionPosition[];
-  status: StoredSession["status"];
 }
 
 /** Corrige cifras de una serie ya cerrada. Solo se añaden: el registro anterior sigue trazable. */
 export interface SetCorrection {
   sessionId: string;
-  /** En una sesión heredada, `v1:<índice original en sets>`. */
+  /** La posición original. En una sesión heredada, su `LegacyPositionId`. */
   positionId: string;
   /** Revisión de la serie que la persona tenía delante. */
   baseSetRev: Rev;
@@ -231,85 +250,57 @@ export interface SetCorrection {
   changes: Partial<SetFigures>;
 }
 
-export type SessionOperation =
-  | { kind: "close"; closure: SessionClosure }
-  | { kind: "correct"; correction: SetCorrection }
-  | { kind: "void"; sessionId: string };
+// ───────────────────────────── Estado del recurso, procedencia y lecturas ─────────────────────────────
 
+export const SESSION_STATES = ["completed", "voided", "incomplete"] as const;
 /**
- * La operación exacta que se guarda en el dispositivo, separada del borrador, antes de enviarla.
- * Mismo titular, `operationId` y `contentHash` devuelven el acuse anterior; otro contenido bajo
- * la misma clave es un conflicto.
+ * Estado vigente de una sesión como recurso: los dos de la sesión v1 y `incomplete`, cuando a un
+ * cierre nuevo le falta parte de su registro. Una sesión incompleta se recupera: no da cifras y
+ * nunca se degrada a sesión libre.
  */
-export interface OperationEnvelope {
-  operationId: string;
-  stamp: OperationStamp;
-  contractVersion: number;
-  sessionId: string;
-  appointmentId: string | null;
-  /** Huella del contenido exacto de `operation`. */
-  contentHash: string;
-  operation: SessionOperation;
+export type SessionState = StoredSession["status"] | (typeof SESSION_STATES)[number];
+
+export const DATA_PROVENANCES = ["method", "legacy"] as const;
+/**
+ * De dónde sale el dato de una sesión, que no es su estado: `method` = de un cierre del método ·
+ * `legacy` = heredada verificable, que se lee como sesión libre y sin objetivos.
+ */
+export type DataProvenance = (typeof DATA_PROVENANCES)[number];
+
+/** Una sesión vigente lista para calcular. */
+export interface EffectiveSession {
+  provenance: DataProvenance;
+  /** El cierre con sus correcciones ya aplicadas. */
+  closure: SessionClosure;
 }
 
-/** Acuse mínimo por operación. No lleva medidas ni ningún otro dato de salud. */
-export interface OperationReceipt {
-  operationId: string;
-  owner: Owner;
+/** Dónde está una sesión: su revisión más reciente y su estado en el momento de la consulta. */
+export interface SessionPointer {
   sessionId: string;
-  appointmentId: string | null;
-  kind: SessionOperation["kind"];
-  /** Revisión en la que quedó la sesión. */
   rev: Rev;
-  contentHash: string;
-  recordedAt: IsoInstant;
+  state: SessionState;
 }
 
 /**
- * Respuesta de «Comprobar ahora», que solo lee. Un acuse encontrado no basta: después se relee el
- * estado vigente, porque una baja posterior prevalece sobre un acuse antiguo.
+ * Lectura puntual de una sesión. Solo `completed` trae datos que se pueden sumar. Quien la recibe
+ * la descarta si su `rev` es menor que la más reciente que ya conoce de esa sesión (C8).
  */
-export type ReceiptLookup = { found: true; receipt: OperationReceipt } | { found: false };
+export type SessionRead =
+  | { sessionId: string; rev: Rev; state: "completed"; data: EffectiveSession }
+  | { sessionId: string; rev: Rev; state: Exclude<SessionState, "completed">; data: null };
 
-export const PENDING_OPERATION_STATES = [
-  "local",
-  "queued",
-  "uncertain",
-  "confirmed",
-  "rejected",
-  "conflict",
-] as const;
 /**
- * Estado de una operación guardada en el dispositivo:
- * `local` = invitado: confirmada en su propio almacenamiento, sin cola de servidor ·
- * `queued` = guardada en el dispositivo: todavía no ha salido o su envío sigue en curso ·
- * `uncertain` = el envío terminó sin acuse fiable: recargar, volver a primer plano o recuperar
- * red no la reenvían; solo cabe comprobar y, con ausencia confirmada y garantía contra
- * duplicados vigente, un reintento idéntico por acción ·
- * `confirmed` = acuse coincidente y estado vigente releído · `rejected` y `conflict` conservan
- * la copia.
+ * Lectura de un recurso individual (perfil, entrevista, plan, borrador, referencia o medida).
+ * Tres casos que no se confunden: vivo, con sus datos · todavía sin crear, con
+ * `rev: NEW_RESOURCE_REV` · borrado, con `deleted: true` y sin datos. De un recurso borrado no se
+ * devuelve ni se conserva ninguna cifra.
  */
-export type PendingOperationState = (typeof PENDING_OPERATION_STATES)[number];
+export type ResourceRead<Data> =
+  | { rev: Rev; data: Data; deleted?: false }
+  | { rev: typeof NEW_RESOURCE_REV; data: null; deleted?: false }
+  | { rev: Rev; data: null; deleted: true };
 
-export const SESSION_READ_STATES = ["method", "legacy", "incomplete"] as const;
-/**
- * Cómo llega una sesión al único lector: `method` = con su cierre completo · `legacy` = heredada
- * verificable: se lee como libre y sin objetivos · `incomplete` = a un cierre nuevo le falta
- * parte de su registro: se recupera y no da recuentos; nunca se degrada a sesión libre.
- */
-export type SessionReadState = (typeof SESSION_READ_STATES)[number];
-
-/** Motivos de fallo que este contrato añade a los que ya usan los repositorios de sesión. */
-export const METHOD_FAILURE_REASONS = ["stale", "appointment_taken", "outdated_client", "uncertain"] as const;
-/**
- * `stale` = la revisión de partida ya no es la vigente: se conserva la edición para resolverla ·
- * `appointment_taken` = la cita ya tiene un cierre vigente: el segundo queda como conflicto
- * recuperable · `outdated_client` = el cliente debe actualizarse · `uncertain` = no hubo
- * respuesta fiable: no es un rechazo. De los heredados, `mismatch` sigue siendo «otro titular».
- */
-export type MethodFailureReason = SessionFailureReason | (typeof METHOD_FAILURE_REASONS)[number];
-
-// ───────────────────────────── Plan, cita y revisión ─────────────────────────────
+// ───────────────────────────── Plan, cita y propuesta ─────────────────────────────
 
 export interface PlanSlot {
   /** Propio de su día: la copia de un día estrena identificadores. */
@@ -328,56 +319,86 @@ export interface PlanDay {
   slots: readonly PlanSlot[];
 }
 
-/** Una versión aceptada del plan. Es inmutable: recuperar una anterior crea otra versión. */
-export interface PlanVersion {
-  plan: PlanRef;
-  owner: Owner;
-  parentVersion: number | null;
+/** Lo que comparten un borrador de plan y una versión aceptada. */
+export interface PlanContent {
   origin: "manual" | "method";
   rulesVersion: RulesVersion;
   catalogVersion: CatalogVersion;
-  /** Revisión del perfil del que salió la propuesta · `null` en un plan manual. */
+  /** Revisión del perfil del que salió la propuesta · `null` en un plan manual, que no sale de ninguno. */
   profileRev: Rev | null;
   /** Reglas que explican la propuesta. */
   reasons: readonly RuleKey[];
   days: readonly PlanDay[];
+}
+
+/** Borrador de plan. Tiene revisión propia y guardarlo no cambia el plan vigente. */
+export interface PlanDraft extends PlanContent {
+  planId: string;
+  /** Versión aceptada de la que parte · 0 si el plan aún no tiene ninguna. */
+  baseVersion: number;
+}
+
+/** Una versión aceptada del plan. Es inmutable: recuperar una anterior crea otra versión. */
+export interface PlanVersion extends PlanContent {
+  plan: PlanRef;
+  /** Versión de la que desciende · 0 en la primera. */
+  parentVersion: number;
   acceptedAt: IsoInstant;
 }
 
-/** Entrenamiento programado. Su identidad es `appointmentId`: cambiar la fecha o el plan no la cambia. */
-export interface Appointment {
-  appointmentId: string;
-  owner: Owner;
-  rev: Rev;
+/**
+ * Aceptar el borrador o restaurar una versión anterior. Las dos crean una versión inmutable y
+ * mueven el plan vigente a la vez. `baseVersion` es la versión vigente que la persona tenía
+ * delante (0 si no había): si ya no lo es, no se activa una mezcla.
+ */
+export type PlanAcceptance =
+  | { action: "accept"; baseVersion: number; draftRev: Rev }
+  | { action: "restore"; baseVersion: number; restoreVersion: number };
+
+/**
+ * Cita: una ocasión programada estable. Su identidad es `occurrenceId`: editar el plan o cambiar
+ * la fecha no la cambia.
+ */
+export interface Occurrence {
+  occurrenceId: string;
   plan: PlanRef;
   dayId: string;
   date: LocalDate;
 }
 
-export const REVIEW_DECISIONS = ["pending", "accepted", "rejected"] as const;
-export type ReviewDecision = (typeof REVIEW_DECISIONS)[number];
+export const PROPOSAL_DECISIONS = ["pending", "accepted", "rejected"] as const;
+export type ProposalDecision = (typeof PROPOSAL_DECISIONS)[number];
 
-export interface ReviewChange {
+export interface ProposalChange {
   changeId: string;
   /** Qué cambiaría, en llano. */
   summary: string;
   reasons: readonly RuleKey[];
   /** Cambios que deben aceptarse antes que este. */
   dependsOn: readonly string[];
-  decision: ReviewDecision;
+  decision: ProposalDecision;
 }
 
 /** Propuesta de ajuste del plan. Se acepta por partes y no toca el entrenamiento ya hecho. */
-export interface PlanReview {
-  reviewId: string;
-  owner: Owner;
-  rev: Rev;
+export interface PlanProposal {
+  proposalId: string;
   /** Versión de partida: si ya no es la vigente, no se activa una mezcla. */
   base: PlanRef;
-  changes: readonly ReviewChange[];
+  changes: readonly ProposalChange[];
 }
 
-// ───────────────────────────── Perfil, referencias y medidas ─────────────────────────────
+/**
+ * Las decisiones sobre una propuesta, que se validan juntas. Las rechazadas se conservan y, si
+ * nada cambia, el plan vigente no se mueve.
+ */
+export interface ProposalDecisions {
+  proposalId: string;
+  /** La versión de plan de la que partió la propuesta. */
+  base: PlanRef;
+  decisions: readonly { changeId: string; decision: Exclude<ProposalDecision, "pending"> }[];
+}
+
+// ───────────────────────────── Perfil y entrevista ─────────────────────────────
 
 export const METHOD_LEVELS = ["beginner", "advanced"] as const;
 export type MethodLevel = (typeof METHOD_LEVELS)[number];
@@ -393,9 +414,8 @@ export interface TimeBudget {
   changingRoomMinutes: number | null;
 }
 
+/** Perfil editable. No lleva titular, rol ni cuota (C6). */
 export interface MethodProfile {
-  owner: Owner;
-  rev: Rev;
   level: MethodLevel;
   detail: DetailLevel;
   timeBudget: TimeBudget | null;
@@ -403,14 +423,83 @@ export interface MethodProfile {
   equipment: readonly Equipment[] | null;
 }
 
+/**
+ * Pasos de la entrevista, en su orden: una pregunta por paso y el nivel primero. `priorities`,
+ * `preferences` y `references` solo se preguntan si cambian el plan.
+ */
+export const INTERVIEW_STEPS = [
+  "level",
+  "goals",
+  "priorities",
+  "equipment",
+  "preferences",
+  "avoid",
+  "references",
+  "schedule",
+  "time",
+] as const;
+export type InterviewStep = (typeof INTERVIEW_STEPS)[number];
+
+export const INTERVIEW_GOALS = ["habit", "hypertrophy", "strength"] as const;
+/** Recuperar el hábito, ganar músculo o ganar fuerza. Se pueden combinar. */
+export type InterviewGoal = (typeof INTERVIEW_GOALS)[number];
+
+export const SCHEDULE_KINDS = ["fixed_days", "variable_shifts", "when_possible"] as const;
+export type ScheduleKind = (typeof SCHEDULE_KINDS)[number];
+
+/** Disponibilidad: días fijos, turnos variables o entrenar cuando se pueda. */
+export type InterviewSchedule =
+  | { kind: "fixed_days"; /** 1 = lunes … 7 = domingo. */ weekdays: readonly number[] }
+  | { kind: Exclude<ScheduleKind, "fixed_days">; /** `null` = sin aclarar. */ sessionsPerWeek: number | null };
+
+/** Lo que responde cada paso. */
+export interface InterviewValues {
+  level: MethodLevel;
+  goals: readonly InterviewGoal[];
+  /** Prioridad de zona o de movimiento. */
+  priorities: { muscles: readonly MuscleId[]; variants: readonly VariantId[] };
+  equipment: readonly Equipment[];
+  preferences: readonly VariantId[];
+  /** Movimientos que evitar: una restricción declarada, sin cribado ni reglas de salud. */
+  avoid: readonly VariantId[];
+  /** `referenceId` de las series recientes que aporta un perfil avanzado. No suman series. */
+  references: readonly string[];
+  schedule: InterviewSchedule;
+  time: TimeBudget;
+}
+
+export const INTERVIEW_ANSWER_STATES = ["answered", "unknown", "skipped", "invalidated"] as const;
+export type InterviewAnswerState = (typeof INTERVIEW_ANSWER_STATES)[number];
+
+/**
+ * Una respuesta y su estado: `answered` = respondida, y un cero respondido es un dato ·
+ * `unknown` = «No lo sé» · `skipped` = omitida a propósito · `invalidated` = otro cambio la
+ * invalidó: conserva lo que había para nombrarla antes de repetirla, y no alimenta el plan.
+ * Un paso todavía sin preguntar no tiene entrada en `answers`. Ningún estado equivale a otro.
+ */
+export type InterviewAnswer<Value> =
+  | { state: "answered"; value: Value }
+  | { state: "unknown" }
+  | { state: "skipped" }
+  | { state: "invalidated"; value: Value | null };
+
+export type InterviewAnswers = { readonly [Step in InterviewStep]?: InterviewAnswer<InterviewValues[Step]> };
+
+/** La entrevista de una persona: dónde va y qué ha respondido. Atrás conserva lo respondido. */
+export interface Interview {
+  /** Paso en el que se reabre · `done` = terminada: toca ver la propuesta. */
+  step: InterviewStep | "done";
+  answers: InterviewAnswers;
+}
+
+// ───────────────────────────── Referencias y medidas ─────────────────────────────
+
 export const REFERENCE_KINDS = ["recent_set", "tested_max"] as const;
 export type ReferenceKind = (typeof REFERENCE_KINDS)[number];
 
 /** Serie reciente o máximo probado que orienta la carga. Tiene fecha propia y no suma series. */
 export interface StrengthReference {
   referenceId: string;
-  owner: Owner;
-  rev: Rev;
   kind: ReferenceKind;
   variant: VariantId;
   loadMode: LoadMode;
@@ -431,28 +520,248 @@ export interface OneRepMaxEstimate {
 export const MEASURE_TYPES = ["body_weight", "waist", "hip", "arm"] as const;
 export type MeasureType = (typeof MEASURE_TYPES)[number];
 
-/** Medida personal opcional. Una borrada se retira de los derivados y no se reimporta sola. */
+/**
+ * Medida personal opcional, mientras existe. Una medida borrada no tiene este objeto: su lectura
+ * es `{ rev, data: null, deleted: true }`. Su cifra no se exige ni se conserva en ninguna copia,
+ * se retira de los derivados y no se reimporta sola.
+ */
 export interface Measure {
   measureId: string;
-  owner: Owner;
-  rev: Rev;
   type: MeasureType;
   measuredOn: LocalDate;
   value: number;
   unit: "kg" | "cm";
   origin: "manual" | "import";
-  status: "active" | "deleted";
 }
+
+// ───────────────────────────── Transporte: orden, acuse y consulta ─────────────────────────────
+
+/**
+ * Las escrituras del método: verbo y plantilla de ruta, separados por un espacio. Las rutas
+ * cuelgan de `/api/v2`. Es también la clase (`kind`) que figura en el acuse.
+ */
+export const OPERATION_KINDS = [
+  "PUT /profile",
+  "PUT /interview",
+  "PUT /plans/{planId}/draft",
+  "POST /plans/{planId}/versions",
+  "POST /plans/{planId}/proposals",
+  "POST /plans/{planId}/decisions",
+  "POST /closures",
+  "POST /sessions/{sessionId}/corrections",
+  "POST /sessions/{sessionId}/void",
+  "PUT /references/{id}",
+  "DELETE /references/{id}",
+  "PUT /measures/{id}",
+  "DELETE /measures/{id}",
+] as const;
+export type OperationKind = (typeof OPERATION_KINDS)[number];
+
+/** Lo que viaja en `data` con cada escritura. Anular y borrar llevan `null`. Nada lleva titular (C6). */
+export interface OperationData extends Record<OperationKind, unknown> {
+  "PUT /profile": MethodProfile;
+  "PUT /interview": Interview;
+  "PUT /plans/{planId}/draft": PlanDraft;
+  "POST /plans/{planId}/versions": PlanAcceptance;
+  "POST /plans/{planId}/proposals": PlanProposal;
+  "POST /plans/{planId}/decisions": ProposalDecisions;
+  "POST /closures": SessionClosure;
+  "POST /sessions/{sessionId}/corrections": SetCorrection;
+  "POST /sessions/{sessionId}/void": null;
+  "PUT /references/{id}": StrengthReference;
+  "DELETE /references/{id}": null;
+  "PUT /measures/{id}": Measure;
+  "DELETE /measures/{id}": null;
+}
+
+/** El verbo de una clase de operación: su primera palabra. */
+export type OperationVerb<Kind extends OperationKind = OperationKind> = Kind extends `${infer Verb} ${string}`
+  ? Verb
+  : never;
+
+/** `resourceId` de los recursos únicos por titular: el perfil y la entrevista. */
+export const SELF_RESOURCE_ID = "self";
+
+/**
+ * La orden: el cuerpo JSON exacto de una escritura. No lleva titular (C6).
+ * `baseRev` es la revisión remota observada, que no es la del borrador local, la versión del plan
+ * ni el protocolo. Repetir una orden conserva sus bytes.
+ */
+export interface OperationCommand<Kind extends OperationKind = OperationKind> {
+  /** Identificador opaco de la intención: único por titular y estable al repetir. */
+  opId: string;
+  baseRev: BaseRev;
+  /** Ámbito de deduplicación con el que se congeló. Un envío incierto nunca lo cambia. */
+  dedupScope: string;
+  /** 128 bits aleatorios en hexadecimal, uno por operación. No se guarda en el acuse. */
+  nonce: string;
+  data: OperationData[Kind];
+  /** Solo en una importación del método: de dónde viene el dato, con identificadores opacos. */
+  source?: { originId: string; sourceId: string };
+}
+
+/**
+ * Acuse: confirma una operación, no el estado vigente (C8). Es inmutable por titular y no lleva
+ * cuerpos, cifras de entrenamiento, medidas ni credenciales.
+ */
+export interface OperationReceipt {
+  opId: string;
+  kind: OperationKind;
+  /** Sesión, plan, propuesta, referencia o medida · `SELF_RESOURCE_ID` en perfil y entrevista. */
+  resourceId: string;
+  /** Revisión en la que quedó el recurso al confirmar esta operación. Puede haber avanzado después. */
+  appliedRev: Rev;
+  /** SHA-256 en hexadecimal del verbo, la ruta desde `/api` y el cuerpo exacto, separados por saltos de línea. */
+  fingerprint: string;
+}
+
+export const OPERATION_OUTCOMES = ["created", "existing"] as const;
+/** Respuesta a una escritura aceptada: `created` = acuse nuevo · `existing` = el original, que por sí solo no suma trabajo. */
+export interface OperationResult {
+  outcome: (typeof OPERATION_OUTCOMES)[number];
+  receipt: OperationReceipt;
+}
+
+export const LOOKUP_STATUSES = ["recorded", "absent", "unknown"] as const;
+export type LookupStatus = (typeof LOOKUP_STATUSES)[number];
+
+interface LookupCommon {
+  opId: string;
+  /** Ámbito de deduplicación vigente · `null` = sin cobertura: no se puede repetir. */
+  dedupScope: string | null;
+  /** Solo en la consulta de un cierre: dónde está hoy su sesión · `null` si no consta. */
+  current?: SessionPointer | null;
+}
+
+/**
+ * Respuesta de «Comprobar ahora», que solo lee:
+ * `recorded` = hay acuse: se compara y después se lee el recurso vigente ·
+ * `absent` = una consulta completa acredita que no hay acuse. `retryAllowed` permite un reintento
+ * manual idéntico solo con el mismo ámbito no nulo, el titular verificado y la escritura
+ * habilitada ·
+ * `unknown` = sin conclusión: el pendiente se conserva y no se repite.
+ * Una consulta fallida o ilegible tampoco permite repetir.
+ */
+export type ReceiptLookup =
+  | (LookupCommon & { status: "recorded"; receipt: OperationReceipt; retryAllowed: false })
+  | (LookupCommon & { status: "absent"; receipt: null; retryAllowed: boolean })
+  | (LookupCommon & { status: "unknown"; receipt: null; retryAllowed: false });
+
+/**
+ * Capacidades del método para un titular verificado. Un campo ausente no concede nada.
+ * `methodReadable` sin `methodEnabled` permite consultar el estado y los acuses, y no reactiva
+ * ninguna escritura.
+ */
+export interface MethodCapabilities {
+  minClient: number;
+  methodReadable?: boolean;
+  methodEnabled?: boolean;
+  dedupScope?: string | null;
+}
+
+/**
+ * Códigos de error de la API del método, con el nombre que da el servidor. No tienen alias: quien
+ * los recibe los usa tal cual.
+ */
+export const METHOD_API_ERROR_CODES = [
+  "invalid",
+  "client_outdated",
+  "session_mismatch",
+  "operation_conflict",
+  "revision_conflict",
+  "session_conflict",
+  "occurrence_conflict",
+  "dedup_unavailable",
+  "resource_deleted",
+  "cursor_stale",
+  "import_conflict",
+] as const;
+export type MethodApiErrorCode = (typeof METHOD_API_ERROR_CODES)[number];
+
+// ───────────────────────────── Copia local de una operación ─────────────────────────────
+
+/**
+ * La operación tal como se guarda en el dispositivo, separada del borrador, antes de enviarla: la
+ * orden congelada más lo que solo existe en local. Mismo titular, `opId` y huella devuelven el
+ * acuse original; otro contenido bajo la misma clave es un conflicto.
+ */
+export interface OperationEnvelope<Kind extends OperationKind = OperationKind> {
+  /** Titular verificado al congelar. Solo local: en la red sale del acceso, nunca del cuerpo (C6). */
+  owner: Owner;
+  /** Generación de acceso de este navegador al congelar. Una respuesta de otra generación se descarta, también en A → B → A. */
+  accessGeneration: number;
+  /** Versión de estos contratos con la que se guardó. */
+  contractVersion: number;
+  kind: Kind;
+  verb: OperationVerb<Kind>;
+  /** Ruta concreta desde `/api`, sin host ni consulta. */
+  path: string;
+  /** Bytes UTF-8 exactos del JSON de `command`: lo que se envía y lo que se repite. Mandan sobre `command`. */
+  body: string;
+  /** Huella de `verb`, `path` y `body`, la que debe traer el acuse. */
+  fingerprint: string;
+  /** El destino que debe traer el acuse. */
+  resourceId: string;
+  command: OperationCommand<Kind>;
+}
+
+/** Una operación guardada de cualquier clase, discriminada por `kind`. */
+export type AnyOperationEnvelope = { [Kind in OperationKind]: OperationEnvelope<Kind> }[OperationKind];
+
+export const PENDING_OPERATION_STATES = [
+  "local",
+  "queued",
+  "uncertain",
+  "acknowledged",
+  "confirmed",
+  "rejected",
+  "conflict",
+] as const;
+/**
+ * Estado de una operación guardada en el dispositivo. Cada una se resuelve por separado y nunca
+ * cambia otro borrador:
+ * `local` = invitado: confirmada en su propio almacenamiento, sin cola de servidor ·
+ * `queued` = guardada: todavía no ha salido o su envío sigue en curso ·
+ * `uncertain` = el envío terminó sin acuse fiable. Recargar, volver a primer plano o recuperar
+ * red no la reenvían: solo cabe consultar ·
+ * `acknowledged` = el acuse coincide, pero la lectura vigente aún no alcanza la revisión más
+ * reciente conocida o llega incompleta. Se protege la copia, no se suma nada y solo cabe volver a
+ * leer ·
+ * `confirmed` = acuse coincidente y lectura vigente alcanzada. Es compatible con que la sesión
+ * esté hoy anulada: entonces el pendiente queda resuelto y no suma ·
+ * `rejected` = rechazo definitivo sin escritura. Se conserva la copia, y cambiar el contenido
+ * exige otra operación ·
+ * `conflict` = se conservan las dos versiones para compararlas.
+ */
+export type PendingOperationState = (typeof PENDING_OPERATION_STATES)[number];
+
+/**
+ * Causas de interfaz que no son un código de la API. `uncertain` = no hubo respuesta fiable: no
+ * es un rechazo.
+ */
+export const METHOD_INTERFACE_CAUSES = ["uncertain"] as const;
+/**
+ * Causa de un fallo tal como la trata la interfaz: las que ya usan los repositorios de sesión y
+ * las propias del método. El código de la API, si lo hay, viaja aparte y sin renombrar.
+ */
+export type MethodFailureReason = SessionFailureReason | (typeof METHOD_INTERFACE_CAUSES)[number];
 
 // ───────────────────────────── Salida de los cálculos de sesión ─────────────────────────────
 
-/** Totales de una sesión efectiva. Los calcula Dominio; aquí solo se fija su forma. */
+/**
+ * Totales de una sesión efectiva. Los calcula Dominio; aquí solo se fija su forma.
+ * Un recuento vacío que se conoce es `0`. `null` queda para lo que no se puede saber o no
+ * aplica: el denominador de una sesión libre y una métrica sin datos comparables.
+ */
 export interface SessionTotals {
   /** Series de trabajo hechas, por repeticiones o por tiempo. Sin aproximaciones. */
   workSets: number;
-  /** Segundos de las series por tiempo · `null` si no hay ninguna. */
-  workSeconds: number | null;
-  /** Σ kilos × repeticiones de las series que cubre `tonnageCoverage` · `null` si no cubre ninguna. */
+  /** Segundos de las series por tiempo · 0 si no hay ninguna. */
+  workSeconds: number;
+  /**
+   * Σ kilos × repeticiones de las series que cubre `tonnageCoverage`. 0 kg es un resultado
+   * válido · `null` solo si hay series de trabajo y ninguna tiene una carga comparable.
+   */
   tonnageKg: number | null;
   /** Cuántas series de trabajo entran en el tonelaje, de cuántas hechas. */
   tonnageCoverage: { counted: number; of: number };

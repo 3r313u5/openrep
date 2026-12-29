@@ -1,5 +1,8 @@
 /**
- * Set2Sweat · tabla de reglas del método, versión `reglas@1` (paquete P0).
+ * Set2Sweat · tabla de reglas del método, versión `reglas@2` (paquete P0).
+ *
+ * `reglas@2` cambia una regla respecto de `reglas@1`: `estimation.bulkTargetRirFeeds` queda
+ * apagada (`false`) y confirmada.
  *
  * El método como datos: cada regla lleva valor, unidad, estado, uso, fuentes y motivo. El motor
  * lee esta tabla y no fija cifras por su cuenta. Aquí no hay cálculos.
@@ -31,7 +34,7 @@ import type { MuscleId } from "../training-model.ts";
 // ───────────────────────────── Forma de una regla ─────────────────────────────
 
 export type RulesVersion = `reglas@${number}`;
-export const RULES_VERSION: RulesVersion = "reglas@1";
+export const RULES_VERSION: RulesVersion = "reglas@2";
 
 export const RULE_STATUSES = ["confirmed", "guideline", "uncalibrated"] as const;
 export type RuleStatus = (typeof RULE_STATUSES)[number];
@@ -97,7 +100,7 @@ export const TWELFTHS_PER_SET = 12;
 export const CONTRIBUTION_SCALE = [12, 8, 6, 3, 0] as const;
 export type Twelfths = (typeof CONTRIBUTION_SCALE)[number];
 
-// ───────────────────────────── Tabla `reglas@1` ─────────────────────────────
+// ───────────────────────────── Tabla `reglas@2` ─────────────────────────────
 
 export const RULES = deepFreeze({
   // ── Registro y hábito ──
@@ -473,14 +476,13 @@ export const RULES = deepFreeze({
     pending: "Variante de la fórmula y rango en el que es fiable.",
   },
   "estimation.bulkTargetRirFeeds": {
-    value: true,
+    value: false,
     unit: null,
-    status: "uncalibrated",
-    use: "provisional",
-    sources: ["guia03:5", "acuerdos:4"],
+    status: "confirmed",
+    use: "enforced",
+    sources: ["guia03:8", "acuerdos:4"],
     reason:
-      "Confirmar la sesión en bloque equivale a registrar sus valores uno a uno, así que el objetivo confirmado alimenta hoy la estimación, rotulado como tal.",
-    pending: "Decidir si un RIR confirmado en bloque sirve para estimar el 1RM.",
+      "Un RIR copiado del objetivo al confirmar en bloque no es un esfuerzo declarado. No alimenta la estimación del 1RM, una marca ni la calibración: solo cuenta el valor que la persona informa a la vista.",
   },
   "load.roundingStep": {
     value: { stepKg: 2.5, direction: "down" },
