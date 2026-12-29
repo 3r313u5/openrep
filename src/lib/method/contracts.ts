@@ -38,8 +38,10 @@ import type { RuleKey, RulesVersion } from "./rules.ts";
 // ───────────────────────────── Versiones e identidad ─────────────────────────────
 
 /**
- * Versión de estos contratos. Sube cuando cambia la forma de un dato compartido. No es el número
- * de protocolo que el cliente envía en la cabecera ni `minClient`: esos los fija la API.
+ * Versión de estos contratos. Sube solo con un cambio incompatible: cuando un dato que era válido
+ * deja de serlo o pasa a significar otra cosa. Añadir un campo opcional o un tipo nuevo no la
+ * sube. No es el número de protocolo que el cliente envía en la cabecera ni `minClient`: esos los
+ * fija la API.
  */
 export const METHOD_CONTRACT_VERSION = 3;
 
@@ -316,9 +318,20 @@ export interface PlanSlot {
   target: PositionTarget;
 }
 
+export const WEEKDAYS = [1, 2, 3, 4, 5, 6, 7] as const;
+/** Día de la semana: 1 = lunes … 7 = domingo. */
+export type Weekday = (typeof WEEKDAYS)[number];
+
 export interface PlanDay {
   dayId: string;
   name: string;
+  /**
+   * Día de la semana fijado para este día del plan · `null` = flexible: no tiene día fijo y su
+   * fecha es solo una sugerencia · ausente = sin especificar. Si falta en un borrador anterior a
+   * este campo, se conserva el que acredite la versión vigente para el mismo `dayId`, y en un día
+   * nuevo queda sin especificar. El día se reconoce por `dayId`: reordenar no cambia cuál es.
+   */
+  weekday?: Weekday | null;
   slots: readonly PlanSlot[];
 }
 
@@ -336,6 +349,17 @@ export interface PlanContent {
    * ningún cambio del plan toca la preferencia del perfil. El vestuario se descuenta una sola vez.
    */
   timeBudget?: TimeBudget | null;
+  /**
+   * Objetivo de sesiones por semana que la persona acepta: un entero de 1 a 7 · `null` = no se ha
+   * fijado objetivo semanal · ausente = sin especificar, con el mismo trato que `weekday` en un
+   * borrador anterior a este campo. Nunca se deduce de cuántos días tiene el plan: con un solo día
+   * flexible, 1 es una sesión semanal y `null` es repetir la rutina sin cuota semanal.
+   *
+   * Junto con `weekday` es el calendario del plan: viaja con el borrador y con la versión
+   * aceptada, se conserva aunque cambie la entrevista y solo cambia el dato que la persona acepta
+   * de forma expresa, nunca de paso al aplicar otro ajuste.
+   */
+  weeklyFrequency?: number | null;
   /** Reglas que explican la propuesta. */
   reasons: readonly RuleKey[];
   days: readonly PlanDay[];
@@ -360,10 +384,16 @@ export interface PlanVersion extends PlanContent {
  * Aceptar el borrador o restaurar una versión anterior. Las dos crean una versión inmutable y
  * mueven el plan vigente a la vez. `baseVersion` es la versión vigente que la persona tenía
  * delante (0 si no había): si ya no lo es, no se activa una mezcla.
+ *
+ * `renewBlock: true` pide, en la misma aceptación, un bloque nuevo de citas con identificadores
+ * nuevos, y solo se envía tras una confirmación expresa. Ausente mantiene el bloque vigente. No
+ * existe `false`: no renovar es no enviarlo. Una restauración nunca renueva. La primera aceptación
+ * de un plan crea su bloque por sí misma y tampoco lo admite. Renovar no tiene otra acción ni otra
+ * ruta, y cambiar solo el indicador bajo el mismo `opId` es otro contenido: un conflicto.
  */
 export type PlanAcceptance =
-  | { action: "accept"; baseVersion: number; draftRev: Rev }
-  | { action: "restore"; baseVersion: number; restoreVersion: number };
+  | { action: "accept"; baseVersion: number; draftRev: Rev; renewBlock?: true }
+  | { action: "restore"; baseVersion: number; restoreVersion: number; renewBlock?: never };
 
 /**
  * Cita: una ocasión programada estable. Su identidad es `occurrenceId`: editar el plan o cambiar
@@ -375,6 +405,46 @@ export interface Occurrence {
   dayId: string;
   date: LocalDate;
 }
+
+export const OCCURRENCE_STATUSES = ["available", "completed", "voided", "incomplete"] as const;
+/**
+ * Situación de una cita en la agenda. Solo `available` permite empezarla ·
+ * `completed` = la consumió un cierre vigente, también uno con cero series ·
+ * `voided` = su sesión se anuló: ese trabajo no cuenta, y la cita ni se reabre ni admite otro
+ * cierre ·
+ * `incomplete` = a su cierre le falta parte del registro: se recupera, no se empieza de nuevo.
+ */
+export type OccurrenceStatus = (typeof OCCURRENCE_STATUSES)[number];
+
+/** La situación de una cita, unida a ella por su identidad: nunca por su posición ni por su fecha. */
+export interface OccurrenceState {
+  occurrenceId: string;
+  status: OccurrenceStatus;
+}
+
+/**
+ * Agenda del bloque vigente de un plan. No repite lo que ya fija la versión: la frecuencia y el
+ * día de la semana se leen en el plan.
+ */
+export interface PlanAgenda {
+  /**
+   * Fecha civil local desde la que se cuenta el bloque. Revisar o restaurar el plan dentro del
+   * mismo bloque la conserva; solo un bloque nuevo estrena otra.
+   */
+  anchorDate: LocalDate;
+  /** Una entrada, y solo una, por cada cita de la misma lectura. Su orden no significa nada. */
+  states: readonly OccurrenceState[];
+}
+
+/**
+ * Lectura del plan vigente: el plan, sus citas y su agenda, los tres de una misma lectura. Sin
+ * plan no hay citas ni agenda. Es la única lectura con agenda: las demás siguen en `ResourceRead`.
+ * Si algo no cuadra (falta la agenda, a una cita le falta su estado o lo tiene repetido, o la
+ * lectura es anterior a un cambio ya conocido), no se interpreta: se vuelve a leer.
+ */
+export type CurrentPlanRead =
+  | { rev: Rev; data: PlanVersion; occurrences: readonly Occurrence[]; agenda: PlanAgenda }
+  | { rev: typeof NEW_RESOURCE_REV; data: null; occurrences: readonly []; agenda: null };
 
 export const PROPOSAL_DECISIONS = ["pending", "accepted", "rejected"] as const;
 export type ProposalDecision = (typeof PROPOSAL_DECISIONS)[number];
