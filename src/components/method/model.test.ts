@@ -1,0 +1,124 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { Interview, PlanDay, PlanSlot } from "../../lib/method/contracts.ts";
+import { acceptDraft, blankDay, copyDay, editDay, editSlot, manualPlan } from "../../lib/method/plan.ts";
+import { applyPlanReview, buildPlanReview } from "../../lib/method/review.ts";
+import type { CurrentPlan } from "../../lib/method-client/types.ts";
+import { asDraft, budgetText, groups, homeAgenda, moveBlock, priorSteps, restrictions, sameData, validAgenda } from "./model.ts";
+
+const time = { declaredMinutes: 60, changingRoomMinutes: 15 };
+const at = "2027-01-01T10:00:00Z";
+function slot(variant: PlanSlot["variant"], ordinal: number): PlanSlot {
+  return { slotId: "slot-" + ordinal, ordinal, kind: "work", variant, unit: "reps", loadMode: "total",
+    target: { weightKg: 20, reps: 8, rir: null, seconds: null, restSec: 90 } };
+}
+
+test("Entrevista · al volver omite preguntas que perdieron su motivo", () => {
+  const interview: Interview = { step: "schedule", answers: {
+    level: { state: "answered", value: "beginner" },
+    goals: { state: "answered", value: ["habit"] },
+    priorities: { state: "invalidated", value: { muscles: ["biceps"], variants: [] } },
+    equipment: { state: "answered", value: ["barra"] },
+    preferences: { state: "skipped" },
+    avoid: { state: "answered", value: [] },
+    references: { state: "invalidated", value: ["id"] },
+  } };
+  assert.deepEqual(priorSteps(interview), ["level", "goals", "equipment", "preferences", "avoid"]);
+  const profile = { level: "beginner", detail: "simple", timeBudget: null, equipment: ["peso_corporal"] } as const;
+  assert.equal(restrictions(interview.answers, profile), interview.answers);
+  assert.deepEqual(restrictions({}, profile).equipment, { state: "answered", value: ["peso_corporal"] });
+});
+
+test("Editor · subir y arrastrar mueven el bloque entero con sus aproximaciones e identidades", () => {
+  const day: PlanDay = { ...blankDay("base", "Torso"), slots: [
+    { ...slot("press_banca", 1), kind: "warmup" }, slot("press_banca", 2),
+    slot("remo_en_polea", 3), slot("remo_en_polea", 4), slot("curl_barra", 5),
+  ] };
+  const clone = copyDay(day, "otro", "Independiente");
+  const next = moveBlock(clone, clone.slots[2].slotId, clone.slots[0].slotId);
+  assert.deepEqual(next.slots.map(s => s.slotId), [2, 3, 0, 1, 4].map(i => clone.slots[i].slotId));
+  assert.deepEqual(next.slots.map(s => s.ordinal), [1, 2, 3, 4, 5]);
+  assert.deepEqual(groups(next).map(block => block.length), [2, 2, 1]);
+  assert.equal(next.slots[2].kind, "warmup");
+  assert.ok(next.slots.every(row => !day.slots.some(s => s.slotId === row.slotId)));
+  assert.equal(moveBlock(day, "missing", "slot-1"), day);
+  assert.equal(day.slots[0].ordinal, 1);
+});
+
+test("Revisión · solo el tiempo elegido cambia, incluso con las decisiones en otro orden", () => {
+  const day = editSlot(blankDay("a", "Torso"), slot("remo_con_barra", 1));
+  const draft = { ...editDay(manualPlan("plan"), day), timeBudget: time };
+  const base = acceptDraft(draft, 0, at)!;
+  const edited = { ...asDraft(base), days: [editSlot(editSlot(day, slot("remo_en_polea", 1)), slot("curl_barra", 2))],
+    timeBudget: { ...time, declaredMinutes: 50 } };
+  const review = buildPlanReview(base, edited, 4, "prop");
+  const changes = Object.values(review.changes);
+  assert.equal(changes.length, 3);
+  const decisions = changes.reverse().map(change => ({ changeId: change.changeId,
+    decision: change.kind === "time" ? "accepted" as const : "rejected" as const }));
+  const choice = { proposalId: "prop", base: base.plan, decisions };
+  const result = applyPlanReview(base, edited, 4, review, choice, at)!;
+  assert.equal(budgetText(result.version?.timeBudget), "50 min · 15 de vestuario · 35 útiles");
+  assert.equal(budgetText(base.timeBudget), "60 min · 15 de vestuario · 45 útiles");
+  assert.ok(sameData(result.version?.days, base.days));
+  assert.equal(applyPlanReview(base, edited, 5, review, choice, at), null);
+  assert.ok(!sameData(edited, asDraft(base)));
+});
+
+test("Hoy · las fechas eligen la próxima y solo una cita disponible sin reserva permite iniciar", () => {
+  const days = [
+    editSlot(blankDay("a", "Lunes", 1), slot("press_banca", 1)),
+    editSlot(blankDay("b", "Viernes", 5), { ...slot("remo_con_barra", 1), slotId: "remo" }),
+    editSlot(blankDay("c", "Flexible", null), { ...slot("curl_barra", 1), slotId: "curl" }),
+  ];
+  const data = acceptDraft({ ...manualPlan("plan", 0, 3), days }, 0, at)!;
+  const read: CurrentPlan = {
+    rev: 1, data, reservations: [],
+    occurrences: [
+      { occurrenceId: "lun", plan: data.plan, dayId: "a", date: "2027-01-04" },
+      { occurrenceId: "vie", plan: data.plan, dayId: "b", date: "2027-01-01" },
+      { occurrenceId: "flex", plan: data.plan, dayId: "c", date: "2027-01-05" },
+    ],
+    agenda: { anchorDate: "2027-01-01", states: [
+      { occurrenceId: "flex", status: "available" },
+      { occurrenceId: "lun", status: "available" },
+      { occurrenceId: "vie", status: "available" },
+    ] },
+  };
+  assert.ok(validAgenda(read));
+  const today = homeAgenda(read, "2027-01-01");
+  assert.equal(today.due?.occurrence.occurrenceId, "vie");
+  assert.equal(today.next?.day.dayId, "a");
+  for (const phase of ["pending", "active", "conflict"] as const) {
+    const held = homeAgenda({ ...read, reservations: [{ occurrenceId: "vie", phase }] }, "2027-01-01");
+    assert.equal(held.due, undefined);
+    assert.equal(held.next?.day.dayId, "a");
+  }
+  for (const status of ["completed", "voided", "incomplete"] as const) {
+    const states = read.agenda.states.map(row => row.occurrenceId === "vie" ? { ...row, status } : row);
+    const held = homeAgenda({ ...read, agenda: { ...read.agenda, states } }, "2027-01-01");
+    assert.equal(held.due, undefined);
+    assert.equal(held.next?.day.dayId, "a");
+  }
+  assert.deepEqual(read.occurrences.map(o => o.occurrenceId), ["lun", "vie", "flex"]);
+  assert.deepEqual(asDraft(data).days.map(d => d.weekday), [1, 5, null]);
+  assert.equal(asDraft(data).weeklyFrequency, 3);
+});
+
+test("Hoy · las mismas sugerencias distinguen frecuencia uno y repetición sin cuota", () => {
+  const day = editSlot(blankDay("a", "Flexible", null), slot("remo_con_barra", 1));
+  for (const frequency of [null, 1]) {
+    const data = acceptDraft(editDay(manualPlan("plan", 0, frequency), day), 0, at)!;
+    const read: CurrentPlan = {
+      data, rev: 1, reservations: [],
+      occurrences: [{ occurrenceId: "siguiente", dayId: day.dayId, plan: data.plan, date: "2027-01-08" }],
+      agenda: { anchorDate: "2027-01-01", states: [{ occurrenceId: "siguiente", status: "available" }] },
+    };
+    const saturday = homeAgenda(read, "2027-01-02");
+    assert.equal(saturday.repeat, frequency === null);
+    assert.equal(saturday.due?.occurrence.occurrenceId, frequency === null ? "siguiente" : undefined);
+    assert.equal(homeAgenda(read, "2027-01-09").due?.occurrence.occurrenceId, "siguiente");
+    assert.equal(homeAgenda(read, "2027-01-29").review, true);
+    assert.equal(asDraft(data).weeklyFrequency, frequency);
+  }
+});

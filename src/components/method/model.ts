@@ -1,0 +1,121 @@
+import type { CurrentPlan, Operation } from "../../lib/method-client/types.ts";
+import type {
+  Interview, InterviewAnswers, InterviewStep, MethodProfile, Occurrence, PlanDay, PlanDraft, PlanSlot, PlanVersion,
+  TimeBudget,
+} from "../../lib/method/contracts.ts";
+import { INTERVIEW_STEPS } from "../../lib/method/contracts.ts";
+import { answered, nextStep, reorderSlots, usefulMinutes } from "../../lib/method/plan.ts";
+import { validateCurrentPlanRead, validateSessionRead } from "../../lib/method/validation.ts";
+import { RULES } from "../../lib/method/rules.ts";
+import { exerciseById } from "../../lib/training-exercises.ts";
+
+// P4 distingue titular y plan. Antes de la primera aceptación aún no hay puntero ni índice de borradores.
+export const firstPlan = { manual: "rutina-manual", method: "rutina-metodo" } as const;
+
+export const weekdays = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"];
+export const stepNames: Record<InterviewStep, string> = {
+  level: "nivel", goals: "objetivos", priorities: "prioridades", equipment: "material",
+  preferences: "ejercicios preferidos", avoid: "movimientos que evitar", references: "referencias de fuerza",
+  schedule: "disponibilidad", time: "tiempo",
+};
+
+export function priorSteps({ answers, step }: Interview) {
+  const end = step === "done" ? INTERVIEW_STEPS.length : INTERVIEW_STEPS.indexOf(step);
+  return INTERVIEW_STEPS.slice(0, end).filter(key => {
+    const test = { ...answers };
+    delete test[key];
+    return !!answers[key] && nextStep(test) === key;
+  });
+}
+
+export function asDraft(value: PlanVersion): PlanDraft {
+  const { plan, origin, catalogVersion, rulesVersion, profileRev, reasons, days, timeBudget, weeklyFrequency } = value;
+  return { planId: plan.planId, baseVersion: plan.version, origin, catalogVersion, rulesVersion, profileRev,
+    reasons, days, ...(weeklyFrequency === undefined ? {} : { weeklyFrequency }),
+    ...(timeBudget === undefined ? {} : { timeBudget }) };
+}
+
+export function restrictions(answers: InterviewAnswers, profile: MethodProfile | null): InterviewAnswers {
+  if (answered(answers, "equipment") || !profile?.equipment) return answers;
+  return { ...answers, equipment: { state: "answered", value: profile.equipment } };
+}
+
+export function budgetText(budget?: TimeBudget | null) {
+  if (!budget) return "Sin duración asignada";
+  const useful = usefulMinutes(budget);
+  if (useful === null) return budget.declaredMinutes + " min · falta aclarar el vestuario";
+  return budget.declaredMinutes + " min · " + budget.changingRoomMinutes + " de vestuario · " + useful + " útiles";
+}
+
+export function formatDate(date: string) {
+  return new Date(date + "T12:00:00Z").toLocaleDateString("es-ES", { day: "numeric", month: "long", timeZone: "UTC" });
+}
+
+export function validAgenda({ rev, data, occurrences, agenda }: CurrentPlan) {
+  return validateCurrentPlanRead({ rev, data, occurrences, agenda });
+}
+
+export function completed(op: Operation) {
+  return (op.state === "local" || op.state === "confirmed") && op.current?.state === "completed" &&
+    op.resourceId === op.current.sessionId && validateSessionRead(op.current) ? op.current.data.closure : null;
+}
+
+export function agenda(current: CurrentPlan) {
+  const states = new Map(current.agenda?.states.map(row => [row.occurrenceId, row.status]));
+  const holds = new Map(current.reservations.map(row => [row.occurrenceId, row.phase]));
+  return [...current.occurrences].sort((a, b) => a.date.localeCompare(b.date)).map(occurrence => {
+    const day = current.data!.days.find(d => d.dayId === occurrence.dayId)!;
+    const state = states.get(occurrence.occurrenceId);
+    const hold = holds.get(occurrence.occurrenceId);
+    const status = hold === "pending" ? "Por confirmar" : hold === "conflict" ? "En conflicto" :
+      hold === "active" ? "En curso" : state === "voided" ? "Anulada" : state === "completed" ? "Sesión guardada" :
+        state === "available" ? null : "Por recuperar";
+    return { occurrence, day, status, flexible: day.weekday == null };
+  });
+}
+
+export function homeAgenda(current: CurrentPlan, today: string) {
+  const entries = agenda(current);
+  const available = entries.filter(row => row.status === null);
+  const repeat = current.data?.weeklyFrequency == null && current.data?.days.length === 1 &&
+    current.data.days[0].weekday == null;
+  const due = available.find(row => row.occurrence.date <= today) ?? (repeat ? available[0] : undefined);
+  const next = available.find(row => row !== due);
+  const elapsed = current.agenda ? (Date.parse(today) - Date.parse(current.agenda.anchorDate)) / 604800000 : 0;
+  const review = !!current.data && (!available.length || elapsed >= RULES["review.blockWeeks"].value);
+  return { entries, available, repeat, due, next, review };
+}
+
+export function sameOccurrence(a: Occurrence, b: Occurrence) {
+  return a.occurrenceId === b.occurrenceId && a.dayId === b.dayId && a.date === b.date &&
+    a.plan.version === b.plan.version && a.plan.planId === b.plan.planId;
+}
+
+export const exerciseName = (id: PlanSlot["variant"]) => exerciseById(id)!.name;
+
+export function groups(day: PlanDay) {
+  const blocks: PlanSlot[][] = [];
+  for (const slot of [...day.slots].sort((a, b) => a.ordinal - b.ordinal)) {
+    const last = blocks.at(-1);
+    if (last && last[0].variant === slot.variant) last.push(slot);
+    else blocks.push([slot]);
+  }
+  return blocks;
+}
+
+export function moveBlock(day: PlanDay, id: string, to: string) {
+  const blocks = groups(day);
+  const from = blocks.findIndex(b => b[0].slotId === id);
+  const target = blocks.findIndex(b => b[0].slotId === to);
+  if (from < 0 || target < 0 || from === target) return day;
+  blocks.splice(target, 0, ...blocks.splice(from, 1));
+  return reorderSlots(day, blocks.flat().map(s => s.slotId));
+}
+
+export function sameData(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object" ||
+    Array.isArray(left) !== Array.isArray(right)) return false;
+  return Object.keys(left).length === Object.keys(right).length &&
+    Object.entries(left).every(([key, value]) => Object.hasOwn(right, key) && sameData(value, Reflect.get(right, key)));
+}
