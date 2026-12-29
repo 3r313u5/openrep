@@ -11,10 +11,10 @@ export function Brand({ stacked = false }: { stacked?: boolean }) {
   );
 }
 
-export function Header({ children, onWelcome }: { children?: React.ReactNode; onWelcome: () => void }) {
+export function Header({ children, onHome }: { children?: React.ReactNode; onHome: () => void }) {
   return (
     <header id="inicio" className="nav-pill s2s-header">
-      <button type="button" className="s2s-home" aria-label="Set2Sweat · Ver portada" onClick={onWelcome}>
+      <button type="button" className="s2s-home" aria-label="Set2Sweat · Volver a Hoy" onClick={onHome}>
         <Brand />
       </button>
       {children}

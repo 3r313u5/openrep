@@ -1,24 +1,17 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { CircleUserRound, Dumbbell, LogIn, LogOut, Sparkles, TriangleAlert, UserPlus, Wrench } from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { CircleUserRound, Dumbbell, Sparkles, TriangleAlert, Wrench } from "lucide-react";
 
-import { createApiRepository } from "@/lib/api-repository";
-import { browserLiveStorage } from "@/lib/live-draft";
-import { INITIAL_LIVE_STATE, createLiveController } from "@/lib/live-controller";
-import type { LiveController } from "@/lib/live-controller";
-import { exerciseLogFromSessions } from "@/lib/live-session";
-import type { DraftScope } from "@/lib/live-session";
-import { createApiSessionRepository } from "@/lib/session-api-repository";
-import { createLocalSessionRepository } from "@/lib/session-repository";
-import { browserStorage, createLocalStorageRepository } from "@/lib/storage";
-import type { ExerciseId } from "@/lib/training-exercises";
+import { exerciseLogFromSessions, canonicalSession } from "@/lib/live-session";
+import { exerciseById, type ExerciseId } from "@/lib/training-exercises";
 import {
   MUSCLES,
   addExerciseSets,
   applySession,
   demoWeek,
   emptyWeek,
+  formatReading,
   monday,
   muscleAccounts,
   replaceExercise,
@@ -35,11 +28,7 @@ import type {
   VolumeMode,
   WeekData,
 } from "@/lib/training-model";
-import { INITIAL_STATE, createTrainingStore } from "@/lib/training-store";
-import type { TrainingStore } from "@/lib/training-store";
-
-import { AccountPanel, errorText } from "./AccountPanel";
-import type { AuthMode } from "./AccountPanel";
+import { AccountPanel, type AuthMode } from "./AccountPanel";
 import { BalancePanel } from "./BalancePanel";
 import { BodyMap } from "./BodyMap";
 import { DevPanel } from "./DevPanel";
@@ -49,34 +38,16 @@ import { LiveSession } from "./LiveSession";
 import { useSessionTaps } from "./live/session-tap";
 import type { LiveSessionState } from "./live/types";
 import { MuscleInspector } from "./MuscleInspector";
-import { QuickSession } from "./QuickSession";
+import { QuickSession, hasPendingQuick } from "./QuickSession";
 import { StrengthCalculator } from "./StrengthCalculator";
 import { SummaryStats } from "./SummaryStats";
 import { TechPanel } from "./TechPanel";
 import { WeekBar } from "./WeekBar";
 import { Welcome } from "./Welcome";
-import { api, signOut, useSession } from "./use-session";
-import type { Session } from "./use-session";
-
-/**
- * Único punto donde se decide la persistencia. Sin sesión, los datos viven en `localStorage`;
- * con sesión, en la cuenta, a través de la API. Los dos repositorios cumplen el mismo contrato
- * `TrainingRepository`, así que el resto de la interfaz no distingue uno de otro.
- */
-const localRepository = createLocalStorageRepository(browserStorage);
-const localStore = createTrainingStore(localRepository);
-/** Sesiones en vivo terminadas sin cuenta: viven en `openrep.sessions.v1`, aparte de las semanas. */
-const localSessionRepository = createLocalSessionRepository(browserStorage);
-
-/** Mientras no se sabe si hay sesión no se enseña ningún dato: ni los locales ni los de la cuenta. */
-const pendingStore: TrainingStore = {
-  subscribe: () => () => {},
-  getSnapshot: () => INITIAL_STATE,
-  getServerSnapshot: () => INITIAL_STATE,
-  setWeek: () => {},
-  confirmOverwrite: async () => {},
-  reload: async () => {},
-};
+import { SessionHistory } from "./live/SessionHistory";
+import { useNavigation } from "./navigation/useNavigation";
+import { workspace } from "./navigation/workspace";
+import { isCurrent, useSession, type Session } from "./use-session";
 
 const DEMO_WEEK = demoWeek();
 const EMPTY_WEEK = emptyWeek();
@@ -87,10 +58,6 @@ const GOAL_FIELD_LABEL = { current: "actual", target: "meta" } as const;
 const subscribeToNothing = () => () => {};
 const readCurrentWeek = () => monday();
 const readServerWeek = () => null;
-// `true` solo en el navegador ya hidratado: lo que depende de `localStorage` espera a esto.
-const readHydrated = () => true;
-const readNotHydrated = () => false;
-
 interface UndoStep {
   weekKey: string;
   week: WeekData;
@@ -98,74 +65,45 @@ interface UndoStep {
 }
 
 export function OpenRepApp({ version }: { version: string }) {
-  const session = useSession();
-  const userId = session.user?.id ?? null;
-  // Un almacén por cuenta: al cambiar de cuenta no queda en memoria nada de la anterior.
-  const accountStore = useMemo(
-    () => (userId ? createTrainingStore(createApiRepository(api), undefined, false) : null),
-    [userId],
-  );
-  const store = session.status === "loading" ? pendingStore : (accountStore ?? localStore);
-  // Un controlador de sesión en vivo por ámbito (`local` o `u:<id>`), igual que el almacén de la
-  // cuenta. Cada petición de una cuenta declara su id (`as`): una sesión guardada pertenece al
-  // ámbito que la inició aunque la cookie o la cuenta actual de esta pestaña cambien después. El
-  // borrador de una cuenta queda en su clave al salir y solo esa cuenta lo vuelve a ver.
-  const liveLoading = session.status === "loading";
-  const live = useMemo<LiveController | null>(() => {
-    if (liveLoading) return null;
-    const scope: DraftScope = userId ? `u:${userId}` : "local";
-    const repository = userId
-      ? createApiSessionRepository(<T,>(path: string, init?: { method?: string; body?: unknown }) =>
-          api<T>(path, { ...init, as: userId }),
-        )
-      : localSessionRepository;
-    return createLiveController({ scope, storage: browserLiveStorage(), repository });
-  }, [liveLoading, userId]);
-  // Vive fuera del espacio de trabajo para sobrevivir al cambio de cuenta que anuncia.
-  const [accountNotice, setAccountNotice] = useState("");
-  // La clave monta de nuevo el espacio de trabajo al entrar o salir de una cuenta: semana
-  // elegida, «Deshacer» y paneles abiertos no pasan de una cuenta a otra.
-  return (
-    <Workspace
-      key={userId ?? "local"}
-      version={version}
-      store={store}
-      live={live}
-      session={session}
-      accountNotice={accountNotice}
-      onAccountNotice={setAccountNotice}
-    />
-  );
+  const access = useSession();
+  if (access.status !== "account" && access.status !== "guest") return <Welcome key={access.generation} access={access} />;
+  return <Workspace key={access.generation} version={version} session={access} />;
 }
 
-interface WorkspaceProps {
-  version: string;
-  store: TrainingStore;
-  /** `null` mientras no se sabe si hay sesión: no se enseña ninguna sesión en vivo. */
-  live: LiveController | null;
-  session: Session;
-  /** Resultado de la última acción de cuenta (entrar, crear, salir), para enseñarlo. */
-  accountNotice: string;
-  onAccountNotice: (message: string) => void;
-}
-
-const readInitialLive = () => INITIAL_LIVE_STATE;
-
-function Workspace({ version, store, live: controller, session, accountNotice, onAccountNotice }: WorkspaceProps) {
+function Workspace({ version, session }: { version: string; session: Session }) {
   const { user } = session;
+  const [{ store, scope, controller, actions, inspector, volatile }] = useState(() => workspace(session));
   const sessionTaps = useSessionTaps();
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
-  const live = useSyncExternalStore(
-    controller?.subscribe ?? subscribeToNothing,
-    controller?.getSnapshot ?? readInitialLive,
-    controller?.getServerSnapshot ?? readInitialLive,
-  );
+  const live = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot);
+  const { view, target, go } = useNavigation(live.draft?.id);
+  const [editing, setEditing] = useState<{ id: string; sets: number } | null>(null);
+  const [quickPending, setQuickPending] = useState(() => hasPendingQuick(scope));
+  const [email, setEmail] = useState("");
+  const [checking, setChecking] = useState(false);
+  const [checked, setResult] = useState<{ id: string; message: string } | null>(null);
+  const result = checked?.id === live.draft?.id ? checked?.message : "";
+  const checkSequence = useRef(0);
+  const uncertain = live.draft?.status === "finishing";
+  const check = async () => {
+    const frozen = live.draft?.frozen;
+    if (!frozen || checking || !isCurrent(session)) return;
+    const seq = ++checkSequence.current;
+    setChecking(true);
+    const week = await inspector.loadWeek(frozen.weekMonday);
+    if (!isCurrent(session) || seq !== checkSequence.current) return;
+    setChecking(false);
+    if (controller.getSnapshot().draft?.frozen?.id !== frozen.id) return;
+    setResult({ id: frozen.id, message: week.ok && !week.blocked && week.sessions.some(s =>
+      s.id === frozen.id && canonicalSession(s) === canonicalSession(frozen))
+      ? "La sesión aparece en el historial. Conservamos la copia hasta comprobar el cierre."
+      : "Seguimos sin poder confirmarlo. Tus series siguen aquí" });
+  };
   const currentWeek = useSyncExternalStore<string | null>(
     subscribeToNothing,
     readCurrentWeek,
     readServerWeek,
   );
-  const hydrated = useSyncExternalStore(subscribeToNothing, readHydrated, readNotHydrated);
   const [pickedWeek, setPickedWeek] = useState<string | null>(null);
   const [selected, setSelected] = useState<MuscleId>("pectoral");
   const [mode, setMode] = useState<VolumeMode>("direct");
@@ -173,15 +111,14 @@ function Workspace({ version, store, live: controller, session, accountNotice, o
   const [announcement, setAnnouncement] = useState("");
   // Ventana abierta desde la barra: entrar, crear cuenta, la ficha de la cuenta o el Panel Dev.
   const [dialog, setDialog] = useState<AuthMode | "account" | "dev" | null>(null);
-  const [leaving, setLeaving] = useState(false);
-  const welcome = useRef<HTMLDialogElement>(null);
 
   const weekKey = pickedWeek ?? currentWeek;
-  const ready = state.ready && weekKey !== null;
-  // La semana que se mira es también la de las sesiones que suma el mapa.
+  const ready = state.ready && !state.offline && !state.conflict && weekKey !== null;
+  // Consultar otra semana en Perfil no cambia el contexto de la sesión de Hoy.
+  const liveWeek = view === "Hoy" || (view === "Sesión" && target !== "live-history-title") ? currentWeek : weekKey;
   useEffect(() => {
-    if (controller && weekKey) void controller.showWeek(weekKey);
-  }, [controller, weekKey]);
+    if (liveWeek) void controller.showWeek(liveWeek);
+  }, [controller, liveWeek]);
   const stored = weekKey ? state.weeks[weekKey] : undefined;
   // Primera visita: el mapa y el resumen enseñan una semana demo, indicada como ejemplo y sin
   // guardarla. Una semana con sesiones nunca se enseña como demo (I9): hay que haber leído las
@@ -213,10 +150,10 @@ function Workspace({ version, store, live: controller, session, accountNotice, o
   const muscle = MUSCLES.find((item) => item.id === selected) ?? MUSCLES[0];
 
   const commit = (next: WeekData, label: string) => {
-    if (!ready || !weekKey) return;
+    if (!ready || !weekKey || !isCurrent(session)) return Promise.resolve(false);
     setUndo({ weekKey, week: base, label });
-    store.setWeek(weekKey, next);
     setAnnouncement(label);
+    return store.setWeek(weekKey, next);
   };
 
   const setVolume = (id: MuscleId, value: Reading, label: string) =>
@@ -252,199 +189,162 @@ function Workspace({ version, store, live: controller, session, accountNotice, o
     setUndo(null);
   };
 
-  const openDialog = (next: AuthMode | "account" | "dev") => {
-    setDialog(next);
-    onAccountNotice("");
-  };
-
-  const leave = async () => {
-    setLeaving(true);
-    try {
-      await signOut();
-      onAccountNotice("Sesión cerrada. Ves los datos de este navegador.");
-    } catch (reason) {
-      onAccountNotice(errorText(reason));
-      setLeaving(false);
-    }
-  };
-
-  // El controlador de P2 ya cumple el contrato de la interfaz (`live/types.ts`): el estado solo
-  // cambia el aviso vacío por `null`.
+  // El formulario heredado conserva en memoria el texto todavía sin registrar.
+  const inputPending = live.draft?.status === "active" && editing?.id === live.draft.id &&
+    editing.sets === live.draft.sets.length;
+  const unsaved = state.pending || quickPending || inputPending || (volatile && !!live.draft);
+  function training() {
+    setDialog(null);
+    go("Sesión");
+  }
   const liveState: LiveSessionState = { ...live, message: live.message === "" ? null : live.message };
 
   const place = user ? "tu cuenta" : "este navegador";
-  const status: { text: string; tone: "soft" | "ok" | "warn" } = state.offline && !state.ready
-    ? { text: "Sin conexión con tu cuenta", tone: "warn" }
-    : !ready
-      ? { text: "Cargando tus datos…", tone: "soft" }
-      : state.blocked
-        ? { text: "Cambios sin guardar: hay datos anteriores dañados", tone: "warn" }
-        : state.save === "failed"
-          ? { text: `No se pudo guardar en ${place}`, tone: "warn" }
-          : showingDemo
-            ? { text: "Semana de ejemplo sin guardar", tone: "soft" }
-            : state.save === "saved"
-              ? { text: `Guardado en ${place}`, tone: "ok" }
-              : { text: `Datos de ${place}`, tone: "soft" };
+  const status: { text: string; tone: "soft" | "ok" | "warn" } = state.offline
+    ? { text: user ? "Sin conexión con tu cuenta" : "No se puede leer este navegador", tone: "warn" }
+    : state.conflict
+      ? { text: "Edición en conflicto", tone: "warn" }
+      : !ready
+        ? { text: "Cargando tus datos…", tone: "soft" }
+        : state.blocked
+          ? { text: "Cambios sin guardar: hay datos anteriores dañados", tone: "warn" }
+          : state.save === "failed"
+            ? { text: `No se pudo guardar en ${place}`, tone: "warn" }
+            : showingDemo
+              ? { text: "Semana de ejemplo sin guardar", tone: "soft" }
+              : state.save === "saved"
+                ? { text: `Guardado en ${place}`, tone: "ok" }
+                : { text: `Datos de ${place}`, tone: "soft" };
 
   return (
-    <div className="mx-auto w-full max-w-6xl px-3 pb-16 pt-3 sm:px-6 sm:pt-5">
-      <Welcome
-        dialog={welcome}
-        onEntry={sessionTaps.onEntry}
-        ready={live.ready}
-        resume={!!live.draft || live.draftUnreadable || !!accountNotice}
-      />
-      <Header onWelcome={() => welcome.current?.showModal()}>
-        {/* Sin servidor de datos no hay cuentas: la cabecera queda como en la demo local. */}
-        {session.status === "ready" && session.backendConfigured && (
-          <nav aria-label="Cuenta" className="flex min-w-0 items-center gap-1 sm:gap-2">
-            {user ? (
-              <>
-                {user.role === "developer" && (
-                  <button
-                    type="button"
-                    className="btn btn-sm bar-btn"
-                    aria-label="Panel Dev"
-                    title="Panel Dev"
-                    onClick={() => openDialog("dev")}
-                  >
-                    <Wrench aria-hidden className="h-4 w-4 flex-none" />
-                    <span className="hidden sm:inline">Panel Dev</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="btn btn-sm bar-btn max-w-[9.5rem]"
-                  aria-label={`Tu cuenta: ${user.displayName}`}
-                  title={user.email}
-                  onClick={() => openDialog("account")}
-                >
-                  <CircleUserRound aria-hidden className="h-4 w-4 flex-none" />
-                  <span className="hidden truncate sm:inline">{user.displayName}</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm bar-btn"
-                  aria-label="Cerrar sesión"
-                  title="Cerrar sesión"
-                  disabled={leaving}
-                  onClick={leave}
-                >
-                  <LogOut aria-hidden className="h-4 w-4 flex-none" />
-                  <span className="hidden lg:inline">Cerrar sesión</span>
-                </button>
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className="btn btn-sm bar-btn"
-                  aria-label="Iniciar sesión"
-                  title="Iniciar sesión"
-                  onClick={() => openDialog("login")}
-                >
-                  <LogIn aria-hidden className="h-4 w-4 flex-none" />
-                  <span>Iniciar sesión</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm bar-btn btn-primary"
-                  aria-label="Crear cuenta"
-                  title="Crear cuenta"
-                  onClick={() => openDialog("register")}
-                >
-                  <UserPlus aria-hidden className="h-4 w-4 flex-none" />
-                  <span>Crear cuenta</span>
-                </button>
-              </>
-            )}
-          </nav>
-        )}
-      </Header>
-
-      {accountNotice && (
-        <p role="status" className="mt-4 px-1 text-sm text-fg-soft">
-          {accountNotice}
-        </p>
-      )}
-
-      {session.backendConfigured && dialog !== null && dialog !== "dev" && (
-        <AccountPanel
-          user={user}
-          initialMode={dialog === "register" ? "register" : "login"}
-          loadLocal={() => localRepository.load()}
-          loadLocalSessions={() => localSessionRepository.exportCompleted()}
-          onNotice={onAccountNotice}
-          onClose={() => setDialog(null)}
-        />
-      )}
+    <div className="workspace mx-auto w-full max-w-6xl px-3 pb-16 pt-3 sm:px-6 sm:pt-5"
+      onClick={event => {
+        if (event.target instanceof Element && event.target.closest('a[href="#inicio"]')) {
+          event.preventDefault();
+          go("Hoy");
+        }
+      }}>
+      <Header onHome={() => go("Hoy")} />
+      <nav className="primary-nav" aria-label="Principal">
+        {(["Hoy", "Plan", "Perfil"] as const).map(item =>
+          <button type="button" className="btn" key={item}
+            aria-current={(view === "Sesión" ? "Hoy" : view) === item ? "page" : undefined}
+            onClick={() => go(item)}>{item}</button>)}
+      </nav>
+      {dialog && dialog !== "dev" && <AccountPanel
+        access={session} email={email} onEmail={setEmail} volatile={unsaved}
+        initialMode={dialog === "register" ? "register" : "login"}
+        guestDraft={!user && !!live.draft} onResume={training} onClose={() => setDialog(null)}
+        onImported={() => { void store.refresh(); void controller.load(); }}
+      />}
       {dialog === "dev" && user?.role === "developer" && (
         <DevPanel selfId={user.id} onClose={() => setDialog(null)} />
       )}
 
       <main className="mt-5 space-y-4 sm:mt-8 sm:space-y-5">
-        <section className="px-1 pb-2 sm:pb-4">
-          <p className="label">
-            {user ? "Seguimiento semanal · en tu cuenta" : "Seguimiento semanal · sin cuenta, en tu navegador"}
-          </p>
-          <h1 className="mt-3 max-w-3xl text-[clamp(2rem,4vw+1rem,3.5rem)] font-bold leading-[1.05]">
-            Tu volumen de la semana, músculo a músculo.
-          </h1>
-          {controller && (
-            <a className="btn btn-primary live-touch mt-4" href="#entrenamiento" onClick={sessionTaps.onEntry}>
-              <Dumbbell aria-hidden className="h-5 w-5" />
-              {live.draft ? "Continuar entrenamiento" : "Ver entrenamiento"}
-            </a>
-          )}
-          <p className="mt-4 max-w-2xl text-base leading-relaxed text-fg-soft sm:text-lg">
-            Anota series efectivas sobre el mapa corporal, registra una sesión en un clic y
-            compara tu semana con seis pilares de salud y recuperación. Lo que no has registrado
-            no cuenta como cero.
-          </p>
+        <h1 className="text-3xl font-bold" data-view-title tabIndex={-1}>{view}</h1>
+        <section hidden={view !== "Hoy"} className="panel space-y-4 p-4 sm:p-6">
+          <p className="label">{user ? "Tu cuenta" : "Invitado · en este navegador"}</p>
+          <p>{!live.ready ? "Cargando la sesión…" : uncertain ? "Una sesión está por confirmar"
+            : live.draftUnreadable ? "Hay una sesión guardada que no se puede leer"
+            : live.draft ? "Tienes una sesión a medias" : "Elige tus ejercicios y registra cada serie."}</p>
+          {uncertain && <button type="button" className="btn btn-primary w-full" aria-disabled={checking}
+            onClick={check}>{checking ? "Comprobando…" : "Comprobar ahora"}</button>}
+          <p role="status">{uncertain && result}</p>
+          <a className={`btn live-touch w-full ${uncertain ? "" : "btn-primary"}`} href="#entrenamiento" onClick={event => {
+            event.preventDefault();
+            sessionTaps.onEntry(event);
+            training();
+          }}>
+            <Dumbbell aria-hidden className="h-5 w-5" />
+            {uncertain ? "Ver sus series" : live.draft ? "Reanudar sesión" : "Ver entrenamiento"}
+          </a>
         </section>
 
-        <TechPanel version={version} />
+        <div hidden={view !== "Sesión"} className="space-y-4" onChange={event => {
+          if (event.target instanceof HTMLInputElement && live.draft?.status === "active") {
+            setEditing({ id: live.draft.id, sets: live.draft.sets.length });
+          }
+        }}>
+          <button type="button" className="btn" data-navigate onClick={() => go("Hoy")}>Volver a Hoy</button>
+          {uncertain ? (
+            <section id="entrenamiento" tabIndex={-1} className="panel space-y-3 p-4">
+              <h2 className="text-xl font-semibold">Una sesión está por confirmar</h2>
+              <p>{live.finishing === "sending" ? "Guardando sesión" : "Falta confirmar si se ha guardado."}</p>
+              <ul>{live.draft?.sets.map(({ exerciseId, weightKg, reps }, index) => {
+                const exercise = exerciseById(exerciseId);
+                return (
+                  <li key={index}>
+                    Serie {index + 1}{exercise && ` · ${exercise.name}`} ·{" "}
+                    {weightKg === null ? "Peso desconocido" :
+                      <span className="whitespace-nowrap">{formatReading(weightKg)} kg</span>}
+                    {reps === null ? " · Repeticiones sin dato" : weightKg !== null ? ` × ${reps}`
+                      : ` · ${reps} ${reps === 1 ? "repetición" : "repeticiones"}`}
+                  </li>
+                );
+              })}</ul>
+              <p role="status">{result}</p>
+              <button type="button" className="btn btn-primary w-full" aria-disabled={checking}
+                onClick={check}>{checking ? "Comprobando…" : "Comprobar ahora"}</button>
+              <SessionHistory week={live.week} sessions={live.weekSessions} ready={live.sessionsReady}
+                offline={live.sessionsOffline} onVoid={id => void controller.voidSession(id)} />
+            </section>
+          ) : <LiveSession state={liveState} actions={actions} taps={sessionTaps} />}
+        </div>
 
-        <WeekBar
-          weekKey={weekKey}
-          currentWeek={currentWeek}
-          ready={ready}
-          status={status}
-          undoLabel={undo?.label ?? null}
-          onWeek={goToWeek}
-          onDemo={() => commit(demoWeek(), "Semana de ejemplo cargada")}
-          onBlank={() => commit(emptyWeek(), "Semana en blanco")}
-          onUndo={undoLast}
-        />
+        <section hidden={view !== "Perfil"} className="panel flex flex-wrap items-center gap-3 p-4">
+          {user ? <>
+            <button type="button" className="btn" onClick={() => setDialog("account")}>
+              <CircleUserRound aria-hidden className="h-4 w-4" /> Tu cuenta · {user.displayName}
+            </button>
+            {user.role === "developer" && <button type="button" className="btn" onClick={() => setDialog("dev")}>
+              <Wrench aria-hidden className="h-4 w-4" /> Panel Dev
+            </button>}
+          </> : <>
+            <p>Invitado · Tus datos se quedan en este navegador</p>
+            <button type="button" className="btn" onClick={() => setDialog("login")}>Iniciar sesión</button>
+            <button type="button" className="btn" onClick={() => setDialog("register")}>Crear cuenta</button>
+          </>}
+          <button type="button" className="btn" onClick={() => go("Sesión", "live-history-title")}>
+            Sesiones de esta semana
+          </button>
+        </section>
 
-        {/* Debajo de la barra de semanas: es lo primero que se usa en el móvil. */}
-        {controller && (
-          <LiveSession state={liveState} actions={controller} taps={sessionTaps} />
-        )}
-
+        <div hidden={view !== "Plan" && view !== "Perfil"} className="workspace-tools space-y-4">
+          <WeekBar
+            weekKey={weekKey}
+            currentWeek={currentWeek}
+            ready={ready}
+            status={status}
+            undoLabel={undo?.label ?? null}
+            onWeek={goToWeek}
+            onDemo={() => commit(demoWeek(), "Semana de ejemplo cargada")}
+            onBlank={() => commit(emptyWeek(), "Semana en blanco")}
+            onUndo={undoLast}
+          />
+        </div>
         {live.sessionsOffline && (
           <p role="status" className="notice p-4 text-sm">
             El mapa no incluye tus sesiones en vivo hasta que vuelva la conexión.
           </p>
         )}
 
-        {state.warning && (
+        {(state.warning || state.save === "failed") && (
           <div role="alert" className="notice flex flex-wrap items-center gap-3 p-4">
             <TriangleAlert aria-hidden className="notice-title h-5 w-5 flex-none" />
             <div className="min-w-0 flex-1 basis-64">
               <p className="notice-title text-sm font-semibold">
-                {state.offline
-                  ? "Sin conexión con tu cuenta"
+                {state.conflict ? "Edición en conflicto" : state.save === "failed" ? "Cambios pendientes" : state.offline
+                  ? user ? "Sin conexión con tu cuenta" : "Almacenamiento no disponible"
                   : state.blocked
                     ? "Datos guardados dañados"
                     : state.migrated
                       ? "Datos de una versión anterior"
                       : "Almacenamiento no disponible"}
               </p>
-              <p className="mt-1 text-sm">{state.warning}</p>
+              <p className="mt-1 text-sm">{state.warning || "Hay cambios sin guardar. Siguen en esta pantalla."}</p>
             </div>
-            {state.offline ? (
+            {state.offline || (state.pending && !state.blocked) ? (
               <button type="button" className="btn" onClick={() => void store.reload()}>
                 Reintentar
               </button>
@@ -458,63 +358,62 @@ function Workspace({ version, store, live: controller, session, accountNotice, o
           </div>
         )}
 
-        {showingDemo && (
-          <p className="notice p-4 text-sm">
-            <span className="notice-title font-semibold">Vista de ejemplo.</span> El resumen y el mapa
-            muestran datos de ejemplo sin guardar. Tus anotaciones empiezan en una semana en blanco.
-            Para guardar y editar el ejemplo, pulsa «Cargar semana de ejemplo».
-          </p>
-        )}
+        <div hidden={view !== "Perfil"} className="workspace-tools space-y-4">
+          {showingDemo && (
+            <p className="notice p-4 text-sm">
+              <span className="notice-title font-semibold">Vista de ejemplo.</span> El resumen y el mapa
+              muestran datos de ejemplo sin guardar. Tus anotaciones empiezan en una semana en blanco.
+              Para guardar y editar el ejemplo, pulsa «Cargar semana de ejemplo».
+            </p>
+          )}
 
-        <SummaryStats summary={summary} />
+          <SummaryStats summary={summary} />
 
-        <div className="grid gap-4 sm:gap-5 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)] lg:items-start">
-          <BodyMap
-            volume={mapVolume}
-            max={mapMax}
-            mode={mode}
-            onMode={setMode}
-            selected={selected}
-            onSelect={setSelected}
-          />
-          <div className="space-y-4 sm:space-y-5">
-            <MuscleInspector
-              muscle={muscle}
-              value={base.volume[muscle.id]}
-              account={accounts[muscle.id]}
-              max={baseMax}
-              disabled={!ready}
-              onSet={(value, label) => setVolume(muscle.id, value, label)}
+          <div className="grid gap-4 sm:gap-5 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)] lg:items-start">
+            <BodyMap
+              volume={mapVolume}
+              max={mapMax}
+              mode={mode}
+              onMode={setMode}
+              selected={selected}
+              onSelect={setSelected}
             />
-            {/* La clave cambia al hidratar: el componente se monta de nuevo y lee su borrador. */}
-            <QuickSession
-              key={hydrated ? "client" : "server"}
-              restore={hydrated}
+            <div className="space-y-4 sm:space-y-5">
+              <MuscleInspector
+                muscle={muscle}
+                value={base.volume[muscle.id]}
+                account={accounts[muscle.id]}
+                max={baseMax}
+                disabled={!ready}
+                onSet={(value, label) => setVolume(muscle.id, value, label)}
+              />
+            </div>
+          </div>
+          <BalancePanel goals={base.goals} disabled={!ready} onSet={setGoal} />
+          <TechPanel version={version} />
+        </div>
+
+        <div hidden={view !== "Plan"} className="workspace-tools space-y-4">
+          <p>Prepara tu entrenamiento. Registrar una sesión rápida o añadir series aquí las suma a la semana elegida.</p>
+          <QuickSession scope={scope} access={session} onPending={setQuickPending} disabled={!ready} onApply={applyPlan} />
+          <div className="grid gap-4 sm:gap-5 lg:grid-cols-2 lg:items-start">
+            <ExercisePanel
+              exercises={base.exercises}
               disabled={!ready}
-              onApply={applyPlan}
+              onAdd={addExercise}
+              onSet={setExercise}
+              onReplace={swapExercise}
             />
+            <StrengthCalculator />
           </div>
         </div>
-
-        <div className="grid gap-4 sm:gap-5 lg:grid-cols-2 lg:items-start">
-          <ExercisePanel
-            exercises={base.exercises}
-            disabled={!ready}
-            onAdd={addExercise}
-            onSet={setExercise}
-            onReplace={swapExercise}
-          />
-          <StrengthCalculator />
-        </div>
-
-        <BalancePanel goals={base.goals} disabled={!ready} onSet={setGoal} />
       </main>
 
       <footer className="mt-10 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-1 text-sm text-fg-soft">
         <p>
           <span className="font-semibold text-fg">Set2Sweat</span> · Seguimiento semanal
           de volumen y pilares de salud.{" "}
-          {user ? "Tus datos se guardan en tu cuenta." : "Tus datos no salen de este navegador."}
+          {!uncertain && (user ? "Tus datos se guardan en tu cuenta." : "Tus datos no salen de este navegador.")}
         </p>
         <p>
           <a

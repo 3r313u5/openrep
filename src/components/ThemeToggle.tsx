@@ -33,7 +33,9 @@ function readStoredTheme(): Theme | null {
 function subscribe(onChange: () => void) {
   // Otra pestaña cambió el tema: se refleja también en esta.
   const onStorage = (event: StorageEvent) => {
-    if (event.key === STORAGE_KEY && isTheme(event.newValue)) applyTheme(event.newValue);
+    if (event.key !== STORAGE_KEY) return;
+    const stored = readStoredTheme();
+    if (stored) applyTheme(stored);
   };
   window.addEventListener(CHANGE_EVENT, onChange);
   window.addEventListener("storage", onStorage);

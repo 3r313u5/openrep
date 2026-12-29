@@ -8,7 +8,7 @@
 
 import { STORAGE_KEY, WARNING_BACKUP_FAILED } from "./storage.ts";
 import type { TrainingRepository } from "./storage.ts";
-import type { WeekData, Weeks } from "./training-model.ts";
+import { normalizeWeek, type WeekData, type Weeks } from "./training-model.ts";
 
 export interface TrainingState {
   /** `false` hasta que termina la primera lectura del repositorio. */
@@ -26,6 +26,8 @@ export interface TrainingState {
   save: "idle" | "saved" | "failed";
   /** La última lectura de un repositorio remoto falló: no se sabe qué hay guardado. */
   offline: boolean;
+  pending: boolean;
+  conflict: boolean;
 }
 
 export const INITIAL_STATE: TrainingState = Object.freeze({
@@ -37,6 +39,8 @@ export const INITIAL_STATE: TrainingState = Object.freeze({
   firstVisit: false,
   save: "idle",
   offline: false,
+  pending: false,
+  conflict: false,
 });
 
 export interface TrainingStore {
@@ -44,11 +48,12 @@ export interface TrainingStore {
   getSnapshot(): TrainingState;
   getServerSnapshot(): TrainingState;
   /** Sustituye una semana y, si no hay bloqueo, la guarda. */
-  setWeek(weekKey: string, week: WeekData): void;
+  setWeek(weekKey: string, week: WeekData): Promise<boolean>;
   /** La persona acepta sustituir los datos dañados por lo que hay en pantalla. */
   confirmOverwrite(): Promise<void>;
   /** Vuelve a leer el repositorio (por ejemplo, tras un fallo de conexión). */
   reload(): Promise<void>;
+  refresh(): Promise<void>;
 }
 
 /** Origen de los eventos `storage` y `online` (en el navegador, `window`). */
@@ -56,104 +61,129 @@ export type StorageEvents = Pick<EventTarget, "addEventListener" | "removeEventL
 
 const browserEvents = (): StorageEvents | null => (typeof window === "undefined" ? null : window);
 
+/** Solo para escrituras de este origen. Si el navegador no ofrece exclusión se conserva la edición. */
+export async function exclusive<T>(resource: string, operation: () => Promise<T>): Promise<T> {
+  if (!navigator.locks) throw new Error("Este navegador no permite guardar con seguridad entre pestañas.");
+  return navigator.locks.request("openrep:" + resource, operation);
+}
+
+type Edit = { base?: WeekData; value: WeekData };
+type Access = { scope: string; current: () => boolean };
+const suspended = new Map<string, Map<string, Edit>>();
+const same = (left?: WeekData, right?: WeekData) =>
+  JSON.stringify(left && normalizeWeek(left)) === JSON.stringify(right && normalizeWeek(right));
+
 export function createTrainingStore(
   repository: TrainingRepository,
-  /** `null` en servidor y en tests sin navegador: no se escucha nada. */
   events: StorageEvents | null = browserEvents(),
-  /**
-   * `false` para un repositorio que no vive en `localStorage` (una cuenta): lo que cambie otra
-   * pestaña en el almacenamiento local no le afecta.
-   */
-  watchLocalStorage: boolean = true,
+  watchLocalStorage = true,
+  access?: Access,
 ): TrainingStore {
   let state = INITIAL_STATE;
   const listeners = new Set<() => void>();
-  /** Semanas editadas aquí que todavía no constan como guardadas. */
-  const dirty = new Set<string>();
+  let generation = 0;
+  let queue = Promise.resolve();
+  let original: string | null = null;
+  let dirty = new Map<string, Edit>();
 
   const emit = (next: TrainingState) => {
-    state = next;
+    state = { ...next, pending: dirty.size > 0 };
     for (const listener of listeners) listener();
   };
 
-  /** Lo recién leído o guardado, más lo editado aquí que aún no se ha guardado. */
-  const withDirty = (fresh: Weeks): Weeks => {
-    const weeks = { ...fresh };
-    for (const key of dirty) if (Object.hasOwn(state.weeks, key)) weeks[key] = state.weeks[key];
-    return weeks;
+  const current = () => !access || access.current();
+  const remember = () => {
+    if (!access) return;
+    if (dirty.size) suspended.set(access.scope, dirty);
+    else suspended.delete(access.scope);
   };
+  const withDirty = (fresh: Weeks): Weeks => ({
+    ...fresh, ...Object.fromEntries([...dirty].map(([key, edit]) => [key, edit.value])),
+  });
 
-  const persist = async (overwrite: boolean) => {
-    const sent = state.weeks;
-    const sentKeys = [...dirty];
-    const result = await repository.save(sent, { overwrite, dirtyWeeks: sentKeys });
-    if (result.ok) {
-      // Una semana reeditada mientras se guardaba sigue pendiente.
-      for (const key of sentKeys) if (state.weeks[key] === sent[key]) dirty.delete(key);
-      emit({
-        ...state,
-        weeks: withDirty(result.weeks),
-        save: "saved",
-        blocked: false,
-        warning: "",
-        migrated: false,
-      });
-    } else if (result.reason === "blocked") {
-      emit({ ...state, blocked: true });
-    } else if (result.reason === "backup-failed") {
-      emit({ ...state, blocked: true, save: "failed", warning: WARNING_BACKUP_FAILED });
-    } else {
-      emit({ ...state, save: "failed" });
-    }
-  };
+  // Una cola por visita. Una petición en vuelo nunca retira ediciones de la siguiente visita.
+  function enqueue(save: boolean, overwrite = false) {
+    const visit = generation;
+    const valid = () => visit === generation && current();
+    async function run() {
+      if (!valid()) return;
+      const before = watchLocalStorage && access ? window.localStorage.getItem(STORAGE_KEY) : null;
+      const loaded = await repository.load();
+      if (!valid()) return;
+      if (loaded.unavailable || (loaded.empty && loaded.warning)) {
+        emit({ ...state, ready: state.ready || watchLocalStorage, warning: loaded.warning, offline: true, save: dirty.size ? "failed" : state.save });
+        return;
+      }
 
-  /** Lee el repositorio: al arrancar y cada vez que otra pestaña cambia lo guardado. */
-  const sync = async () => {
-    const loaded = await repository.load();
-    if (loaded.unavailable) {
-      // No se ha podido leer: se conserva lo que hubiera en pantalla. Si era la primera lectura,
-      // el almacén sigue sin estar listo y no se puede editar a ciegas sobre datos no vistos.
-      emit({ ...state, warning: loaded.warning, offline: true });
-      return;
+      let conflict = false;
+      for (const [key, edit] of dirty) {
+        const actual = loaded.weeks[key];
+        if (!loaded.corrupt && same(actual, edit.value)) dirty.delete(key);
+        else if (!same(actual, edit.base)) conflict = true;
+      }
+      remember();
+      if (conflict || (overwrite && (!loaded.corrupt || before !== original))) {
+        emit({ ...state, ready: true, weeks: withDirty(loaded.weeks), conflict: true, save: "failed",
+          warning: "La semana ha cambiado en otra pestaña. Tu edición sigue aquí y la otra versión se conserva sin cambios." });
+        return;
+      }
+      original = before;
+      const weeks = withDirty(loaded.weeks);
+      const next: TrainingState = {
+        ...state, ready: true, weeks, warning: loaded.warning, blocked: loaded.corrupt,
+        firstVisit: loaded.empty && !dirty.size, migrated: loaded.migrated, offline: false, conflict: false,
+      };
+      if ((!save && access) || (!dirty.size && !overwrite) || (loaded.corrupt && !overwrite)) {
+        emit({ ...next, save: dirty.size ? "failed" : state.pending ? "saved" : state.save });
+        return;
+      }
+      const sent = new Map(dirty);
+      const result = await repository.save(weeks, { dirtyWeeks: [...sent.keys()], overwrite });
+      if (!valid()) return;
+      if (result.ok) {
+        for (const [key, edit] of sent) {
+          const newer = dirty.get(key);
+          if (newer === edit) dirty.delete(key);
+          else if (newer) dirty.set(key, { ...newer, base: edit.value });
+        }
+        remember();
+        emit({ ...next, weeks: withDirty(result.weeks), blocked: false, warning: "", migrated: false,
+          save: dirty.size ? "idle" : "saved" });
+      } else {
+        emit({ ...state, save: "failed", blocked: result.reason !== "unavailable",
+          warning: result.reason === "backup-failed" ? WARNING_BACKUP_FAILED : state.warning });
+      }
     }
-    emit({
-      ...state,
-      ready: true,
-      weeks: withDirty(loaded.weeks),
-      warning: loaded.warning,
-      migrated: loaded.migrated,
-      blocked: loaded.corrupt,
-      firstVisit: loaded.empty && dirty.size === 0,
-      offline: false,
+    queue = queue.then(() => {
+      if (!valid()) return;
+      return access && save ? exclusive("weeks", run) : run();
+    }).catch(() => {
+      if (valid()) emit({ ...state, offline: true, save: "failed",
+        warning: "No se pudo acceder al almacenamiento de forma segura. Los cambios siguen en esta pantalla." });
     });
-    // Si otra pestaña ha dejado sano lo guardado, lo pendiente de aquí ya se puede fusionar.
-    if (!loaded.corrupt && dirty.size > 0) void persist(false);
-  };
+    return queue;
+  }
 
   const onStorage = (event: Event) => {
-    if (!watchLocalStorage) return;
     const { key } = event as StorageEvent;
-    if (key === STORAGE_KEY || key === null) void sync(); // `null`: se vació todo el almacenamiento
+    if (watchLocalStorage && (key === STORAGE_KEY || key === null)) void enqueue(false);
   };
-
-  /** Vuelve la conexión: se reintenta la lectura fallida o el guardado que quedó pendiente. */
   const onOnline = () => {
-    if (state.offline) void sync();
-    else if (state.ready && !state.blocked && dirty.size > 0) void persist(false);
+    if (!state.conflict && (state.offline || dirty.size)) void enqueue(dirty.size > 0);
   };
-
   return {
     subscribe(listener) {
-      if (listeners.size === 0) {
-        // Primera lectura, o puesta al día de lo que cambió mientras nadie escuchaba.
+      if (!listeners.size) {
+        if (access) dirty = new Map(suspended.get(access.scope));
         events?.addEventListener("storage", onStorage);
         events?.addEventListener("online", onOnline);
-        void sync();
+        void enqueue(false);
       }
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
-        if (listeners.size === 0) {
+        if (!listeners.size) {
+          generation++;
           events?.removeEventListener("storage", onStorage);
           events?.removeEventListener("online", onOnline);
         }
@@ -161,15 +191,17 @@ export function createTrainingStore(
     },
     getSnapshot: () => state,
     getServerSnapshot: () => INITIAL_STATE,
-    setWeek(weekKey, week) {
-      if (!state.ready) return;
-      dirty.add(weekKey);
-      emit({ ...state, weeks: { ...state.weeks, [weekKey]: week }, firstVisit: false });
-      if (!state.blocked) void persist(false);
+    async setWeek(key, value) {
+      if (!state.ready || (access && state.offline) || state.conflict || !current() || !listeners.size) return false;
+      const prior = dirty.get(key);
+      dirty.set(key, { base: prior ? prior.base : state.weeks[key], value });
+      remember();
+      emit({ ...state, weeks: { ...state.weeks, [key]: value }, firstVisit: false, save: "idle" });
+      if (!state.blocked) await enqueue(true);
+      return current() && !dirty.has(key);
     },
-    async confirmOverwrite() {
-      if (state.ready) await persist(true);
-    },
-    reload: sync,
+    confirmOverwrite: () => state.ready && state.blocked ? enqueue(true, true) : Promise.resolve(),
+    refresh: () => enqueue(false),
+    reload: () => enqueue(dirty.size > 0 && !state.conflict),
   };
 }

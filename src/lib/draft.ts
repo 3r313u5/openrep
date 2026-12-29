@@ -1,16 +1,10 @@
-/**
- * OpenRep · borrador local de la sesión en curso.
- *
- * Lo que se está preparando en «Sesión rápida» (bloque elegido y reparto retocado) se guarda
- * solo en el navegador, para que una recarga, un corte de cobertura o cerrar la pestaña sin
- * querer no lo pierdan. No forma parte de los datos de entrenamiento: vive en otra clave y,
- * a diferencia de ellos, un borrador que no se puede leer simplemente se ignora.
- */
-
+import type { DraftScope } from "./live-session.ts";
+import { exclusive } from "./training-store.ts";
 import { MUSCLES, SESSION_PRESETS, VOLUME_STEP, numeric } from "./training-model.ts";
 import type { MuscleId, SessionPlan } from "./training-model.ts";
 
-export const DRAFT_KEY = "openrep.draft.v1";
+export const LEGACY_DRAFT_KEY = "openrep.draft.v1";
+export const draftKey = (scope: DraftScope) => "openrep.draft.v2:" + scope;
 const DRAFT_VERSION = 1;
 
 /** Tope por grupo en una sola sesión: suficiente para cualquier reparto realista. */
@@ -23,7 +17,7 @@ export interface SessionDraft {
   plan: SessionPlan;
 }
 
-export type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+export type DraftStorage = Pick<Storage, "getItem" | "setItem">;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -50,37 +44,51 @@ export function parseDraft(raw: unknown): SessionDraft | null {
   return { presetId: preset.id, plan };
 }
 
-/** Lee el borrador guardado. `null` si no hay, no se puede leer o no es válido. Nunca escribe. */
-export function loadDraft(storage: DraftStorage | null | undefined): SessionDraft | null {
-  try {
-    const text = storage?.getItem(DRAFT_KEY);
-    return text ? parseDraft(JSON.parse(text)) : null;
-  } catch {
-    return null;
+export type DraftSnapshot = { revision: number; draft: SessionDraft | null };
+const unreadable = "No se puede leer el borrador. El original sigue intacto.";
+
+export function readQuick(storage: DraftStorage | null, scope: DraftScope): DraftSnapshot {
+  if (!storage) throw new Error(unreadable);
+  const raw = storage.getItem(draftKey(scope));
+  if (raw === null) return { revision: 0, draft: null };
+  const entry: unknown = JSON.parse(raw);
+  if (!isRecord(entry) || entry.version !== 2 || entry.scope !== scope ||
+      typeof entry.revision !== "number" || !Number.isSafeInteger(entry.revision) || entry.revision < 1) {
+    throw new Error(unreadable);
   }
+  const draft = parseDraft(entry.draft);
+  if (entry.draft !== null && !draft) throw new Error(unreadable);
+  return { revision: entry.revision, draft };
 }
 
-/** Guarda el borrador. Devuelve `false` si no es válido o el navegador no deja escribir. */
-export function saveDraft(storage: DraftStorage | null | undefined, draft: SessionDraft): boolean {
-  const clean = parseDraft({ version: DRAFT_VERSION, ...draft });
-  if (!storage || clean === null) return false;
-  try {
-    storage.setItem(DRAFT_KEY, JSON.stringify({ version: DRAFT_VERSION, ...clean }));
-    return true;
-  } catch {
-    return false;
-  }
+export function readLegacy(storage: DraftStorage | null) {
+  if (!storage) throw new Error(unreadable);
+  const raw = storage.getItem(LEGACY_DRAFT_KEY);
+  if (raw === null) return null;
+  const draft = parseDraft(JSON.parse(raw));
+  if (!draft) throw new Error(unreadable);
+  return draft;
 }
 
-/** Borra el borrador (sesión registrada o descartada). */
-export function clearDraft(storage: DraftStorage | null | undefined): boolean {
-  try {
-    if (!storage) return false;
-    storage.removeItem(DRAFT_KEY);
-    return true;
-  } catch {
-    return false;
-  }
+/** Una revisión vacía tras descartar impide que una pestaña atrasada restaure el original. */
+export function writeQuick(
+  storage: DraftStorage | null, scope: DraftScope, revision: number, draft: SessionDraft | null,
+  current: () => boolean, recover = false,
+) {
+  return exclusive("quick", async () => {
+    if (!current() || !storage) throw new Error(unreadable);
+    const previous = readQuick(storage, scope);
+    if (previous.revision !== revision) throw new Error("Otra pestaña ha cambiado el borrador.");
+    const clean = draft && parseDraft({ ...draft, version: DRAFT_VERSION });
+    if (recover && (scope !== "local" || revision !== 0 || !draft ||
+        JSON.stringify(readLegacy(storage)) !== JSON.stringify(clean))) throw new Error(unreadable);
+    if (draft && !clean) throw new Error(unreadable);
+    const raw = JSON.stringify({ version: 2, scope, revision: revision + 1,
+      draft: clean && { ...clean, version: DRAFT_VERSION } });
+    storage.setItem(draftKey(scope), raw);
+    if (storage.getItem(draftKey(scope)) !== raw) throw new Error(unreadable);
+    return revision + 1;
+  });
 }
 
 /** `localStorage` del navegador, o `null` si no existe o está bloqueado. */
