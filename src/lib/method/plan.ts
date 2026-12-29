@@ -251,7 +251,7 @@ export function recommendPlan(input: PlanRequest): Recommendation {
       if (priority) local.add(beginner ? "volume.beginnerBands" : "volume.weeklySets");
       const timeBased = id === "plancha";
       const reps = wantsStrength ? midpoint(strength.reps) : midpoint(hypertrophy.usualReps);
-      const rir = beginner || habitual || timeBased ? null : RULES["rir.advancedTarget"].value.max;
+      const rir = beginner || timeBased ? null : RULES["rir.advancedTarget"].value.max;
       if (rir !== null) local.add("rir.advancedTarget");
       const load = planLoad(exercise, input, references, reps, rir, goal, unmet);
       if (load.referenceId) {

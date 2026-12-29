@@ -59,6 +59,9 @@ test("T-01 · el perfil principiante prepara días editables sin carga ni RIR y 
   const noRef = recommendPlan(withAnswers({ references: { state: "answered", value: ["inexistente"] } }));
   assert.ok(noRef.unmet.some(s => s.includes("referencia")));
   assert.ok(noRef.draft.days[0].slots.every(s => s.target.weightKg === null));
+  const habitual = recommendPlan(withAnswers({ goals: { state: "answered", value: ["habit"] } }));
+  assert.ok(habitual.draft.days[0].slots.some(s => s.kind === "work" && s.target.rir === 2));
+  assert.ok(habitual.draft.days[0].slots.every(s => s.target.weightKg === null));
 });
 
 test("T-02 · día en blanco, copiar, mover, quitar, aceptar y empezar sin mutar el original", () => {
@@ -164,6 +167,11 @@ test("45 minutos, alternativa a 25 y caso imposible incluso con básicos", () =>
   assert.equal(acceptDraft(short.draft, 0, at, { timing: { ...timing, openRestSec: 45 } }), null);
   const impossible = recommendPlan({ ...reduced, timing: { ...timing, warmupSec: 1800 } });
   assert.equal(impossible.shorter, null);
+  const noMinutes = recommendPlan(withAnswers({
+    time: { state: "answered", value: { declaredMinutes: 15, changingRoomMinutes: 15 } },
+  }));
+  assert.equal(noMinutes.fit, "over");
+  assert.equal(noMinutes.usefulMinutes, 0);
   assert.equal(impossible.feasible, false);
   assert.ok(impossible.unmet.some(s => s.includes("Ni los básicos")));
   assert.equal(recommendPlan(withAnswers({ time: { state: "answered", value: { declaredMinutes: 1, changingRoomMinutes: 0 } },

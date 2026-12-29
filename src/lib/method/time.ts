@@ -41,7 +41,8 @@ export function dayTiming(day: PlanDay, budget: TimeBudget | null, timing: Perso
   const minimumSec = Object.values(parts).reduce((sum, n) => sum + n, 0);
   const minutes = budget && usefulMinutes(budget);
   const marginSec = minutes === null ? null : minutes * 60 - minimumSec;
-  const over = marginSec !== null ? marginSec < 0 : budget !== null && minimumSec > budget.declaredMinutes * 60;
+  const over = marginSec !== null ? marginSec < 0 || (marginSec === 0 &&
+    (missing.has("workSetSec") || missing.has("warmupSetSec"))) : budget !== null && minimumSec > budget.declaredMinutes * 60;
   const fit = over ? "over" : missing.size || minutes === null ? "unknown" : "fits";
   return {
     parts, minimumSec, estimatedSec: missing.size ? null : minimumSec, missing: [...missing],
