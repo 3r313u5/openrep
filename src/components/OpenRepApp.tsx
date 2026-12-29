@@ -46,6 +46,7 @@ import { WeekBar } from "./WeekBar";
 import { Welcome } from "./Welcome";
 import { SessionHistory } from "./live/SessionHistory";
 import { useNavigation } from "./navigation/useNavigation";
+import { MethodContext } from "./navigation/MethodContext";
 import { workspace } from "./navigation/workspace";
 import { isCurrent, useSession, type Session } from "./use-session";
 
@@ -82,11 +83,12 @@ export function OpenRepApp({ version }: { version: string }) {
 
 function Workspace({ version, session }: { version: string; session: Session }) {
   const { user } = session;
-  const [{ store, scope, controller, actions, inspectWeek, volatile }] = useState(() => workspace(session));
+  const [{ store, scope, controller, actions, inspectWeek, method, volatile }] = useState(() => workspace(session));
   const sessionTaps = useSessionTaps();
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
   const live = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot);
-  const { view, target, go } = useNavigation(live.draft?.id);
+  const methodState = useSyncExternalStore(method.subscribe, method.getSnapshot, method.getServerSnapshot);
+  const { view, target, go } = useNavigation(methodState.active?.draft.start.sessionId ?? live.draft?.id);
   const [editing, setEditing] = useState<{ id: string; sets: number } | null>(null);
   const [quickPending, setQuickPending] = useState(() => hasPendingQuick(scope));
   const [email, setEmail] = useState("");
@@ -257,6 +259,8 @@ function Workspace({ version, session }: { version: string; session: Session }) 
                 : { text: `Datos de ${place}`, tone: "soft" };
 
   return (
+    <MethodContext.Provider value={{ client: method, state: methodState, view, target,
+      go: (next, anchor) => { if (method.current()) go(next, anchor); } }}>
     <div className="workspace mx-auto w-full max-w-6xl px-3 pb-16 pt-3 sm:px-6 sm:pt-5"
       onClick={event => {
         if (event.target instanceof Element && event.target.closest('a[href="#inicio"]')) {
@@ -485,5 +489,6 @@ function Workspace({ version, session }: { version: string; session: Session }) 
         {announcement}
       </p>
     </div>
+    </MethodContext.Provider>
   );
 }

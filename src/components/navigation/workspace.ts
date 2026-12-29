@@ -1,7 +1,8 @@
 import { createApiRepository } from "@/lib/api-repository";
 import { createLiveController } from "@/lib/live-controller";
-import { browserLiveStorage, readDraft } from "@/lib/live-draft";
+import { browserLiveStorage, draftKey, readDraft } from "@/lib/live-draft";
 import { canonicalSession, type DraftScope } from "@/lib/live-session";
+import { createMethodClient } from "@/lib/method-client/client";
 import { createApiSessionRepository } from "@/lib/session-api-repository";
 import { createLocalSessionRepository, failure } from "@/lib/session-repository";
 import { browserStorage, createLocalStorageRepository } from "@/lib/storage";
@@ -81,5 +82,9 @@ export function workspace(access: Session) {
   // Una baja puede invalidar incluso un 401 de una comprobación anterior.
   const inspectWeek = (monday: string, valid: () => boolean) =>
     (local ? repository : createApiSessionRepository(accountRequest(access, valid))).loadWeek(monday);
-  return { store, controller, actions, inspectWeek, scope, volatile: !storage };
+  const method = createMethodClient({
+    owner: scope, generation: access.generation, current, zone: access.user?.defaultZone,
+    legacyBlocked: () => !scopedStorage || scopedStorage.getItem(draftKey(scope)) !== null,
+  });
+  return { store, controller, actions, inspectWeek, method, scope, volatile: !storage };
 }
