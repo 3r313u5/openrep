@@ -27,6 +27,8 @@ export interface ActiveSession {
   rev: Rev;
   draft: MethodDraft;
   selection: Selection | null;
+  /** Solo para el descanso sin duración. Un null persistido nunca vuelve a abrirlo. */
+  openRestAfter: string | null;
 }
 
 export type Start = { plan: PlanVersion; occurrence: Occurrence } | { plan?: never; occurrence?: never };
@@ -39,6 +41,7 @@ export type Edit =
   | { type: "propose"; id: string; proposal: SetFigures }
   | { type: "postpone" | "undo"; id: string }
   | { type: "register"; id: string; rirVisible: boolean }
+  | { type: "correct"; id: string; adjustment: PositionAdjustment; rirVisible: boolean }
   | { type: "answer"; id: string; perceived: RirPerception }
   | { type: "extendRest" | "finishRest" };
 

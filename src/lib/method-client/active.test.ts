@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { addPosition, adjustPosition, registerSet, startSession } from "../method/session.ts";
-import { freeze } from "./active.ts";
+import { correctActiveSet, freeze } from "./active.ts";
 import type { ActiveSession } from "./types.ts";
 
 const startedAt = "2026-12-29T22:58:00Z";
@@ -11,8 +11,18 @@ function active(): ActiveSession {
   const draft = startSession({ sessionId: "cafecafe-0000-4000-8000-000000000001", startedAt });
   const first = addPosition(draft, { slotId: "p1", ordinal: 1, kind: "work", variant: "press_banca",
     unit: "reps", loadMode: "total", target: { weightKg: 0, reps: 10, seconds: null, rir: 2, restSec: 60 } });
-  return { draft: first, rev: 1, selection: null };
+  return { draft: first, rev: 1, selection: null, openRestAfter: null };
 }
+
+test("corregir sin editar RIR conserva el visible, la hora y el descanso sin tocar el original", () => {
+  const draft = registerSet(adjustPosition(active().draft, "p1", { rir: "1" }), "p1", at, true);
+  const edit = { type: "correct", id: "p1", adjustment: { weightKg: "62,5" }, rirVisible: false } as const;
+  const next = correctActiveSet(draft, edit);
+  assert.deepEqual(next.positions[0].done, { ...draft.positions[0].done, weightKg: 62.5 });
+  assert.deepEqual(next.rest, draft.rest);
+  assert.throws(() => correctActiveSet(draft, { ...edit, adjustment: { weightKg: "62," } }));
+  assert.equal(draft.positions[0].done?.weightKg, 0);
+});
 
 test("un cierre parcial no acepta texto sin registrar ni lo convierte en confirmación", () => {
   const saved = active();

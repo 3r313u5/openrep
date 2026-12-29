@@ -26,6 +26,9 @@ export async function activeSession(rows: RowsForOwner): Promise<ActiveSession |
   const { start, positions, rest } = active.draft;
   ensure(validInstant(start.startedAt) && Array.isArray(positions) && (!rest ||
     (validInstant(rest.endsAt) && positions.some(p => p.positionId === rest.afterPositionId && p.done))), "blocked");
+  active.openRestAfter ??= null;
+  ensure(active.openRestAfter === null || (!rest && positions.some(p =>
+    p.positionId === active.openRestAfter && p.done && p.target?.restSec == null)), "blocked");
   select(active, active.selection);
   const own = (r?: Reservation) => r?.sessionId === start.sessionId && r.phase === "active" && r.opId === null;
   ensure(own(await rows.get("session", start.sessionId)), "blocked");
@@ -76,7 +79,24 @@ export async function beginSession(rows: RowsForOwner, access: Access, input: St
   const draft = plan ? startOccurrence(occurrence, plan, start) : startSession(start);
   const first = draft.positions[0];
   await reserve(rows, draft.start, "active", null);
-  return persist(rows, { rev: 0, draft, selection: first ? { positionId: first.positionId } : null });
+  return persist(rows, { rev: 0, draft, selection: first ? { positionId: first.positionId } : null, openRestAfter: null });
+}
+
+/** Composición en memoria. Solo la serie corregida pasa al borrador que se persiste. */
+export function correctActiveSet(draft: ActiveSession["draft"], action: Extract<Edit, { type: "correct" }>) {
+  const { id, adjustment, rirVisible } = action;
+  const prior = draft.positions.find(p => p.positionId === id);
+  ensure(prior?.done && prior.done.source === "tap" && adjustment && Object.keys(adjustment).length);
+  const undone = undoSet(draft, id);
+  const original = undone.positions.find(p => p.positionId === id)?.adjustment;
+  const keepRir = !Object.hasOwn(adjustment, "rir");
+  const edited = adjustPosition(undone, id, { ...original, ...adjustment });
+  const registered = registerSet(edited, id, prior.done.completedAt, rirVisible || keepRir);
+  const done = registered.positions.find(p => p.positionId === id)?.done;
+  ensure(done);
+  const corrected = { ...prior, done: { ...done, rev: prior.done.rev, v1Index: prior.done.v1Index,
+    rirSource: keepRir ? prior.done.rirSource : done.rirSource } };
+  return { ...draft, positions: draft.positions.map(p => p === prior ? corrected : p) };
 }
 
 /** La vista entrega la revisión que mostró. La transición parte siempre de la copia transaccional. */
@@ -100,17 +120,23 @@ export async function changeSession(rows: RowsForOwner, expected: ActiveSession,
     case "propose": active.draft = proposePosition(draft, action.id, action.proposal); break;
     case "register": {
       active.draft = registerSet(draft, action.id, now, action.rirVisible);
+      active.openRestAfter = active.draft.rest ? null : action.id;
       const next = nextAction(active.draft, action.id);
       select(active, { positionId: next.action === "register" ? next.positionId : action.id });
       break;
     }
+    case "correct": active.draft = correctActiveSet(draft, action); break;
     case "undo":
       active.draft = undoSet(draft, action.id);
+      if (active.openRestAfter === action.id) active.openRestAfter = null;
       select(active, { positionId: action.id });
       break;
     case "answer": active.draft = answerRir(draft, action.id, action.perceived); break;
     case "extendRest": active.draft = extendRest(draft, now); break;
-    case "finishRest": active.draft = finishRest(draft); break;
+    case "finishRest":
+      active.draft = finishRest(draft);
+      active.openRestAfter = null;
+      break;
     default: throw new RangeError();
   }
   return persist(rows, active);
