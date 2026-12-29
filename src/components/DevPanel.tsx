@@ -9,7 +9,7 @@ import { weekRangeLabel } from "@/lib/training-model";
 
 import { errorText } from "./AccountPanel";
 import { Modal } from "./Modal";
-import { ApiError, api } from "./use-session";
+import { ApiError, accountRequest, getSession } from "./use-session";
 
 interface DevUser {
   id: string;
@@ -66,6 +66,7 @@ function Health({ name, state }: { name: string; state: { ok: boolean; mode: str
  * ocultar el panel en la interfaz no es la protección.
  */
 export function DevPanel({ selfId, onClose }: { selfId: string; onClose: () => void }) {
+  const [api] = useState(() => accountRequest(getSession()));
   const [data, setData] = useState<Overview | null>(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -88,7 +89,7 @@ export function DevPanel({ selfId, onClose }: { selfId: string; onClose: () => v
     return () => {
       active = false;
     };
-  }, []);
+  }, [api]);
 
   /** Ejecuta una operación y recarga siempre el panel, para enseñar el estado real. */
   async function run(operation: () => Promise<string>) {

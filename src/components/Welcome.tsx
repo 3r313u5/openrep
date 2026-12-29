@@ -1,76 +1,49 @@
 "use client";
 
-import { useLayoutEffect, useRef } from "react";
-import type { MouseEventHandler, RefObject } from "react";
-import { ArrowRight } from "lucide-react";
-
+import { useLayoutEffect, useRef, useState } from "react";
+import { AccountPanel, type AuthMode } from "./AccountPanel";
 import { Brand } from "./Header";
 import { ThemeToggle } from "./ThemeToggle";
+import { enterGuest, reidentify, type Session } from "./use-session";
 
-const SEEN = "openrep.welcome.v1";
+const titles = {
+  loading: "Comprobando tu acceso",
+  access: "Entrena con un plan que puedes cambiar",
+  error: "No hemos podido comprobar tu cuenta",
+  expired: "Vuelve a entrar para continuar",
+  outdated: "Hay una versión nueva. Actualiza para continuar",
+} as const;
 
-interface WelcomeProps {
-  dialog: RefObject<HTMLDialogElement | null>;
-  onEntry: MouseEventHandler<HTMLButtonElement>;
-  ready: boolean;
-  resume: boolean;
-}
-
-/** Solo decide la apertura automática una vez, después de leer el borrador de la cuenta actual. */
-export function Welcome({ dialog, onEntry, ready, resume }: WelcomeProps) {
-  const checked = useRef(false);
-
-  useLayoutEffect(() => {
-    if (!ready || checked.current) return;
-    checked.current = true;
-    try {
-      if (location.hash || location.search || resume || localStorage.getItem(SEEN)) return;
-      dialog.current?.showModal();
-    } catch {
-      // Si no se puede recordar la elección, la portada queda disponible desde la marca.
-    }
-  }, [dialog, ready, resume]);
-
-  const dismiss = () => {
-    try {
-      localStorage.setItem(SEEN, "1");
-    } catch {
-      // El almacenamiento bloqueado nunca impide entrar.
-    }
-    dialog.current?.close();
-  };
-
+export function Welcome({ access }: { access: Session }) {
+  const [dialog, open] = useState<AuthMode | null>(null);
+  const [email, setEmail] = useState("");
+  const heading = useRef<HTMLHeadingElement>(null);
+  const { status } = access;
+  useLayoutEffect(() => { heading.current?.focus(); }, [status]);
+  if (status === "account" || status === "guest") return null;
   return (
-    <dialog
-      ref={dialog}
-      className="s2s-welcome"
-      aria-label="Set2Sweat"
-      onCancel={(event) => {
-        event.preventDefault();
-        dismiss();
-      }}
-    >
-      <div className="s2s-opening">
-        <div className="s2s-theme"><ThemeToggle /></div>
-        <div className="s2s-identity">
-          <Brand stacked />
-          <p lang="en">All set? Let’s sweat.</p>
-        </div>
-        <button
-          type="button"
-          className="s2s-enter"
-          disabled={!ready}
-          onClick={(event) => {
-            onEntry(event);
-            dismiss();
-            const training = document.getElementById("entrenamiento");
-            training?.focus({ preventScroll: true });
-            training?.scrollIntoView();
-          }}
-        >
-          Ver entrenamiento <ArrowRight aria-hidden />
-        </button>
+    <main id="inicio" className="access-page">
+      <div className="justify-self-end"><ThemeToggle /></div>
+      <div className="access-intro">
+        <Brand stacked />
+        <h1 ref={heading} data-view-title tabIndex={-1}>{titles[status]}</h1>
       </div>
-    </dialog>
+      <div className="grid gap-3">
+        {status === "outdated" ? (
+          <button type="button" className="btn btn-primary" onClick={() => location.reload()}>Actualizar la página</button>
+        ) : <>
+          {status === "access" && <button type="button" className="btn" onClick={() => open("register")}>Crear cuenta</button>}
+          <button type="button" className="btn" aria-describedby="guest-info" onClick={enterGuest}>Entrar como invitado</button>
+          <p id="guest-info" className="text-center text-sm text-fg-soft">Tus datos se quedan en este navegador</p>
+          {status === "error" && <button type="button" className="btn btn-primary" onClick={reidentify}>Reintentar</button>}
+          {(status === "access" || status === "expired") &&
+            <button type="button" className="btn btn-primary" onClick={() => open("login")}>
+              {status === "expired" ? "Volver a entrar" : "Iniciar sesión"}
+            </button>}
+        </>}
+      </div>
+      {dialog && <AccountPanel access={access} initialMode={dialog} email={email} onEmail={setEmail}
+        onClose={() => open(null)} />}
+    </main>
   );
 }

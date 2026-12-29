@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef } from "react";
+import { useEffectEvent, useLayoutEffect, useId, useRef } from "react";
 import type { ReactNode } from "react";
 import { X } from "lucide-react";
 
@@ -24,18 +24,40 @@ export function Modal({ title, eyebrow, wide, actions, onClose, children }: Moda
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
-  useEffect(() => {
+  const cancel = useEffectEvent(onClose);
+  useLayoutEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
     const trigger = document.activeElement;
+    const modal = crypto.randomUUID();
+    // El efecto puede repetirse en modo estricto. Solo registra la apertura que siga montada.
+    queueMicrotask(() => {
+      if (dialog.open && dialog.dataset.layer === modal) history.pushState({ visit: history.state?.visit, modal }, "");
+    });
+    dialog.dataset.layer = modal;
+    const back = (event: PopStateEvent) => {
+      if (event.state?.modal !== modal && dialog.open) cancel();
+    };
+    window.addEventListener("popstate", back);
     dialog.showModal();
-    // El navegador enfoca el primer control (el botón de cerrar); un formulario prefiere su campo.
-    dialog.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+
     return () => {
+      window.removeEventListener("popstate", back);
       dialog.close();
-      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
+      queueMicrotask(() => {
+        if (history.state?.modal === modal && !document.querySelector("dialog[open]")) history.back();
+      });
+      const fallback = document.querySelector<HTMLElement>("[data-view-title]");
+      if (trigger instanceof HTMLElement && trigger.isConnected && trigger !== document.body) trigger.focus();
+      else fallback?.focus();
     };
   }, []);
+
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    const target = dialog?.querySelector<HTMLElement>("[data-autofocus]") ?? dialog?.querySelector("h2");
+    target?.focus();
+  }, [title]);
 
   return (
     <dialog
@@ -56,7 +78,7 @@ export function Modal({ title, eyebrow, wide, actions, onClose, children }: Moda
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             {eyebrow && <p className="label">{eyebrow}</p>}
-            <h2 id={titleId} className={`text-xl font-semibold${eyebrow ? " mt-1" : ""}`}>
+            <h2 tabIndex={-1} id={titleId} className={`text-xl font-semibold${eyebrow ? " mt-1" : ""}`}>
               {title}
             </h2>
           </div>
