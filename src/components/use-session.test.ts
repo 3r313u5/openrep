@@ -113,3 +113,24 @@ test("T-CTA · invitado, alta e inicio explícitos, A → B → A, respuestas y 
   reply(18, 200, { minClient: 2, methodEnabled: false });
   assert.deepEqual(await capabilities, { minClient: 2, methodEnabled: false });
 });
+
+test("una baja invalida la lectura previa sin caducar la cuenta ni cancelar otras consultas", async t => {
+  const { calls, reply, restore } = intercept();
+  t.after(restore);
+  const login = signIn("ejemplo@prueba.invalid", "sintetico");
+  reply(0, 200, { user: { id: "A" } });
+  await login;
+  const access = getSession();
+  let valid = true;
+  const inspect = accountRequest(access, () => valid);
+  const previous = inspect("/api/sessions?week=2026-12-28");
+  const other = accountRequest(access)("/api/sessions?week=2026-12-21");
+  valid = false;
+  reply(1, 401, { error: "Consulta obsoleta" });
+  await assert.rejects(previous, { code: "stale" });
+  assert.equal(getSession(), access);
+  reply(2, 200, { sessions: [] });
+  assert.deepEqual(await other, { sessions: [] });
+  await assert.rejects(inspect("/api/sessions?week=2026-12-28"), { code: "stale" });
+  assert.equal(calls.length, 3);
+});

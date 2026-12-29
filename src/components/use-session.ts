@@ -101,14 +101,14 @@ async function request<T>(
 }
 
 /** La petición queda ligada a la visita que creó el repositorio, incluso en A → B → A. */
-export function accountRequest(access: Session): ApiRequest {
+export function accountRequest(access: Session, readIsCurrent: () => boolean = () => true): ApiRequest {
   const reads = new Map<string, number>();
   return <T,>(path: string, init?: RequestOptions) => {
     if (init?.body !== undefined || (init?.method && init.method !== "GET")) return request<T>(access, path, init);
     const channel = path.split("?")[0];
     const sequence = (reads.get(channel) ?? 0) + 1;
     reads.set(channel, sequence);
-    return request<T>(access, path, init, access.user?.id, () => reads.get(channel) === sequence);
+    return request<T>(access, path, init, access.user?.id, () => reads.get(channel) === sequence && readIsCurrent());
   };
 }
 
