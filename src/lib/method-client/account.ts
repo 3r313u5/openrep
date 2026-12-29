@@ -75,6 +75,7 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
     return write(async rows => {
       const current = await match(rows, item.view);
       const state = current.receipt ? "acknowledged" : conflict ? "conflict" : rejected ? "rejected" : "uncertain";
+      if (state === "conflict" && current.view.frozen?.start.occurrenceId) await rows.invalidateAgenda();
       if (rejected) await rows.remove("inflight", resourceKey(current.envelope));
       return (await store(rows, current, { state, failure })).view;
     });
@@ -84,6 +85,9 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
     const saved = await write(async rows => {
       const pending = await match(rows, item.view);
       const key = resourceKey(pending.envelope);
+      if (pending.envelope.kind === "POST /plans/{planId}/versions" ||
+          pending.envelope.kind === "POST /plans/{planId}/decisions" ||
+          pending.view.frozen?.start.occurrenceId) await rows.invalidateAgenda();
       if (!await rows.get("floor", key)) {
         await rows.put("counter", (await rows.get("counter", "cut") ?? 0) + 1, "cut");
       }

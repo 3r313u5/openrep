@@ -1,12 +1,12 @@
 import type {
-  AnyOperationEnvelope, Measure, Occurrence, PlanProposal, PlanVersion, ResourceRead, SessionRead,
+  AnyOperationEnvelope, CurrentPlanRead, Measure, PlanProposal, PlanVersion, ResourceRead, SessionRead,
   StrengthReference,
 } from "../method/contracts.ts";
 import { PROPOSAL_DECISIONS } from "../method/contracts.ts";
-import { prepareOccurrence } from "../method/session.ts";
 import { validateOperationData, validateSessionRead, validInstant } from "../method/validation.ts";
 import { weekFromInput } from "../training-model.ts";
 import { observedDocument, observeSession } from "./observed.ts";
+import { requireCalendar, withReservations } from "./schedule.ts";
 import { attempt, ensure, transaction, type RowsForOwner } from "./storage.ts";
 import { natural, object, resourceKey, ROOT, segment, sessionKey, word, type Fence, type Transport } from "./transport.ts";
 import type { Access, CurrentPlan, Habit, HistoryQuery, MethodRecords, Page, Period } from "./types.ts";
@@ -17,24 +17,6 @@ function planVersion(x: unknown): x is PlanVersion {
   return object(plan) && word(plan.planId) && natural(plan.version) && plan.version > 0 &&
     natural(parentVersion) && parentVersion < plan.version && validInstant(acceptedAt) &&
     validateOperationData("PUT /plans/{planId}/draft", { ...content, planId: plan.planId, baseVersion: parentVersion });
-}
-
-export function calendar(doc: Record<string, unknown>): CurrentPlan {
-  const { rev, data, occurrences } = doc;
-  ensure(natural(rev) && Array.isArray(occurrences), "blocked");
-  if (data === null) {
-    ensure(rev === 0 && !occurrences.length, "blocked");
-    return { rev, data, occurrences: [] };
-  }
-  ensure(rev > 0 && planVersion(data) && !doc.deleted, "blocked");
-  const ids = new Set<string>();
-  const entries = occurrences.map((o): Occurrence => {
-    ensure(object(o) && word(o.occurrenceId) && !ids.has(o.occurrenceId) && word(o.dayId) && word(o.date) &&
-      object(o.plan) && o.plan.planId === data.plan.planId && o.plan.version === data.plan.version, "blocked");
-    ids.add(o.occurrenceId);
-    return prepareOccurrence(o.occurrenceId, data, o.dayId, o.date);
-  });
-  return { rev, data, occurrences: entries };
 }
 
 function proposal(x: unknown): x is PlanProposal {
@@ -74,8 +56,11 @@ export function createReader(access: Access, port: Transport, changed: () => voi
     fence?: Fence, collection = false) {
     const n = (latest.get(key) ?? 0) + 1;
     latest.set(key, n);
-    const stamp = async (rows: RowsForOwner) => collection
-      ? await rows.get("counter", "cut") ?? 0 : (await rows.get("floor", key))?.rev ?? 0;
+    const stamp = async (rows: RowsForOwner) => {
+      if (collection) return await rows.get("counter", "cut") ?? 0;
+      const revision = (await rows.get("floor", key))?.rev ?? 0;
+      return key === "/plans/current" ? revision + ":" + (await rows.get("counter", "agenda") ?? 0) : revision;
+    };
     const start = await read(stamp);
     const valid = async () => latest.get(key) === n && (!fence || await fence()) && await read(stamp) === start;
     ensure(latest.get(key) === n, "stale");
@@ -111,13 +96,37 @@ export function createReader(access: Access, port: Transport, changed: () => voi
       return { rev, data };
     }, fence);
   }
-  function current(fence?: Fence) {
-    return get("/plans/current", "/plans/current", async (body, rows) => {
-      const plan = calendar(body);
-      await observedDocument(rows, "/plans/current", plan.rev, false);
-      await rows.put("current", plan);
-      return plan;
+  async function current(fence?: Fence): Promise<CurrentPlan> {
+    let invalidate = false;
+    const result = await get("/plans/current", "/plans/current", async (body, rows) => {
+      requireCalendar(body);
+      const doc: CurrentPlanRead = body;
+      const previous = await rows.get("current");
+      await observedDocument(rows, "/plans/current", doc.rev, false);
+      if (previous?.data && previous.rev === doc.rev) {
+        ensure(doc.data && previous.data.plan.planId === doc.data.plan.planId &&
+          previous.data.plan.version === doc.data.plan.version &&
+          previous.agenda.anchorDate === doc.agenda.anchorDate && previous.occurrences.every(o =>
+            doc.occurrences.some(n => n.occurrenceId === o.occurrenceId && n.dayId === o.dayId)), "stale");
+      }
+      for (const { occurrenceId, status } of doc.agenda?.states ?? []) {
+        const seen = await rows.get("consumed", occurrenceId);
+        ensure(!seen || (status !== "available" && (seen !== "voided" || status === "voided")), "stale");
+        if (status !== "available" && status !== seen) await rows.put("consumed", status, occurrenceId);
+      }
+      const projected = await withReservations(rows, doc);
+      // El orden de states no es información. Una relectura idéntica no se invalida a sí misma.
+      if (previous && (previous.rev !== doc.rev || previous.agenda?.states.some(s =>
+        !doc.agenda?.states.some(n => s.occurrenceId === n.occurrenceId && n.status === s.status)) ||
+        previous.occurrences.some(o => !doc.occurrences.some(n => o.occurrenceId === n.occurrenceId && o.date === n.date)))) {
+        await rows.invalidateAgenda();
+        invalidate = true;
+      }
+      await rows.put("current", doc);
+      return projected;
     }, fence);
+    if (invalidate) changed();
+    return result;
   }
   const session = async (id: string, fence?: Fence) => {
     const detail = await get(sessionKey(id), "/history?sessionId=" + segment(id), async (data, rows) => {

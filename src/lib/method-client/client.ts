@@ -9,7 +9,7 @@ import type { Access, MethodClient, MethodState, Operation, Task } from "./types
 
 const SIGNAL = "openrep.method.changed";
 const INITIAL: MethodState = {
-  status: "loading", guest: false, readable: false, writable: false,
+  status: "loading", agendaRevision: 0, guest: false, readable: false, writable: false,
   active: null, pending: [], summaries: [], preferences: DEFAULT_PREFERENCES,
 };
 
@@ -45,6 +45,7 @@ export function createMethodClient(access: Access): MethodClient {
     const turn = ++sequence;
     const result = await read(async rows => {
       const active = await activeSession(rows);
+      const agendaRevision = await rows.get("counter", "agenda") ?? 0;
       const preferences = await rows.get("preferences") ?? DEFAULT_PREFERENCES;
       const pending: Operation[] = [];
       const summaries: Operation[] = [];
@@ -61,7 +62,7 @@ export function createMethodClient(access: Access): MethodClient {
           if (view.current?.state === "completed") summaries.push(view);
         } else pending.push(view);
       }
-      return { active, pending, summaries: summaries.map(summary => ({ ...summary,
+      return { active, agendaRevision, pending, summaries: summaries.map(summary => ({ ...summary,
         inviteRir: awarded.has(summary.opId) && preferences.challenges && preferences.achievements && !preferences.practice,
       })), preferences };
     });
@@ -94,7 +95,7 @@ export function createMethodClient(access: Access): MethodClient {
     await reload();
     return value;
   });
-  const records = remote ? remote.records : guestRecords(read, write, now);
+  const records = remote ? remote.records : guestRecords(read, write, now, access.zone);
   const imports = remote ? methodImports(access, remote) : null;
 
   function invalidate() {
@@ -160,15 +161,31 @@ export function createMethodClient(access: Access): MethodClient {
       await reload();
     }),
     session: {
-      start: (input = {}) => write(rows => beginSession(rows, access, input, now())),
-      edit: (active, action) => write(async rows => {
-        await checkPrevious(rows, access);
-        return changeSession(rows, active, action, now());
-      }),
-      discard: active => write(async rows => {
-        await checkPrevious(rows, access);
-        return discardSession(rows, active);
-      }),
+      start: async (input = {}) => {
+        const requested = structuredClone(input);
+        const startedAt = now();
+        if (requested.plan && remote) {
+          const verified = await records.currentPlan();
+          if (!verified.ok) return verified;
+        }
+        return write(rows => beginSession(rows, access, requested, startedAt));
+      },
+      edit: (active, action) => {
+        const expected = structuredClone(active);
+        const edit = structuredClone(action);
+        const editedAt = now();
+        return write(async rows => {
+          await checkPrevious(rows, access);
+          return changeSession(rows, expected, edit, editedAt);
+        });
+      },
+      discard: active => {
+        const expected = structuredClone(active);
+        return write(async rows => {
+          await checkPrevious(rows, access);
+          return discardSession(rows, expected);
+        });
+      },
       close: async (active, options) => {
         if (remote) return remote.close(active, options);
         const reviewed = structuredClone(active);

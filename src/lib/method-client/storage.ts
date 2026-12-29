@@ -1,10 +1,10 @@
 import type {
-  AnyOperationEnvelope, Interview, Measure, MethodApiErrorCode, MethodProfile, OperationReceipt,
-  Owner, PlanDraft, PlanProposal, PlanVersion, ResourceRead, SessionPointer, StrengthReference,
+  AnyOperationEnvelope, CurrentPlanRead, Interview, Measure, MethodApiErrorCode, MethodProfile, OccurrenceStatus, OperationReceipt,
+  Owner, PlanAcceptance, PlanDraft, PlanProposal, PlanVersion, ResourceRead, SessionPointer, StrengthReference,
 } from "../method/contracts.ts";
 import type { SessionFacts } from "../method/history.ts";
 import type { PlanReview } from "../method/review.ts";
-import type { Access, ActiveSession, CurrentPlan, Failure, Operation, Preferences, Task } from "./types.ts";
+import type { Access, ActiveSession, Failure, Operation, Preferences, Task } from "./types.ts";
 
 export class ClientError extends Error {
   readonly failure: Failure;
@@ -56,6 +56,12 @@ export interface ImportLink {
   opId?: string;
 }
 
+interface Calendar {
+  blockId: string;
+  anchorDate: string;
+  entries: { dayId: string; cycle: number; occurrenceId: string }[];
+}
+
 interface Rows {
   active: ActiveSession;
   session: Reservation;
@@ -68,9 +74,13 @@ interface Rows {
   profile: ResourceRead<MethodProfile>;
   interview: ResourceRead<Interview>;
   draft: ResourceRead<PlanDraft>;
-  current: CurrentPlan;
-  calendar: { monday: string; entries: { dayId: string; cycle: number; occurrenceId: string }[] };
+  current: CurrentPlanRead;
+  calendar: Calendar;
+  pastCalendar: Calendar;
+  consumed: Exclude<OccurrenceStatus, "available">;
+  sessionOccurrence: string;
   version: ResourceRead<PlanVersion>;
+  acceptance: { view: Operation; baseRev: number; action: PlanAcceptance };
   proposal: ResourceRead<PlanProposal>;
   review: PlanReview;
   reference: ResourceRead<StrengthReference>;
@@ -140,6 +150,11 @@ export class RowsForOwner {
   }
   remove(table: Table, id = "") {
     return result(this.table.delete(this.key(table, id)));
+  }
+  async invalidateAgenda() {
+    const revision = (await this.get("counter", "agenda") ?? 0) + 1;
+    ensure(Number.isSafeInteger(revision), "blocked");
+    await this.put("counter", revision, "agenda");
   }
 }
 

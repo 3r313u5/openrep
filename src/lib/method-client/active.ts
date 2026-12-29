@@ -5,6 +5,7 @@ import {
   proposePosition, registerSet, reviewClosure, setPositionState, startOccurrence, startSession, substitutePosition, undoSet,
 } from "../method/session.ts";
 import { validInstant } from "../method/validation.ts";
+import { requireCalendar } from "./schedule.ts";
 import { ensure, type Reservation, type RowsForOwner } from "./storage.ts";
 import type { Access, ActiveSession, Close, Edit, Selection, Start } from "./types.ts";
 
@@ -48,7 +49,10 @@ export async function reserve(rows: RowsForOwner, start: SessionClosure["start"]
   opId: string | null) {
   const hold = { sessionId: start.sessionId, occurrenceId: start.occurrenceId, opId, phase };
   await rows.put("session", hold, start.sessionId);
-  if (start.occurrenceId) await rows.put("occurrence", hold, start.occurrenceId);
+  if (start.occurrenceId) {
+    await rows.put("occurrence", hold, start.occurrenceId);
+    await rows.invalidateAgenda();
+  }
 }
 
 export async function persist(rows: RowsForOwner, active: ActiveSession) {
@@ -76,10 +80,15 @@ export async function beginSession(rows: RowsForOwner, access: Access, input: St
       occurrence.occurrenceId && occurrence.dayId);
     ensure(!await rows.get("occurrence", occurrence.occurrenceId), "conflict", "occurrence_conflict");
     const accepted = await rows.get("current");
-    ensure(accepted?.data && JSON.stringify(accepted.data) === JSON.stringify(plan) &&
+    const floor = await rows.get("floor", "/plans/current");
+    requireCalendar(accepted);
+    ensure(accepted.data && JSON.stringify(accepted.data) === JSON.stringify(plan) &&
+      (!floor || accepted.rev === floor.rev) &&
       accepted.occurrences.some(o => o.occurrenceId === occurrence.occurrenceId &&
         o.dayId === occurrence.dayId && o.date === occurrence.date &&
         o.plan.planId === plan.plan.planId && o.plan.version === plan.plan.version), "conflict", "revision_conflict");
+    ensure(accepted.agenda?.states.find(s => s.occurrenceId === occurrence.occurrenceId)?.status === "available" &&
+      !await rows.get("consumed", occurrence.occurrenceId), "conflict", "occurrence_conflict");
   } else ensure(!occurrence);
   const sessionId = crypto.randomUUID();
   ensure(!await rows.get("session", sessionId) && !await rows.get("facts", sessionId), "conflict", "session_conflict");
@@ -153,7 +162,10 @@ export async function changeSession(rows: RowsForOwner, expected: ActiveSession,
 export async function discardSession(rows: RowsForOwner, expected: ActiveSession) {
   const { draft: { start } } = await match(rows, expected);
   await rows.remove("session", start.sessionId);
-  if (start.occurrenceId) await rows.remove("occurrence", start.occurrenceId);
+  if (start.occurrenceId) {
+    await rows.remove("occurrence", start.occurrenceId);
+    await rows.invalidateAgenda();
+  }
   await rows.remove("active");
 }
 

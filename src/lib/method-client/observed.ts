@@ -21,10 +21,22 @@ export async function observeSession(rows: RowsForOwner, p: SessionPointer | Ses
   const state = known.deleted ? "voided" : p.rev < known.rev ? prior?.state ?? "incomplete" : p.state;
   await rows.put("pointer", { sessionId: id, rev: known.rev, state }, id);
   const hold = await rows.get("session", id);
+  const occurrenceId = hold?.occurrenceId ?? await rows.get("sessionOccurrence", id) ??
+    ("data" in p ? p.data?.closure.start.occurrenceId : null);
+  if (occurrenceId) {
+    const seen = await rows.get("consumed", occurrenceId);
+    if (seen !== "voided" && seen !== state) {
+      await rows.put("consumed", state, occurrenceId);
+      await rows.invalidateAgenda();
+    }
+    await rows.put("sessionOccurrence", occurrenceId, id);
+  } else if (state === "voided" && prior?.state !== state) {
+    // Una baja leída sin cuerpo puede pertenecer a una cita de otro navegador.
+    await rows.invalidateAgenda();
+  }
   if (hold?.phase === "completed" && known.deleted) {
     const updated = { ...hold, phase: "voided" } as const;
     await rows.put("session", updated, id);
-    const occurrenceId = hold.occurrenceId;
     if (occurrenceId && (await rows.get("occurrence", occurrenceId))?.sessionId === id)
       await rows.put("occurrence", updated, occurrenceId);
   }

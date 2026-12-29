@@ -1,5 +1,5 @@
 import type {
-  BaseRev, Interview, LocalDate, Measure, MethodApiErrorCode, MethodFailureReason,
+  BaseRev, CurrentPlanRead, Interview, LocalDate, Measure, MethodApiErrorCode, MethodFailureReason,
   MethodProfile, Occurrence, OperationKind, Owner, PendingOperationState, PlanAcceptance, PlanDraft, PlanProposal,
   PlanRef, PlanSlot, PlanVersion, PositionAdjustment, ProposalDecisions, ResourceRead, Rev, RirPerception,
   SessionClosure, SessionRead, SetCorrection, SetFigures, StrengthReference, VariantId,
@@ -75,7 +75,11 @@ export interface Period { from?: LocalDate; to?: LocalDate }
 export interface HistoryQuery extends Period { variantId?: VariantId; cursor?: string }
 export interface Page<T> { items: readonly T[]; nextCursor: string | null }
 type Read<T> = Task<ResourceRead<T>>;
-export type CurrentPlan = ResourceRead<PlanVersion> & { occurrences: readonly Occurrence[] };
+export interface LocalReservation {
+  occurrenceId: string;
+  phase: "active" | "pending" | "conflict";
+}
+export type CurrentPlan = CurrentPlanRead & { reservations: readonly LocalReservation[] };
 export interface Habit {
   dates: readonly LocalDate[];
   count: number;
@@ -111,6 +115,8 @@ export interface MethodRecords {
 
 export interface MethodState {
   status: "loading" | "ready" | "blocked";
+  /** Invalidación local de citas y reservas. Nunca se envía como baseRev del plan. */
+  agendaRevision: number;
   guest: boolean;
   readable: boolean;
   writable: boolean;
