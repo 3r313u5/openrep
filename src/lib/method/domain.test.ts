@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { parseCompletedSession } from "../live-session.ts";
 import type { PlanSlot, PlanVersion, SessionClosure, SessionRead, StrengthReference } from "./contracts.ts";
 import { applyCorrection, effectiveSession, latestSessions, projectV1 } from "./history.ts";
-import { REFERENCE_CASES as rc } from "./reference-cases.test.ts";
+import { REFERENCE_CASES as rc } from "./reference-cases.fixtures.ts";
 import { applyPlanReview, buildPlanReview } from "./review.ts";
 import { usefulMinutes } from "./plan.ts";
 import {
@@ -29,7 +29,10 @@ const partial = rc.partialClosure.input;
 const sessionId = partial.start.sessionId;
 
 test("RC-04 · presupuesto de la rutina", () => {
-  assert.equal(usefulMinutes(rc.usefulTime.input), rc.usefulTime.expected.usefulMinutes);
+  const budget = structuredClone(rc.usefulTime.input);
+  assert.equal(usefulMinutes(budget), rc.usefulTime.expected.usefulMinutes);
+  assert.deepEqual(budget, rc.usefulTime.input);
+  assert.equal(usefulMinutes({ ...budget, changingRoomMinutes: null }), null);
 });
 
 test("RC-05 a RC-10 y RC-19 · validar y proyectar solo lo representable en v1", () => {
@@ -54,6 +57,8 @@ test("RC-06 · la corrección por posición y ambas revisiones conserva el hecho
   assert.equal(after?.rev, rc.correction.expected.setRev);
   assert.equal(after?.completedAt, rc.correction.expected.completedAt);
   assert.equal(updated.rev, rc.correction.expected.sessionRev);
+  assert.equal(habit([before, updated]).count, Number(rc.correction.expected.countsHabitDay));
+  assert.equal(projectV1(updated.data.closure)?.sets.length, rc.correction.expected.v1Rows);
   assert.equal(before.data.closure.positions[0].done?.weightKg, rc.correction.expected.previousWeightKg);
   assert.equal(applyCorrection(updated, 1, correction), null);
   assert.equal(applyCorrection(updated, 2, correction), null);
@@ -125,7 +130,9 @@ test("RC-20 · versiones, cinco escenarios y dos decisiones independientes por d
   for (const without of input.draftsWithoutTime) {
     const next = selected(["arms", "row"], draftRev, without)?.version;
     assert.deepEqual(next?.timeBudget, expected.withoutOwnTime.outcome.timeBudget);
-    assert.deepEqual(next?.days, draft.days);
+    assert.deepEqual(next?.days, expected.withoutOwnTime.outcome.days);
+    assert.equal(next?.plan.version, expected.withoutOwnTime.outcome.newVersion);
+    assert.equal(usefulMinutes(next!.timeBudget!), expected.withoutOwnTime.outcome.usefulMinutes);
   }
   const arms = selected(["arms"])!.version!;
   const row = selected(["row"])!.version!;
