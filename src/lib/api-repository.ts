@@ -91,7 +91,7 @@ const SESSION_BATCH = 20;
 const changed = "Los datos han cambiado. Revisa de nuevo la selección.";
 const invalid = "No se puede comprobar la copia. Los originales siguen en este navegador.";
 type Kind = "weeks" | "sessions";
-type Link = { to: string; hash: string; phase: "pending" | "confirmed" | "inactive" };
+type Link = { to: string; hash: string; phase: "pending" | "confirmed" | "inactive"; sent?: boolean };
 type Journal = { version: 1; revision: number; links: Record<string, Link> };
 type Item = { key: string; hash: string };
 export type Preview = { revision: number; to: string; weeks: Item[]; sessions: Item[]; pending: number };
@@ -105,6 +105,7 @@ function journal(storage: Storage): Journal {
   for (const [key, link] of Object.entries(doc.links)) {
     if (!/^(weeks|sessions):[a-z0-9-]+$/i.test(key) || !isRecord(link) ||
         typeof link.to !== "string" || !link.to || typeof link.hash !== "string" ||
+        (link.sent !== undefined && typeof link.sent !== "boolean") ||
         !/^[a-f0-9]{64}$/.test(link.hash) ||
         !["pending", "confirmed", "inactive"].includes(String(link.phase))) throw new Error(invalid);
   }
@@ -145,7 +146,8 @@ function fingerprint(data: Source, kind: Kind, key: string) {
   return digest(kind === "weeks" ? JSON.stringify(data.weeks[key]) : canonicalSession(data.sessions[key]));
 }
 
-export async function previewImport(storage: Storage, to: string): Promise<Preview> {
+type Eligible = (ids: readonly string[]) => Promise<readonly string[]>;
+export async function previewImport(storage: Storage, to: string, eligible?: Eligible): Promise<Preview> {
   const log = journal(storage);
   const data = await source(storage);
   const list = (kind: Kind) => Promise.all(Object.keys(data[kind]).sort().filter(key => {
@@ -153,7 +155,11 @@ export async function previewImport(storage: Storage, to: string): Promise<Previ
     return !link || link.to === to;
   }).map(async key => ({ key, hash: await fingerprint(data, kind, key) })));
   const weeks = await list("weeks");
-  const sessions = await list("sessions");
+  let sessions = await list("sessions");
+  if (eligible && sessions.length) {
+    const allowed = new Set(await eligible(sessions.map(s => s.key)));
+    sessions = sessions.filter(s => allowed.has(s.key));
+  }
   data.unchanged();
   if (journal(storage).revision !== log.revision) throw new Error(changed);
   return { revision: log.revision, to, weeks, sessions,
@@ -200,7 +206,7 @@ async function checkSessions(request: ApiRequest, sessions: CompletedSession[], 
 
 /** Solo se llama tras confirmar. La misma exclusión cubre altas de semanas y ediciones normales. */
 export function confirmImport(storage: Storage, request: ApiRequest, checkAccess: () => void,
-  preview: Preview, selected: Record<Kind, boolean>) {
+  preview: Preview, selected: Record<Kind, boolean>, detail?: (id: string) => Promise<boolean>, eligible?: Eligible) {
   return exclusive("weeks", async () => {
     checkAccess();
     const log = journal(storage);
@@ -219,6 +225,10 @@ export function confirmImport(storage: Storage, request: ApiRequest, checkAccess
     const verified = async (kind: Kind, items: Item[]) => {
       checkAccess();
       const data = await source(storage);
+      if (kind === "sessions" && eligible) {
+        const allowed = new Set(await eligible(items.map(item => item.key)));
+        if (!items.every(item => allowed.has(item.key))) throw new Error(changed);
+      }
       for (const { key, hash } of items) {
         const link = log.links[kind + ":" + key];
         if ((link && (link.to !== preview.to || link.hash !== hash)) ||
@@ -234,7 +244,7 @@ export function confirmImport(storage: Storage, request: ApiRequest, checkAccess
     for (const kind of kinds) {
       const data = await verified(kind, preview[kind]);
       for (const { key, hash } of preview[kind]) {
-        log.links[kind + ":" + key] ??= { to: preview.to, hash, phase: "pending" };
+        log.links[kind + ":" + key] ??= { to: preview.to, hash, phase: "pending", sent: false };
       }
       if (kind === "weeks" && resumingWeeks) {
         // Un POST sin acuse puede haberse aplicado. Cotejar toda la selección bajo
@@ -284,13 +294,30 @@ export function confirmImport(storage: Storage, request: ApiRequest, checkAccess
           for (const { key } of fresh) link(key).phase = "confirmed";
         } else {
           const created = new Set<string>();
-          if (fresh.length) {
-            const sessions = fresh.map(({ key }) => data.sessions[key]);
+          // Los índices anteriores sin "sent" también pueden haber perdido el acuse.
+          const uncertain = fresh.filter(item => link(item.key).sent !== false);
+          if (uncertain.length) {
+            const prior = await checkSessions(request, uncertain.map(({ key }) => data.sessions[key]), checkAccess);
+            for (const { key } of uncertain) {
+              checkAccess();
+              if (!prior.has(key)) {
+                if (!detail || await detail(key)) throw new Error(invalid);
+                link(key).phase = "inactive";
+              } else link(key).phase = "confirmed";
+            }
+            data.unchanged();
+            persist();
+          }
+          const unsent = fresh.filter(item => link(item.key).sent === false);
+          if (unsent.length) {
+            const sessions = unsent.map(({ key }) => data.sessions[key]);
+            for (const { key } of unsent) link(key).sent = true;
+            persist();
             checkAccess();
             data.unchanged();
             const reply = await request<{ results: { id: string; outcome: string }[] }>("/api/sessions", { body: { sessions } });
-            if (!Array.isArray(reply.results) || reply.results.length !== fresh.length) throw new Error(invalid);
-            for (const { key } of fresh) {
+            if (!Array.isArray(reply.results) || reply.results.length !== unsent.length) throw new Error(invalid);
+            for (const { key } of unsent) {
               const result = reply.results.find(r => r.id === key);
               if (result?.outcome === "created") created.add(key);
               else if (result?.outcome !== "existing") throw new Error(invalid);
@@ -299,7 +326,9 @@ export function confirmImport(storage: Storage, request: ApiRequest, checkAccess
           checkAccess();
           const active = await checkSessions(request, items.map(({ key }) => data.sessions[key]), checkAccess);
           for (const { key } of items) {
-            const valid = link(key).phase !== "inactive" && active.has(key);
+            checkAccess();
+            const live = !detail || await detail(key);
+            const valid = link(key).phase !== "inactive" && active.has(key) && live;
             link(key).phase = valid ? "confirmed" : "inactive";
             if (!valid) summary.inactive++;
             else if (created.has(key)) summary.created++;

@@ -9,12 +9,10 @@
  *
  * Reglas (contrato §5 e invariantes):
  *  - El controlador solo lee, escribe y borra el borrador **de su ámbito** (`local` o `u:<id>`).
- *  - Cada cambio del borrador es lectura, modificación y escritura síncronas sobre el
- *    almacenamiento (`updateDraft`), no sobre la memoria: dos pestañas no se pisan series.
+ *  - Este lector heredado no proporciona transacciones entre pestañas. El método reserva el
+ *    borrador y los cierres por revisión en IndexedDB.
  *  - Un solo envío a la vez por sesión: un segundo `finish()` devuelve la misma promesa (K1).
- *  - Cada reintento envía **la misma carga congelada**. Los reintentos salen de eventos (`online`,
- *    volver a la pestaña, cargar la página con un borrador `finishing`) o del botón; no hay
- *    temporizadores.
+ *  - Un cierre v1 incierto se conserva para comprobación. Ningún evento lo reenvía.
  *  - Un fallo que no garantiza que no se guardó nada deja el borrador congelado; solo `invalid` y
  *    `limit` (transacción revertida) lo devuelven a `active`.
  *  - Nada de esto toca las semanas ni `openrep.v2` (I6).
@@ -57,7 +55,7 @@ import type { CompleteResult, SessionRepository } from "./session-repository.ts"
 import type { ExerciseId } from "./training-exercises.ts";
 import { weekFromInput } from "./training-model.ts";
 
-/** Fase del envío: `failed` quiere decir que la sesión sigue congelada y pendiente de reintento. */
+/** Fase del envío. En `failed` la sesión sigue congelada y pendiente de comprobación. */
 export type FinishPhase = "idle" | "sending" | "failed";
 /** Por qué quedó pendiente la sesión congelada; lo usa la interfaz para ofrecer la acción adecuada. */
 export type FinishIssue = "unavailable" | "blocked" | "mismatch" | "unauthorized" | "conflict";
@@ -126,7 +124,7 @@ export interface LiveController {
   subscribe(listener: () => void): () => void;
   getSnapshot(): LiveState;
   getServerSnapshot(): LiveState;
-  /** Lee el borrador, reintenta un envío pendiente y carga sesiones y marcas. Idempotente mientras carga. */
+  /** Lee el borrador y carga sesiones y marcas. Idempotente mientras carga. */
   load(): Promise<void>;
   /** Fija la semana que se muestra y carga sus sesiones. */
   showWeek(weekMonday: string): Promise<void>;
@@ -143,7 +141,7 @@ export interface LiveController {
   completeAsPlanned(): Promise<ActionResult>;
   /** Congela la carga y la envía. Un segundo `finish()` mientras hay uno en curso devuelve la misma promesa. */
   finish(): Promise<ActionResult>;
-  /** Reenvía la misma carga congelada. */
+  /** Conserva la firma v1 sin autorizar otro envío de resultado desconocido. */
   retry(): Promise<ActionResult>;
   /**
    * Descarta el borrador `draftId` del ámbito (la confirmación es cosa de la interfaz). Si lo
@@ -153,7 +151,7 @@ export interface LiveController {
   /** Descarta un borrador ilegible (acción explícita). */
   discardUnreadable(): ActionResult;
   voidSession(id: string): Promise<ActionResult>;
-  /** La persona acepta sustituir un historial local ilegible; después se reintenta el envío pendiente. */
+  /** La persona acepta sustituir un historial local ilegible. */
   confirmReplaceHistory(): Promise<ActionResult>;
   /** Se resuelve cuando no queda trabajo en segundo plano. Para tests y apagados ordenados. */
   whenIdle(): Promise<void>;
@@ -366,7 +364,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
       case "blocked":
         return pending("blocked", result.message);
       default:
-        // `unavailable` y cualquier otra: puede que sí se guardara, así que se reenvía la misma carga.
+        // Puede haberse guardado. Se conserva el cuerpo y se permite comprobarlo.
         return pending("unavailable", result.message);
     }
   };
@@ -393,10 +391,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
     return run;
   };
 
-  /**
-   * Congela (si hace falta) y envía. `prepare` retoca el borrador antes de congelarlo; si ya estaba
-   * congelado, se reenvía tal cual: la carga no cambia entre intentos.
-   */
+  /** Solo un gesto sobre un borrador activo puede iniciar el primer envío. */
   const begin = (prepare: (draft: LiveDraft) => LiveResult): Promise<ActionResult> => {
     if (inflight) return inflight;
     const moment = now();
@@ -406,7 +401,10 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
         error = TEXT_NO_SESSION;
         return current;
       }
-      if (current.status === "finishing") return current;
+      if (current.status === "finishing") {
+        error = "Comprueba primero el cierre pendiente.";
+        return current;
+      }
       const prepared = prepare(current);
       const frozen = prepared.ok ? freezeDraft(prepared.draft, moment) : prepared;
       if (!frozen.ok) {
@@ -424,16 +422,6 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
     return send(result.draft);
   };
 
-  /** ¿Se puede reintentar sin que la persona haga nada? No si falta una decisión suya. */
-  const autoRetryable = (): boolean =>
-    state.finishIssue === null || state.finishIssue === "unavailable" || state.finishIssue === "unauthorized";
-
-  const autoRetry = (): Promise<ActionResult | null> => {
-    const draft = state.draft;
-    if (inflight || !draft || draft.status !== "finishing" || !autoRetryable()) return Promise.resolve(null);
-    return send(draft);
-  };
-
   // ───────────────────────────── Carga y eventos ─────────────────────────────
 
   const load = (): Promise<void> => {
@@ -442,7 +430,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
       await null; // la primera emisión nunca ocurre dentro de `subscribe`
       syncDraft();
       if (memoryOnly && state.message === "") emit({ message: TEXT_MEMORY });
-      await Promise.all([autoRetry(), loadWeekSessions(), loadMarks()]);
+      await Promise.all([loadWeekSessions(), loadMarks()]);
     })().finally(() => {
       loading = null;
     });
@@ -457,13 +445,12 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
   };
 
   /**
-   * Vuelve la conexión o la pestaña: se reintenta el envío pendiente y la lectura que falló. Al
+   * Vuelve la conexión o la pestaña: se reintenta la lectura que falló. Al
    * volver a ser visible se releen siempre sesiones y marcas: otra pestaña u otro dispositivo pudo
    * guardar o anular algo mientras tanto (sin temporizadores: solo el evento).
    */
   const onWake = (revalidate: boolean) => {
     if (!state.ready) return;
-    void track(autoRetry());
     if (revalidate || state.sessionsOffline || !state.marksReady) void refresh();
   };
   const onOnline = () => onWake(false);
@@ -549,7 +536,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
       const draft = state.draft;
       if (inflight) return inflight;
       if (!draft || draft.status !== "finishing") return Promise.resolve(fail(TEXT_NO_SESSION));
-      return send(draft);
+      return Promise.resolve(fail("Comprueba primero el cierre pendiente."));
     },
 
     discard(draftId) {
@@ -600,8 +587,6 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
       }
       emit({ historyBlocked: false, message: "" });
       void refresh();
-      const draft = state.draft;
-      if (draft !== null && draft.status === "finishing" && !inflight) return send(draft);
       return ok();
     },
 

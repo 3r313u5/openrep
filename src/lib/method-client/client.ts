@@ -1,4 +1,7 @@
-import { activeSession, beginSession, changeSession, discardSession, freeze } from "./active.ts";
+import { activeSession, beginSession, changeSession, checkPrevious, discardSession, freeze } from "./active.ts";
+import { adopt } from "./adoption.ts";
+import { methodImports } from "./imports.ts";
+import { account } from "./account.ts";
 import { closeLocal, DEFAULT_PREFERENCES, guestRecords, type Run } from "./guest.ts";
 import { effectiveSession } from "../method/history.ts";
 import { attempt, ensure, transaction } from "./storage.ts";
@@ -15,19 +18,39 @@ export function createMethodClient(access: Access): MethodClient {
   const guest = access.owner === "local";
   const now = () => new Date().toISOString();
   const listeners = new Set<() => void>();
+  const awarded = new Set<string>();
   let snapshot = INITIAL;
   let sequence = 0;
   let channel: BroadcastChannel | undefined;
 
   const read: Run = work => attempt(access, () => transaction(access, "readonly", work));
+  const remote = guest ? null : account(access, async () => {
+    if (!access.current()) return;
+    notify();
+    await reload();
+  }, id => awarded.add(id));
+
   async function refresh(): Task<void> {
+    if (remote) {
+      const caps = await attempt(access, remote.port.capabilities);
+      if (!caps.ok && caps.reason === "stale") return caps;
+      if (!caps.ok) {
+        await reload(caps);
+        return caps;
+      }
+    }
+    return reload();
+  }
+  async function reload(failure?: MethodState["failure"]): Task<void> {
     const turn = ++sequence;
     const result = await read(async rows => {
       const active = await activeSession(rows);
       const preferences = await rows.get("preferences") ?? DEFAULT_PREFERENCES;
       const pending: Operation[] = [];
       const summaries: Operation[] = [];
-      for (const { view } of await rows.all("operation")) {
+      for (const { view: stored, dismissed } of await rows.all("operation")) {
+        if (dismissed) continue;
+        const view = remote ? remote.present(stored) : stored;
         if (view.state === "local") {
           const facts = await rows.get("facts", view.resourceId);
           if (facts) {
@@ -38,11 +61,16 @@ export function createMethodClient(access: Access): MethodClient {
           if (view.current?.state === "completed") summaries.push(view);
         } else pending.push(view);
       }
-      return { active, pending, summaries, preferences };
+      return { active, pending, summaries: summaries.map(summary => ({ ...summary,
+        inviteRir: awarded.has(summary.opId) && preferences.challenges && preferences.achievements && !preferences.practice,
+      })), preferences };
     });
     if (turn !== sequence || !access.current()) return { ok: false, reason: "stale" };
+    if (result.ok && (!result.value.preferences.achievements || !result.value.preferences.challenges ||
+      result.value.preferences.practice)) awarded.clear();
     snapshot = result.ok
-      ? { ...result.value, status: "ready", guest, readable: guest, writable: guest }
+      ? { ...result.value, status: "ready", guest, readable: guest || !!remote?.port.readable(),
+        writable: guest || !!remote?.port.scope(), failure }
       : { ...snapshot, status: "blocked", guest, readable: false, writable: false, failure: result };
     for (const listener of listeners) listener();
     return result.ok ? { ok: true, value: undefined } : result;
@@ -63,13 +91,17 @@ export function createMethodClient(access: Access): MethodClient {
       return result;
     });
     notify();
-    await refresh();
+    await reload();
     return value;
   });
-  const records = guest ? guestRecords(read, write, now) : null;
+  const records = remote ? remote.records : guestRecords(read, write, now);
+  const imports = remote ? methodImports(access, remote) : null;
 
   function invalidate() {
-    if (access.current()) void refresh();
+    if (access.current()) void reload();
+  }
+  function wake() {
+    if (access.current() && document.visibilityState === "visible") void refresh();
   }
   function storage(event: StorageEvent) {
     if (event.key === SIGNAL || event.key === null) invalidate();
@@ -82,9 +114,9 @@ export function createMethodClient(access: Access): MethodClient {
         channel.onmessage = invalidate;
       } catch { /* Se puede usar la señal de storage. */ }
       window.addEventListener("storage", storage);
-      window.addEventListener("pageshow", invalidate);
-      document.addEventListener("visibilitychange", invalidate);
-      invalidate();
+      window.addEventListener("pageshow", wake);
+      document.addEventListener("visibilitychange", wake);
+      void refresh();
     }
     return () => {
       listeners.delete(listener);
@@ -93,37 +125,63 @@ export function createMethodClient(access: Access): MethodClient {
       channel?.close();
       channel = undefined;
       window.removeEventListener("storage", storage);
-      window.removeEventListener("pageshow", invalidate);
-      document.removeEventListener("visibilitychange", invalidate);
+      window.removeEventListener("pageshow", wake);
+      document.removeEventListener("visibilitychange", wake);
     };
   }
 
   return {
     subscribe, refresh, current: access.current,
+    adoptPrevious: () => attempt(access, async () => {
+      ensure(snapshot.writable, "blocked");
+      const phase = await adopt(access);
+      notify();
+      await reload();
+      return phase;
+    }),
     getSnapshot: () => access.current() ? snapshot : INITIAL,
     getServerSnapshot: () => INITIAL,
     get records() { return access.current() && snapshot.readable ? records : null; },
-    operations: null,
+    get operations() { return access.current() && snapshot.readable ? remote?.operations ?? null : null; },
+    get imports() { return access.current() && snapshot.writable ? imports : null; },
     preferences: value => write(async rows => {
       ensure([value.achievements, value.challenges, value.practice].every(v => typeof v === "boolean"));
       await rows.put("preferences", value);
     }),
-    dismissSummary: ({ opId, rev }) => write(async rows => {
-      const item = await rows.get("operation", opId);
-      ensure(item?.view.rev === rev && item.view.state === "local", "conflict", "revision_conflict");
-      await rows.remove("operation", opId);
+    dismissSummary: ({ opId, rev }) => attempt(access, async () => {
+      await transaction(access, "readwrite", async rows => {
+        const item = await rows.get("operation", opId);
+        ensure(item?.view.rev === rev && (item.view.state === "local" || item.view.state === "confirmed"),
+          "conflict", "revision_conflict");
+        await rows.remove("operation", opId);
+      });
+      awarded.delete(opId);
+      notify();
+      await reload();
     }),
     session: {
       start: (input = {}) => write(rows => beginSession(rows, access, input, now())),
-      edit: (active, action) => write(rows => changeSession(rows, active, action, now())),
-      discard: active => write(rows => discardSession(rows, active)),
-      close: (active, options) => {
+      edit: (active, action) => write(async rows => {
+        await checkPrevious(rows, access);
+        return changeSession(rows, active, action, now());
+      }),
+      discard: active => write(async rows => {
+        await checkPrevious(rows, access);
+        return discardSession(rows, active);
+      }),
+      close: async (active, options) => {
+        if (remote) return remote.close(active, options);
         const reviewed = structuredClone(active);
         const choice = structuredClone(options);
-        return write(rows => {
-          ensure(guest, "blocked");
+        const result = await write(async rows => {
+          await checkPrevious(rows, access);
           return closeLocal(rows, reviewed, freeze(reviewed, choice, now()));
         });
+        if (result.ok && result.value.inviteRir) {
+          awarded.add(result.value.opId);
+          await reload();
+        }
+        return result;
       },
     },
   };

@@ -9,8 +9,7 @@
  * Garantías del repositorio local (contrato §2.5, I3 e I1):
  *  - Una sesión cuenta una sola vez por `id`: el mismo `id` con el mismo contenido es `existing`,
  *    con otro contenido es `conflict` y no se escribe nada. Una sesión anulada sigue anulada.
- *  - Leer, comparar y escribir ocurren en la misma tarea síncrona, así que dos pestañas no se
- *    cuelan entre una cosa y otra.
+ *  - La clave v1 solo permite una comprobación síncrona. Las escrituras del método usan IndexedDB.
  *  - Si el historial no se puede leer con fidelidad, se muestra lo válido y **se bloquea la
  *    escritura** hasta `replaceUnreadable()`, que copia antes el original y verifica la copia.
  *  - `null` sigue siendo `null` y `0` sigue siendo `0` en todo el recorrido.
@@ -80,7 +79,7 @@ export const failure = (reason: SessionFailureReason, message: string): SessionF
 });
 
 export const MESSAGE_UNAVAILABLE =
-  "No se ha podido guardar la sesión. Se conserva en este dispositivo y se volverá a intentar.";
+  "No se ha podido confirmar el guardado. Comprueba el historial antes de continuar.";
 export const MESSAGE_BLOCKED =
   "El historial de sesiones de este navegador no se puede leer. No se ha modificado: pulsa «Guardar y sustituir» para conservar una copia y seguir.";
 export const MESSAGE_BACKUP_FAILED =
@@ -106,7 +105,7 @@ interface History {
 }
 
 /** Lee y valida lo guardado. No escribe. Lanza solo si el navegador no deja leer. */
-function readHistory(storage: SessionStorage): History {
+export function readHistory(storage: SessionStorage): History {
   const raw = storage.getItem(SESSIONS_KEY);
   if (raw === null) return { sessions: {}, corrupt: false, raw };
   let data: unknown;

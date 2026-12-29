@@ -1,0 +1,217 @@
+import {
+  METHOD_API_ERROR_CODES, METHOD_CONTRACT_VERSION, OPERATION_KINDS, SESSION_STATES,
+} from "../method/contracts.ts";
+import type {
+  AnyOperationEnvelope, MethodApiErrorCode, MethodCapabilities, OperationCommand, OperationData,
+  OperationKind, OperationReceipt, ReceiptLookup, SessionPointer,
+} from "../method/contracts.ts";
+import { validateOperationData } from "../method/validation.ts";
+import { ClientError, ensure } from "./storage.ts";
+import type { Access, Failure } from "./types.ts";
+
+export const ROOT = "/api/v2";
+export const object = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
+export const natural = (x: unknown): x is number => typeof x === "number" && Number.isSafeInteger(x) && x >= 0;
+export const word = (x: unknown): x is string => typeof x === "string" && x.trim().length > 0;
+export function segment(id: string) {
+  ensure(word(id) && id !== "." && id !== ".." && !/[\s/\\?#]/.test(id));
+  return encodeURIComponent(id);
+}
+export const sessionKey = (id: string) => "/sessions/" + segment(id);
+
+export type Source = NonNullable<OperationCommand["source"]>;
+export type Intent = {
+  [K in OperationKind]: { kind: K; id: string; baseRev: number; data: OperationData[K]; source?: Source }
+}[OperationKind];
+
+function address(intent: Intent) {
+  const { kind, id } = intent;
+  const [verb, template] = kind.split(" ");
+  let planId = id;
+  switch (intent.kind) {
+    case "PUT /profile":
+    case "PUT /interview": ensure(id === "self"); break;
+    case "PUT /plans/{planId}/draft": ensure(id === intent.data.planId); break;
+    case "POST /plans/{planId}/proposals":
+    case "POST /plans/{planId}/decisions":
+      ensure(id === intent.data.proposalId);
+      planId = intent.data.base.planId;
+      break;
+    case "POST /closures": ensure(id === intent.data.start.sessionId); break;
+    case "POST /sessions/{sessionId}/corrections": ensure(id === intent.data.sessionId); break;
+    case "PUT /references/{id}": ensure(id === intent.data.referenceId); break;
+    case "PUT /measures/{id}": ensure(id === intent.data.measureId); break;
+  }
+  const route = template.replace("{planId}", segment(planId)).replace("{sessionId}", segment(id)).replace("{id}", segment(id));
+  return { verb, path: ROOT + route };
+}
+
+export function resourceKey(e: AnyOperationEnvelope) {
+  switch (e.kind) {
+    case "POST /closures":
+    case "POST /sessions/{sessionId}/corrections":
+    case "POST /sessions/{sessionId}/void": return sessionKey(e.resourceId);
+    case "POST /plans/{planId}/versions": return "/plans/current";
+    case "POST /plans/{planId}/decisions":
+    case "POST /plans/{planId}/proposals":
+      return "/plans/" + segment(e.command.data.base.planId) + "/proposals/" + segment(e.resourceId);
+    default: return e.path.slice(ROOT.length);
+  }
+}
+
+function hex(bytes: Uint8Array) {
+  return Array.from(bytes, x => x.toString(16).padStart(2, "0")).join("");
+}
+async function fingerprint(verb: string, path: string, body: string) {
+  const bytes = new TextEncoder().encode([verb, path, body].join("\n"));
+  return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+}
+
+export async function makeEnvelope(access: Access, input: Intent, scope: string): Promise<AnyOperationEnvelope> {
+  const intent = structuredClone(input);
+  const { kind, id, data, baseRev, source } = intent;
+  ensure(access.current() && access.owner !== "local", "unauthorized");
+  ensure(natural(baseRev) && word(scope) && validateOperationData(kind, data));
+  if (kind === "POST /closures" || kind === "POST /plans/{planId}/proposals") ensure(baseRev === 0);
+  if (source) ensure(baseRev === 0 && word(source.originId) && word(source.sourceId) &&
+    ["PUT /plans/{planId}/draft", "POST /closures", "PUT /references/{id}", "PUT /measures/{id}"].includes(kind));
+  const command: OperationCommand = {
+    opId: crypto.randomUUID(), baseRev, dedupScope: scope, nonce: hex(crypto.getRandomValues(new Uint8Array(16))),
+    data, ...(source ? { source: { originId: source.originId, sourceId: source.sourceId } } : {}),
+  };
+  const { verb, path } = address(intent);
+  const body = JSON.stringify(command);
+  const hash = await fingerprint(verb, path, body);
+  ensure(access.current(), "stale");
+  // El discriminante y data vienen juntos en Intent. La ruta procede del mismo discriminante.
+  return { owner: access.owner, accessGeneration: access.generation, contractVersion: METHOD_CONTRACT_VERSION,
+    kind, verb, path, body, fingerprint: hash, resourceId: id, command } as AnyOperationEnvelope;
+}
+
+export async function verifyEnvelope(access: Access, e: AnyOperationEnvelope) {
+  ensure(e.owner === access.owner && e.contractVersion === METHOD_CONTRACT_VERSION &&
+    OPERATION_KINDS.includes(e.kind) && JSON.stringify(e.command) === e.body &&
+    validateOperationData(e.kind, e.command.data) && natural(e.command.baseRev) && word(e.command.opId) &&
+    word(e.command.dedupScope) && /^[a-f0-9]{32}$/.test(e.command.nonce), "blocked");
+  const route = address({ kind: e.kind, id: e.resourceId, data: e.command.data, baseRev: e.command.baseRev } as Intent);
+  ensure(e.verb === route.verb && e.path === route.path &&
+    e.fingerprint === await fingerprint(e.verb, e.path, e.body), "blocked");
+  ensure(access.current(), "stale");
+}
+
+export function receipt(value: unknown, e: AnyOperationEnvelope): OperationReceipt {
+  ensure(object(value) && value.opId === e.command.opId && value.kind === e.kind && value.resourceId === e.resourceId &&
+    value.fingerprint === e.fingerprint && natural(value.appliedRev) && value.appliedRev > e.command.baseRev,
+  "conflict", "operation_conflict");
+  return { opId: e.command.opId, kind: e.kind, resourceId: e.resourceId,
+    appliedRev: value.appliedRev, fingerprint: e.fingerprint };
+}
+
+export function lookup(value: unknown, e: AnyOperationEnvelope): ReceiptLookup {
+  ensure(object(value) && value.opId === e.command.opId && (value.dedupScope === null || word(value.dedupScope)),
+    "uncertain");
+  let current: SessionPointer | null | undefined;
+  if (e.kind === "POST /closures") {
+    const p = value.current;
+    if (p === null) current = null;
+    else {
+      ensure(object(p) && p.sessionId === e.resourceId && natural(p.rev) && p.rev > 0 &&
+        SESSION_STATES.some(s => s === p.state), "uncertain");
+      current = { sessionId: e.resourceId, rev: p.rev, state: p.state as SessionPointer["state"] };
+    }
+  } else ensure(!Object.hasOwn(value, "current"), "uncertain");
+  const base = { opId: e.command.opId, dedupScope: value.dedupScope, current };
+  if (value.status === "recorded") {
+    ensure(value.retryAllowed === false, "uncertain");
+    return { ...base, status: "recorded", receipt: receipt(value.receipt, e), retryAllowed: false };
+  }
+  ensure(value.receipt === null, "uncertain");
+  if (value.status === "absent" && typeof value.retryAllowed === "boolean") {
+    return { ...base, status: "absent", receipt: null, retryAllowed: value.retryAllowed };
+  }
+  ensure(value.status === "unknown" && value.retryAllowed === false, "uncertain");
+  return { ...base, status: "unknown", receipt: null, retryAllowed: false };
+}
+
+export type Fence = () => Promise<boolean>;
+export class HttpFailure extends ClientError {
+  readonly status: number;
+  constructor(status: number, reason: Failure["reason"], code?: MethodApiErrorCode, retryAfter?: number) {
+    super(reason, code);
+    this.status = status;
+    if (retryAfter) this.failure.retryAfter = retryAfter;
+  }
+}
+
+function failure(response: Response, body: unknown) {
+  const status = response.status;
+  const key = object(body) ? body.code : null;
+  const code = METHOD_API_ERROR_CODES.find(c => c === key);
+  const header = response.headers.get("Retry-After");
+  const until = header && /^\d+$/.test(header) ? Date.now() + Number(header) * 1000 : Date.parse(header ?? "");
+  const reason = status === 401 ? "unauthorized" : code === "session_mismatch" ? "mismatch" :
+    status === 403 || code === "client_outdated" || code === "dedup_unavailable" ? "blocked" :
+    status === 409 && key === "sessions_limit" ? "limit" : status === 409 && code ? "conflict" :
+    status === 400 || status === 413 ? "invalid" : status === 404 ? "not_found" : "uncertain";
+  return new HttpFailure(status, reason, code, Number.isFinite(until) ? until : undefined);
+}
+
+export function transport(access: Access) {
+  const requests = new Map<string, number>();
+  let caps: MethodCapabilities | undefined;
+  const readable = () => access.current() && caps?.methodReadable === true;
+  const scope = () => readable() && caps?.methodEnabled === true && word(caps.dedupScope) ? caps.dedupScope : null;
+
+  async function request(channel: string, path: string, envelope?: AnyOperationEnvelope, fence?: Fence) {
+    const n = (requests.get(channel) ?? 0) + 1;
+    requests.set(channel, n);
+    const valid = () => access.current() && requests.get(channel) === n;
+    const verify = async () => {
+      ensure(valid() && (!fence || await fence()) && valid(), "stale");
+    };
+    const capabilities = path === ROOT + "/capabilities";
+    ensure(access.owner !== "local" && access.owner.startsWith("u:") && access.owner.length > 2, "unauthorized");
+    ensure(path.startsWith(ROOT + "/") && !path.includes("#"));
+    await verify();
+    ensure(valid(), "stale");
+    ensure(capabilities || readable(), "blocked");
+    if (envelope) ensure(envelope.owner === access.owner && scope() === envelope.command.dedupScope, "blocked");
+    const headers: Record<string, string> = { "X-OpenRep-Client": "2", "X-OpenRep-User": access.owner.slice(2) };
+    if (envelope) headers["Content-Type"] = "application/json";
+    let response: Response;
+    let data: unknown;
+    try {
+      response = await fetch(path, { headers, method: envelope?.verb ?? "GET", body: envelope?.body,
+        mode: "same-origin", credentials: "same-origin", redirect: "error", cache: "no-store",
+        signal: AbortSignal.timeout(20000) });
+      data = await response.json().catch(() => undefined);
+    } catch {
+      await verify();
+      throw new ClientError("uncertain");
+    }
+    await verify();
+    ensure(valid(), "stale");
+    if (!response.ok) {
+      const error = failure(response, data);
+      if (response.status === 401 || error.failure.code === "session_mismatch") access.invalidate?.("expired");
+      if (error.failure.code === "client_outdated") access.invalidate?.("outdated");
+      throw error;
+    }
+    ensure(response.status === 200 && object(data), "uncertain");
+    return data;
+  }
+
+  async function capabilities() {
+    try {
+      const data = await request("capabilities", ROOT + "/capabilities");
+      ensure(natural(data.minClient) && data.minClient <= 2 && data.minClient > 0, "blocked", "client_outdated");
+      caps = { minClient: data.minClient, methodReadable: data.methodReadable === true,
+        methodEnabled: data.methodEnabled === true, dedupScope: word(data.dedupScope) ? data.dedupScope : null };
+    } catch (error) {
+      if (!(error instanceof ClientError && error.failure.reason === "stale")) caps = undefined;
+      throw error;
+    }
+  }
+  return { request, readable, scope, capabilities };
+}
+export type Transport = ReturnType<typeof transport>;

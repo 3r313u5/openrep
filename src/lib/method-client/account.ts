@@ -1,0 +1,299 @@
+import type { AnyOperationEnvelope, OperationReceipt, SessionPointer } from "../method/contracts.ts";
+import { checkPrevious, freeze, reopenSession, reserve, separate } from "./active.ts";
+import { award } from "./guest.ts";
+import { floor, observeSession } from "./observed.ts";
+import { createReader } from "./reader.ts";
+import { attempt, ClientError, ensure, transaction, type RowsForOwner, type SavedOperation } from "./storage.ts";
+import {
+  HttpFailure, lookup, makeEnvelope, receipt, resourceKey, ROOT, segment, transport, verifyEnvelope,
+  type Intent,
+} from "./transport.ts";
+import type {
+  Access, ActiveSession, Close, Failure, MethodRecords, Operation, OperationKey, PendingActions, Task,
+} from "./types.ts";
+
+type Held = SavedOperation & { envelope: AnyOperationEnvelope };
+
+function waiting(e: AnyOperationEnvelope): Held {
+  return { envelope: e, view: { opId: e.command.opId, rev: 1, kind: e.kind, resourceId: e.resourceId,
+    state: "queued", canRetry: false, ...(e.kind === "POST /closures" ? { frozen: e.command.data } : {}) } };
+}
+
+async function match(rows: RowsForOwner, key: OperationKey): Promise<Held> {
+  const item = await rows.get("operation", key.opId);
+  ensure(item?.envelope && item.view.rev === key.rev && item.envelope.command.opId === key.opId &&
+    item.view.opId === key.opId && item.view.kind === item.envelope.kind &&
+    item.view.resourceId === item.envelope.resourceId, "stale");
+  return { ...item, envelope: item.envelope };
+}
+
+async function checkBase(rows: RowsForOwner, e: AnyOperationEnvelope) {
+  const current = await rows.get("floor", resourceKey(e));
+  ensure(!current?.deleted, "conflict", "resource_deleted");
+  ensure((current?.rev ?? 0) === e.command.baseRev, "conflict", "revision_conflict");
+}
+
+async function store(rows: RowsForOwner, item: Held, patch: Partial<Operation>): Promise<Held> {
+  const view = { ...item.view, canRetry: false, failure: undefined, ...patch, rev: item.view.rev + 1 };
+  const saved = { ...item, view };
+  await rows.put("operation", saved, view.opId);
+  return saved;
+}
+
+function fail(error: unknown): Failure {
+  return error instanceof ClientError ? error.failure : { ok: false, reason: "uncertain" };
+}
+
+export function account(access: Access, changed: () => Promise<void>, grant: (opId: string) => void) {
+  const port = transport(access);
+  const reader = createReader(access, port, () => { void changed(); });
+  const tickets = new Map<string, { rev: number; scope: string }>();
+  const sending = new Set<string>();
+  const write = <T>(work: (r: RowsForOwner) => Promise<T>) => transaction(access, "readwrite", work);
+  const fence = (item: Held, sending = false) => async () => {
+    return transaction(access, "readonly", async rows => {
+      const current = await match(rows, item.view);
+      ensure(current.envelope.fingerprint === item.envelope.fingerprint && current.envelope.owner === access.owner, "stale");
+      if (sending) await checkBase(rows, current.envelope);
+      return true;
+    });
+  };
+
+  function present(view: Operation): Operation {
+    const ticket = tickets.get(view.opId);
+    const canRetry = view.canRetry && ticket?.rev === view.rev && ticket.scope === port.scope();
+    const state = view.state === "queued" && !sending.has(view.opId) ? "uncertain" : view.state;
+    return { ...view, state, canRetry };
+  }
+
+  async function rememberFailure(item: Held, error: unknown, initial = false) {
+    const failure = fail(error);
+    if (!access.current() || failure.reason === "stale") throw new ClientError("stale");
+    const { reason, code } = failure;
+    const rejected = initial && !item.repeated && (reason === "invalid" || reason === "limit");
+    const conflict = reason === "conflict" && code !== "cursor_stale";
+    return write(async rows => {
+      const current = await match(rows, item.view);
+      const state = current.receipt ? "acknowledged" : conflict ? "conflict" : rejected ? "rejected" : "uncertain";
+      if (rejected) await rows.remove("inflight", resourceKey(current.envelope));
+      return (await store(rows, current, { state, failure })).view;
+    });
+  }
+
+  async function acknowledge(item: Held, ack: OperationReceipt, current?: SessionPointer | null) {
+    const saved = await write(async rows => {
+      const pending = await match(rows, item.view);
+      const key = resourceKey(pending.envelope);
+      if (!await rows.get("floor", key)) {
+        await rows.put("counter", (await rows.get("counter", "cut") ?? 0) + 1, "cut");
+      }
+      await floor(rows, key, ack.appliedRev);
+      if (current) await observeSession(rows, current);
+      else if (pending.envelope.kind === "POST /sessions/{sessionId}/corrections" ||
+        pending.envelope.kind === "POST /sessions/{sessionId}/void") {
+        // El resumen anterior ya no es vigente. Hasta leer el detalle no afirmar el resultado.
+        await observeSession(rows, { sessionId: ack.resourceId, rev: ack.appliedRev, state: "incomplete" });
+      }
+      return store(rows, { ...pending, receipt: ack }, { state: "acknowledged" });
+    });
+    await changed();
+    return saved;
+  }
+
+  async function reconcile(item: Held): Promise<Operation> {
+    const { envelope: e, view } = item;
+    ensure(item.receipt, "blocked");
+    const guard = fence(item);
+    try {
+      const read = await reader.effective(e, guard);
+      if ("deleted" in read && read.deleted) {
+        // La lectura ya ha retirado en la misma transacción las órdenes con valores eliminados.
+        return { ...view, state: "confirmed", canRetry: false, rev: view.rev + 1 };
+      }
+      const current = "sessionId" in read ? read : undefined;
+      ensure(read.rev >= item.receipt.appliedRev && current?.state !== "incomplete", "uncertain");
+      if (current?.state === "completed" && e.kind === "POST /closures") {
+        ensure(current.data.provenance === "method" && current.data.closure.start.occurrenceId ===
+          e.command.data.start.occurrenceId && current.data.closure.start.startedAt === e.command.data.start.startedAt,
+        "uncertain");
+      }
+      if (e.kind === "POST /sessions/{sessionId}/void") ensure(current?.state === "voided", "uncertain");
+      if (e.verb === "DELETE") throw new ClientError("uncertain");
+      let invited = false;
+      if (e.kind === "POST /closures" && !e.command.source && current?.state === "completed") {
+        const habit = await reader.habit({}, guard);
+        ensure(habit.dates.includes(current.data.closure.start.habitDate), "uncertain");
+        invited = habit.rirInvitationOpId === view.opId;
+        if (invited) await reader.profile(guard);
+      }
+      const result = await write(async rows => {
+        const pending = await match(rows, view);
+        const key = resourceKey(e);
+        const minimum = await rows.get("floor", key);
+        ensure(minimum && read.rev >= minimum.rev && (!minimum.deleted || current?.state === "voided"), "uncertain");
+        const milestone = invited ? await award(rows, view.opId) : {};
+        const confirmed: Operation = { ...view, ...milestone, rev: view.rev + 1, state: "confirmed", current,
+          canRetry: false, frozen: undefined, failure: undefined };
+        if (e.kind === "POST /closures" && current && !e.command.source) {
+          const start = e.command.data.start;
+          const hold = await rows.get("session", start.sessionId);
+          ensure(hold?.opId === view.opId && hold.phase === "pending", "conflict", "session_conflict");
+          if (start.occurrenceId) ensure((await rows.get("occurrence", start.occurrenceId))?.opId === view.opId,
+            "conflict", "occurrence_conflict");
+          await reserve(rows, start, current.state === "voided" ? "voided" : "completed", view.opId);
+          await rows.put("operation", { view: { ...confirmed, inviteRir: false }, receipt: pending.receipt }, view.opId);
+        } else await rows.remove("operation", view.opId);
+        await rows.remove("inflight", key);
+        return confirmed;
+      });
+      if (result.inviteRir) grant(result.opId);
+      return result;
+    } catch (error) {
+      // Una lectura inferior al mínimo es recuperable únicamente volviendo a leer.
+      if (error instanceof ClientError && error.failure.reason === "stale" && access.current()) {
+        await fence(item)();
+        return item.view;
+      }
+      return rememberFailure(item, error);
+    }
+  }
+
+  async function send(item: Held) {
+    const { envelope: e } = item;
+    let ack: OperationReceipt;
+    try {
+      await verifyEnvelope(access, e);
+      const reply = await port.request("op:" + e.command.opId, e.path, e, fence(item, true));
+      ensure(reply.outcome === "created" || reply.outcome === "existing", "uncertain");
+      ack = receipt(reply.receipt, e);
+    } catch (error) {
+      return rememberFailure(item, error, error instanceof HttpFailure);
+    }
+    return reconcile(await acknowledge(item, ack));
+  }
+
+  async function launch(item: Held) {
+    const id = item.view.opId;
+    sending.add(id);
+    try {
+      await changed();
+      return await send(item);
+    } finally { sending.delete(id); }
+  }
+
+  function run(action: () => Promise<Operation>): Task<Operation> {
+    return attempt(access, async () => {
+      try { return await action(); }
+      finally { if (access.current()) await changed(); }
+    });
+  }
+
+  async function submit(intent: Intent, reviewed?: ActiveSession, onReserve?: (r: RowsForOwner, item: Held) => Promise<void>) {
+    const scope = port.scope();
+    ensure(scope, "blocked", "dedup_unavailable");
+    const e = await makeEnvelope(access, intent, scope);
+    const item = await write(async rows => {
+      ensure(port.scope() === scope, "blocked");
+      await checkBase(rows, e);
+      const key = resourceKey(e);
+      ensure(!await rows.get("inflight", key), "conflict", "operation_conflict");
+      const item = waiting(e);
+      if (reviewed) {
+        await checkPrevious(rows, access);
+        item.original = await separate(rows, reviewed, e.command.opId);
+      }
+      else ensure(!await rows.get("operation", e.command.opId), "conflict", "operation_conflict");
+      if (onReserve) await onReserve(rows, item);
+      await rows.put("operation", item, e.command.opId);
+      await rows.put("inflight", e.command.opId, key);
+      return item;
+    });
+    return launch(item);
+  }
+
+  function close(active: ActiveSession, options: Close) {
+    return run(async () => {
+      const reviewed = structuredClone(active);
+      const closure = freeze(reviewed, options, new Date().toISOString());
+      return submit({ kind: "POST /closures", data: closure, id: closure.start.sessionId, baseRev: 0 }, reviewed);
+    });
+  }
+
+  const operations: PendingActions = {
+    check: key => run(async () => {
+      ensure(port.readable(), "blocked");
+      const item = await write(async rows => {
+        const saved = await match(rows, key);
+        ensure(saved.view.state !== "rejected" && saved.view.state !== "conflict", "blocked");
+        ensure((saved.view.failure?.retryAfter ?? 0) <= Date.now(), "unavailable");
+        return store(rows, saved, { state: saved.receipt ? "acknowledged" : "uncertain" });
+      });
+      tickets.delete(key.opId);
+      const e = item.envelope;
+      await verifyEnvelope(access, e);
+      if (item.receipt) return reconcile(item);
+      const route = e.kind === "POST /closures" ? "/closures/" : "/operations/";
+      let resolved;
+      try {
+        resolved = lookup(await port.request("op:" + key.opId, ROOT + route + segment(key.opId),
+          undefined, fence(item)), e);
+      } catch (error) { return rememberFailure(item, error); }
+      if (resolved.status === "recorded") return reconcile(await acknowledge(item, resolved.receipt, resolved.current));
+      const saved = await write(async rows => {
+        const current = await match(rows, item.view);
+        if (resolved.current) await observeSession(rows, resolved.current);
+        const known = await rows.get("floor", resourceKey(e));
+        const canRetry = resolved.status === "absent" && resolved.retryAllowed && !resolved.current &&
+          !current.receipt && !known?.deleted && (known?.rev ?? 0) === e.command.baseRev &&
+          resolved.dedupScope === e.command.dedupScope && port.scope() === e.command.dedupScope;
+        return store(rows, current, { state: "uncertain", canRetry });
+      });
+      if (saved.view.canRetry) tickets.set(key.opId, { rev: saved.view.rev, scope: e.command.dedupScope });
+      return saved.view;
+    }),
+    retry: key => run(async () => {
+      const ticket = tickets.get(key.opId);
+      ensure(ticket?.rev === key.rev && ticket.scope === port.scope(), "blocked");
+      tickets.delete(key.opId);
+      await port.capabilities();
+      const item = await write(async rows => {
+        const saved = await match(rows, key);
+        ensure(!saved.receipt && saved.view.state === "uncertain" && saved.view.canRetry &&
+          saved.envelope.command.dedupScope === port.scope(), "blocked", "dedup_unavailable");
+        await checkBase(rows, saved.envelope);
+        return store(rows, { ...saved, repeated: true }, { state: "queued" });
+      });
+      return launch(item);
+    }),
+    reopen: key => attempt(access, async () => {
+      const active = await write(async rows => {
+        const saved = await match(rows, key);
+        ensure(port.scope() && saved.original && !saved.receipt && !saved.repeated && saved.view.state === "rejected",
+          "blocked");
+        await checkBase(rows, saved.envelope);
+        const result = await reopenSession(rows, access, key.opId, saved.original);
+        await rows.remove("operation", key.opId);
+        return result;
+      });
+      await changed();
+      return active;
+    }),
+  };
+  const post = (intent: Intent) => run(() => submit(intent));
+  const records: MethodRecords = {
+    ...reader.reads,
+    saveProfile: (data, baseRev) => post({ kind: "PUT /profile", data, baseRev, id: "self" }),
+    saveInterview: (data, baseRev) => post({ kind: "PUT /interview", data, baseRev, id: "self" }),
+    saveDraft: (data, baseRev) => post({ kind: "PUT /plans/{planId}/draft", data, baseRev, id: data.planId }),
+    accept: (id, data, baseRev) => post({ kind: "POST /plans/{planId}/versions", data, baseRev, id }),
+    propose: data => post({ kind: "POST /plans/{planId}/proposals", data, baseRev: 0, id: data.proposalId }),
+    decide: (data, baseRev) => post({ kind: "POST /plans/{planId}/decisions", data, baseRev, id: data.proposalId }),
+    correct: (data, baseRev) => post({ kind: "POST /sessions/{sessionId}/corrections", data, baseRev, id: data.sessionId }),
+    voidSession: (id, baseRev) => post({ kind: "POST /sessions/{sessionId}/void", data: null, baseRev, id }),
+    saveReference: (data, baseRev) => post({ kind: "PUT /references/{id}", data, baseRev, id: data.referenceId }),
+    saveMeasure: (data, baseRev) => post({ kind: "PUT /measures/{id}", data, baseRev, id: data.measureId }),
+    deleteReference: (id, baseRev) => post({ kind: "DELETE /references/{id}", data: null, baseRev, id }),
+    deleteMeasure: (id, baseRev) => post({ kind: "DELETE /measures/{id}", data: null, baseRev, id }),
+  };
+  return { port, records, operations, close, present, submit, run };
+}

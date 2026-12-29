@@ -1,12 +1,14 @@
 "use client";
 
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { LogIn, LogOut, UserPlus } from "lucide-react";
 
 import { confirmImport, previewImport, type Preview } from "@/lib/api-repository";
 import { TIER_LABELS } from "@/lib/quotas";
 import { Modal } from "./Modal";
+import { MethodContext } from "./navigation/MethodContext";
+import type { ImportCategory, MethodPreview } from "@/lib/method-client/types";
 import { ApiError, accountRequest, cancelAuthentication, isCurrent, requireCurrent, signIn, signOut, signUp, type Session } from "./use-session";
 
 export type AuthMode = "login" | "register";
@@ -26,7 +28,15 @@ interface AccountPanelProps {
   onClose: () => void;
 }
 
+const categories: [ImportCategory, string][] = [
+  ["plans", "Plan como borrador independiente"], ["closures", "Sesiones del método"],
+  ["references", "Referencias"], ["measures", "Medidas personales"],
+];
+
 function ImportPanel({ access, onClose, onImported }: Pick<AccountPanelProps, "access" | "onClose" | "onImported">) {
+  const client = useContext(MethodContext)?.client;
+  const [method, setMethod] = useState<MethodPreview | null>(null);
+  const [chosen, setChosen] = useState<ImportCategory[]>([]);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [weeks, setWeeks] = useState(false);
   const [sessions, setSessions] = useState(false);
@@ -44,7 +54,10 @@ function ImportPanel({ access, onClose, onImported }: Pick<AccountPanelProps, "a
   const selected = [
     weeks && preview ? preview.weeks.length + (preview.weeks.length === 1 ? " semana" : " semanas") : "",
     sessions && preview ? preview.sessions.length + (preview.sessions.length === 1 ? " sesión" : " sesiones") : "",
+    ...categories.filter(([key]) => chosen.includes(key)).map(([key, label]) => label + " (" + method?.counts[key] + ")"),
   ].filter(Boolean).join(" y ");
+  const available = !!preview && (preview.weeks.length + preview.sessions.length > 0 ||
+    !!method && Object.values(method.counts).some(count => count > 0));
 
   async function run() {
     if (busy) return;
@@ -63,17 +76,47 @@ function ImportPanel({ access, onClose, onImported }: Pick<AccountPanelProps, "a
     setMessage("");
     try {
       check();
+      const eligible = client?.imports || method ? async (ids: readonly string[]) => {
+        const result = await client?.imports?.eligibleLegacy(ids);
+        if (!result?.ok) throw new Error("No se pudo contrastar el historial local.");
+        return result.value;
+      } : undefined;
       if (!preview) {
-        const next = await previewImport(localStorage, user.id);
+        const next = await previewImport(localStorage, user.id, eligible);
+        const extra = await client?.imports?.preview();
+        if (extra && !extra.ok) throw new Error("No se pudieron comprobar los originales de este navegador.");
         check();
+        setMethod(extra?.value ?? null);
+        setChosen([]);
         setWeeks(false);
         setSessions(false);
         setPreview(next);
       } else {
-        const result = await confirmImport(localStorage, accountRequest(access), check, preview, { weeks, sessions });
+        const records = client?.records;
+        const detail = records ? async (id: string) => {
+          const result = await records.session(id);
+          check();
+          if (!result.ok || result.value.state === "incomplete") throw new Error("Falta comprobar una sesión.");
+          return result.value.state === "completed";
+        } : undefined;
+        const result = weeks || sessions
+          ? await confirmImport(localStorage, accountRequest(access), check, preview, { weeks, sessions }, detail, eligible)
+          : { created: 0, existing: 0, inactive: 0 };
         check();
-        setMessage(`Nuevos registros: ${result.created}. Ya existentes: ${result.existing}.` +
-          (result.inactive ? ` Sin vigencia confirmada: ${result.inactive}. No se han recuperado bajas.` : ""));
+        let pending = 0;
+        if (chosen.length && method) {
+          const extra = await client?.imports?.confirm(method, chosen, () => isCurrent(access) && mounted.current);
+          check();
+          if (!extra?.ok) throw new Error("La copia se ha detenido. Vuelve a comprobar la selección y sus pendientes.");
+          result.created += extra.value.confirmed;
+          result.existing += extra.value.existing;
+          result.inactive += extra.value.inactive;
+          pending = extra.value.pending;
+        }
+        setMessage((chosen.length ? `Confirmados en esta copia ${result.created}. Ya existentes ${result.existing}.` :
+          `Nuevos registros: ${result.created}. Ya existentes: ${result.existing}.`) +
+          (result.inactive ? ` Sin vigencia confirmada ${result.inactive}. Se respetan las bajas.` : "") +
+          (pending ? ` Por comprobar ${pending}. Revisa los pendientes antes de continuar.` : ""));
         setPreview(null);
         onImported?.();
       }
@@ -95,18 +138,25 @@ function ImportPanel({ access, onClose, onImported }: Pick<AccountPanelProps, "a
         <p>De este navegador a {user.email}. Los originales se conservan.</p>
         <p>Se excluyen los ejemplos, los borradores y las sesiones por confirmar.</p>
         {!!preview.pending && <p>Por comprobar de una selección anterior: {preview.pending}.</p>}
-        {preview.weeks.length + preview.sessions.length === 0 && <p>No hay semanas ni sesiones disponibles para traer.</p>}
+        {!!method?.excluded && <p>Se mantienen aquí {method.excluded} registros sin los vínculos necesarios para copiarlos.</p>}
+        {!available && <p>{method ? "No hay registros disponibles para traer." :
+          "No hay semanas ni sesiones disponibles para traer."}</p>}
         <fieldset disabled={busy}>
           <label><input type="checkbox" checked={weeks} disabled={!preview.weeks.length}
             onChange={event => setWeeks(event.target.checked)} /> Semanas ({preview.weeks.length})</label>
           <label><input type="checkbox" checked={sessions} disabled={!preview.sessions.length}
             onChange={event => setSessions(event.target.checked)} /> Sesiones ({preview.sessions.length})</label>
+          {method && categories.map(([key, label]) => <label key={key} className="block">
+            <input type="checkbox" disabled={!method.counts[key]} checked={chosen.includes(key)}
+              onChange={event => setChosen(event.target.checked ? [...chosen, key] : chosen.filter(k => k !== key))} />
+            {" "}{label} ({method.counts[key]})
+          </label>)}
         </fieldset>
         <button type="button" className="btn" onClick={onClose}>Ahora no</button>
       </>}
       <p role="status">{message}</p>
       <p role="alert" className={error ? "notice p-3" : ""}>{error}</p>
-      {(!preview || preview.weeks.length + preview.sessions.length > 0) &&
+      {(!preview || available) &&
         <button type="button" className={preview ? "btn btn-primary w-full" : "btn w-full"}
           aria-disabled={busy} onClick={run}>
           {busy ? "Comprobando…" : preview ? "Traer " + (selected || "selección") : "Traer datos de este navegador"}

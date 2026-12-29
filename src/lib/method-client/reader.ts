@@ -1,0 +1,224 @@
+import type {
+  AnyOperationEnvelope, Measure, Occurrence, PlanProposal, PlanVersion, ResourceRead, SessionRead,
+  StrengthReference,
+} from "../method/contracts.ts";
+import { PROPOSAL_DECISIONS } from "../method/contracts.ts";
+import { prepareOccurrence } from "../method/session.ts";
+import { validateOperationData, validateSessionRead, validInstant } from "../method/validation.ts";
+import { weekFromInput } from "../training-model.ts";
+import { observedDocument, observeSession } from "./observed.ts";
+import { attempt, ensure, transaction, type RowsForOwner } from "./storage.ts";
+import { natural, object, resourceKey, ROOT, segment, sessionKey, word, type Fence, type Transport } from "./transport.ts";
+import type { Access, CurrentPlan, Habit, HistoryQuery, MethodRecords, Page, Period } from "./types.ts";
+
+function planVersion(x: unknown): x is PlanVersion {
+  if (!object(x)) return false;
+  const { plan, parentVersion, acceptedAt, ...content } = x;
+  return object(plan) && word(plan.planId) && natural(plan.version) && plan.version > 0 &&
+    natural(parentVersion) && parentVersion < plan.version && validInstant(acceptedAt) &&
+    validateOperationData("PUT /plans/{planId}/draft", { ...content, planId: plan.planId, baseVersion: parentVersion });
+}
+
+export function calendar(doc: Record<string, unknown>): CurrentPlan {
+  const { rev, data, occurrences } = doc;
+  ensure(natural(rev) && Array.isArray(occurrences), "blocked");
+  if (data === null) {
+    ensure(rev === 0 && !occurrences.length, "blocked");
+    return { rev, data, occurrences: [] };
+  }
+  ensure(rev > 0 && planVersion(data) && !doc.deleted, "blocked");
+  const ids = new Set<string>();
+  const entries = occurrences.map((o): Occurrence => {
+    ensure(object(o) && word(o.occurrenceId) && !ids.has(o.occurrenceId) && word(o.dayId) && word(o.date) &&
+      object(o.plan) && o.plan.planId === data.plan.planId && o.plan.version === data.plan.version, "blocked");
+    ids.add(o.occurrenceId);
+    return prepareOccurrence(o.occurrenceId, data, o.dayId, o.date);
+  });
+  return { rev, data, occurrences: entries };
+}
+
+function proposal(x: unknown): x is PlanProposal {
+  if (!object(x) || !Array.isArray(x.changes)) return false;
+  return x.changes.every(c => object(c) && PROPOSAL_DECISIONS.some(d => d === c.decision)) &&
+    validateOperationData("POST /plans/{planId}/proposals", {
+      ...x, changes: x.changes.map(c => ({ ...c, decision: "pending" })),
+    });
+}
+
+type Guard<T> = (value: unknown) => value is T;
+const validProfile = (x: unknown) => validateOperationData("PUT /profile", x);
+const validInterview = (x: unknown) => validateOperationData("PUT /interview", x);
+const validMeasure = (x: unknown) => validateOperationData("PUT /measures/{id}", x);
+const validReference = (x: unknown) => validateOperationData("PUT /references/{id}", x);
+const validDate = (x: unknown): x is string => word(x) && !!weekFromInput(x);
+function queryString(query: HistoryQuery) {
+  const fields = new URLSearchParams();
+  if (query.from !== undefined) { ensure(validDate(query.from)); fields.set("from", query.from); }
+  if (query.to !== undefined) { ensure(validDate(query.to)); fields.set("to", query.to); }
+  ensure(!query.from || !query.to || query.from <= query.to);
+  if (query.variantId !== undefined) { segment(query.variantId); fields.set("variantId", query.variantId); }
+  if (query.cursor !== undefined) { ensure(word(query.cursor)); fields.set("cursor", query.cursor); }
+  return fields.size ? "?" + fields : "";
+}
+
+type Reads = Pick<MethodRecords, "profile" | "interview" | "currentPlan" | "draft" | "version" | "proposal" |
+  "history" | "session" | "habit" | "references" | "reference" | "measures" | "measure">;
+
+export function createReader(access: Access, port: Transport, changed: () => void) {
+  const cursors = new Map<string, { filter: string; cut: number; seen: Set<string> }>();
+  const latest = new Map<string, number>();
+  const read = <T>(run: (r: RowsForOwner) => Promise<T>) => transaction(access, "readonly", run);
+
+  /** Captura el recurso al salir y lo vuelve a contrastar antes de afectar al acceso o al estado. */
+  async function get<T>(key: string, url: string, parse: (body: Record<string, unknown>, r: RowsForOwner) => Promise<T>,
+    fence?: Fence, collection = false) {
+    const n = (latest.get(key) ?? 0) + 1;
+    latest.set(key, n);
+    const stamp = async (rows: RowsForOwner) => collection
+      ? await rows.get("counter", "cut") ?? 0 : (await rows.get("floor", key))?.rev ?? 0;
+    const start = await read(stamp);
+    const valid = async () => latest.get(key) === n && (!fence || await fence()) && await read(stamp) === start;
+    ensure(latest.get(key) === n, "stale");
+    const data = await port.request("read:" + key, ROOT + url, undefined, valid);
+    ensure(await valid(), "stale");
+    return transaction(access, "readwrite", async rows => {
+      ensure(latest.get(key) === n && await stamp(rows) === start, "stale");
+      const result = await parse(data, rows);
+      ensure(latest.get(key) === n, "stale");
+      return result;
+    });
+  }
+
+  function document<T>(key: string, accepts: Guard<T>, fence?: Fence): Promise<ResourceRead<T>> {
+    return get(key, key, async (body, rows) => {
+      const { rev, data } = body;
+      const deletable = key.startsWith("/measures/") || key.startsWith("/references/");
+      ensure(natural(rev), "blocked");
+      if (data === null) {
+        if (body.deleted === true) {
+          ensure(deletable && rev > 0, "blocked");
+          await observedDocument(rows, key, rev, true);
+          return { rev, data: null, deleted: true };
+        }
+        ensure(rev === 0 && !deletable && !body.deleted &&
+          (key === "/profile" || key === "/interview" || key.endsWith("/draft")), "blocked");
+        await observedDocument(rows, key, rev, false);
+        return { rev, data: null };
+      }
+      ensure(rev > 0 && !body.deleted && accepts(data), "blocked");
+      await observedDocument(rows, key, rev, false);
+      if (key === "/profile" && validProfile(data)) await rows.put("profile", { rev, data });
+      return { rev, data };
+    }, fence);
+  }
+  function current(fence?: Fence) {
+    return get("/plans/current", "/plans/current", async (body, rows) => {
+      const plan = calendar(body);
+      await observedDocument(rows, "/plans/current", plan.rev, false);
+      await rows.put("current", plan);
+      return plan;
+    }, fence);
+  }
+  const session = async (id: string, fence?: Fence) => {
+    const detail = await get(sessionKey(id), "/history?sessionId=" + segment(id), async (data, rows) => {
+      ensure(validateSessionRead(data) && data.sessionId === id, "blocked");
+      ensure(await observeSession(rows, data), "stale");
+      return data;
+    }, fence);
+    changed();
+    return detail;
+  };
+  function habit(period: Period = {}, fence?: Fence): Promise<Habit> {
+    const route = "/habit" + queryString({ from: period.from, to: period.to });
+    return get(route, route, async ({ dates, count, rirInvitationOpId }) => {
+      ensure(Array.isArray(dates) && dates.every(validDate) && new Set(dates).size === dates.length &&
+        count === dates.length && (rirInvitationOpId === null || word(rirInvitationOpId)), "blocked");
+      return { dates, count, rirInvitationOpId };
+    }, fence, true);
+  }
+
+  async function page<T extends StrengthReference | Measure | SessionRead>(
+    route: string, query: HistoryQuery, accepts: Guard<T>, id: (item: T) => string,
+  ): Promise<Page<T>> {
+    const filter = route + queryString({ ...query, cursor: undefined });
+    const previous = query.cursor ? cursors.get(query.cursor) : undefined;
+    if (query.cursor) ensure(previous?.filter === filter &&
+      previous.cut === await read(async r => await r.get("counter", "cut") ?? 0), "conflict", "cursor_stale");
+    const seen = new Set(previous?.seen);
+    const result = await get(route, route + queryString(query), async ({ items, nextCursor }, r) => {
+      ensure(Array.isArray(items) && items.every(accepts) && (nextCursor === null || word(nextCursor)) &&
+        nextCursor !== query.cursor, "blocked");
+      if (previous) ensure(previous.cut === (await r.get("counter", "cut") ?? 0), "conflict", "cursor_stale");
+      for (const item of items) {
+        const key = id(item);
+        ensure(!seen.has(key), "conflict", "cursor_stale");
+        seen.add(key);
+        if (validateSessionRead(item)) {
+          ensure(await observeSession(r, item), "conflict", "cursor_stale");
+        } else {
+          ensure(!(await r.get("floor", route + "/" + segment(key)))?.deleted, "conflict", "cursor_stale");
+        }
+      }
+      return { items, nextCursor, cut: await r.get("counter", "cut") ?? 0 };
+    }, undefined, true);
+    if (!query.cursor) for (const [k, v] of cursors) if (v.filter === filter) cursors.delete(k);
+    if (result.nextCursor) cursors.set(result.nextCursor, { filter, seen, cut: result.cut });
+    if (route === "/history") changed();
+    return { items: result.items, nextCursor: result.nextCursor };
+  }
+
+  const draft = (id: string, fence?: Fence) => document("/plans/" + segment(id) + "/draft",
+    (x): x is OperationDataDraft => validateOperationData("PUT /plans/{planId}/draft", x) && x.planId === id, fence);
+  const proposed = (planId: string, id: string, fence?: Fence) =>
+    document("/plans/" + segment(planId) + "/proposals/" + segment(id),
+      (x): x is PlanProposal => proposal(x) && x.proposalId === id && x.base.planId === planId, fence);
+  const measure = (id: string, fence?: Fence) => document("/measures/" + segment(id),
+    (x): x is Measure => validMeasure(x) && x.measureId === id, fence);
+  const reference = (id: string, fence?: Fence) => document("/references/" + segment(id),
+    (x): x is StrengthReference => validReference(x) && x.referenceId === id, fence);
+  const reads: Reads = {
+    profile: () => attempt(access, () => document("/profile", validProfile)),
+    interview: () => attempt(access, () => document("/interview", validInterview)),
+    currentPlan: () => attempt(access, () => current()),
+    version: ref => attempt(access, () => {
+      ensure(natural(ref.version) && ref.version > 0);
+      return document("/plans/" + segment(ref.planId) + "/versions/" + ref.version, (x): x is PlanVersion =>
+        planVersion(x) && x.plan.planId === ref.planId && x.plan.version === ref.version);
+    }),
+    draft: id => attempt(access, () => draft(id)),
+    proposal: (planId, id) => attempt(access, () => proposed(planId, id)),
+    session: id => attempt(access, () => session(id)),
+    history: (query = {}) => attempt(access, () => page("/history", query, validateSessionRead, s => s.sessionId)),
+    habit: period => attempt(access, () => habit(period)),
+    references: cursor => attempt(access, () => page("/references", { cursor }, validReference, r => r.referenceId)),
+    reference: id => attempt(access, async () => { const doc = await reference(id); if (doc.deleted) changed(); return doc; }),
+    measures: cursor => attempt(access, () => page("/measures", { cursor }, validMeasure, m => m.measureId)),
+    measure: id => attempt(access, async () => { const doc = await measure(id); if (doc.deleted) changed(); return doc; }),
+  };
+
+  async function effective(e: AnyOperationEnvelope, fence: Fence): Promise<ResourceRead<unknown> | SessionRead> {
+    const id = e.resourceId;
+    switch (e.kind) {
+      case "PUT /profile": return document(resourceKey(e), validProfile, fence);
+      case "PUT /interview": return document(resourceKey(e), validInterview, fence);
+      case "PUT /plans/{planId}/draft": return draft(id, fence);
+      case "POST /plans/{planId}/versions": return current(fence);
+      case "POST /plans/{planId}/proposals":
+      case "POST /plans/{planId}/decisions": {
+        const point = await proposed(e.command.data.base.planId, id, fence);
+        if (e.kind === "POST /plans/{planId}/decisions") await current(fence);
+        return point;
+      }
+      case "POST /closures":
+      case "POST /sessions/{sessionId}/corrections":
+      case "POST /sessions/{sessionId}/void": return session(id, fence);
+      case "PUT /references/{id}":
+      case "DELETE /references/{id}": return reference(id, fence);
+      case "PUT /measures/{id}":
+      case "DELETE /measures/{id}": return measure(id, fence);
+    }
+  }
+  return { reads, effective, habit, profile: (fence: Fence) => document("/profile", validProfile, fence) };
+}
+type OperationDataDraft = import("../method/contracts.ts").PlanDraft;
+export type Reader = ReturnType<typeof createReader>;

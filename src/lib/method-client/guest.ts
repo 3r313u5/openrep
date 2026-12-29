@@ -83,7 +83,7 @@ export async function closeLocal(rows: RowsForOwner, reviewed: ActiveSession, cl
   const summary = { ...view, ...(reached ? await award(rows, view.opId) : {}) };
   await rows.put("facts", facts, sessionId);
   await reserve(rows, closure.start, "completed", view.opId);
-  await rows.put("operation", { view: summary }, view.opId);
+  await rows.put("operation", { view: { ...summary, inviteRir: false } }, view.opId);
   return { ...summary, current };
 }
 
@@ -210,7 +210,7 @@ export function guestRecords(read: Run, write: Run, now: () => string): MethodRe
       const { from, to, variantId, cursor } = query;
       const matches = (await r.all("facts")).flatMap(f => {
         const value = effectiveSession(f);
-        const start = f.closure?.start;
+        const start = value.state === "completed" ? value.data.closure.start : f.closure?.start;
         if (start && !within(start.habitDate, query)) return [];
         if (variantId && (value.state !== "completed" ||
           !value.data.closure.positions.some(p => p.variant === variantId && p.done))) return [];

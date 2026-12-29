@@ -125,17 +125,30 @@ export interface Preferences {
   challenges: boolean;
   practice: boolean;
 }
+export type ImportCategory = "plans" | "closures" | "references" | "measures";
+export interface MethodPreview {
+  counts: Record<ImportCategory, number>;
+  excluded: number;
+}
+export interface MethodImports {
+  eligibleLegacy(ids: readonly string[]): Task<readonly string[]>;
+  preview(): Task<MethodPreview>;
+  confirm(preview: MethodPreview, categories: readonly ImportCategory[], current?: () => boolean):
+    Task<{ confirmed: number; existing: number; inactive: number; pending: number }>;
+}
 export interface MethodClient {
   getSnapshot(): MethodState;
   getServerSnapshot(): MethodState;
   subscribe(listener: () => void): () => void;
   current(): boolean;
   refresh(): Task<void>;
+  adoptPrevious(): Task<"none" | "active" | "finishing" | "adopted">;
   preferences(value: Preferences): Task<void>;
   dismissSummary(operation: OperationKey): Task<void>;
   session: SessionActions;
   readonly records: MethodRecords | null;
   readonly operations: PendingActions | null;
+  readonly imports: MethodImports | null;
 }
 
 export interface Access {
@@ -144,5 +157,6 @@ export interface Access {
   current(): boolean;
   zone?: string;
   legacyBlocked(): boolean;
+  previous?(): Pick<Storage, "getItem" | "setItem"> | null;
   invalidate?(reason: "expired" | "outdated"): void;
 }

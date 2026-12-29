@@ -43,8 +43,17 @@ export interface SavedOperation {
 
 export interface Reservation {
   sessionId: string;
+  occurrenceId?: string | null;
   opId: string | null;
   phase: "active" | "pending" | "completed" | "voided";
+}
+
+export interface ImportLink {
+  to: Owner;
+  sourceId: string;
+  targetId: string;
+  sourceRev: number;
+  opId?: string;
 }
 
 interface Rows {
@@ -69,6 +78,9 @@ interface Rows {
   counter: number;
   offered: { opId: string | null };
   preferences: Preferences;
+  previous: { raw: string; phase: "staged" | "adopted" | "finishing" };
+  originId: string;
+  importLink: ImportLink;
 }
 
 type Table = keyof Rows;
@@ -106,6 +118,11 @@ export class RowsForOwner {
     this.table = table;
     this.owner = access.owner;
     this.current = access.current;
+  }
+  /** Solo desde la importación voluntaria. El vínculo y la orden comparten transacción. */
+  importSource() {
+    ensure(this.current() && this.owner !== "local", "unauthorized");
+    return new RowsForOwner(this.table, { owner: "local", generation: 0, current: this.current, legacyBlocked: () => true });
   }
   private key(table: Table, id: string) {
     ensure(this.current(), "stale");

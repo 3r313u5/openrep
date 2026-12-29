@@ -1,3 +1,4 @@
+import { draftKey } from "../live-draft.ts";
 import type { SessionClosure } from "../method/contracts.ts";
 import {
   addPosition, adjustPosition, answerRir, closeSession, extendRest, finishRest, nextAction, postponePosition,
@@ -45,12 +46,12 @@ async function match(rows: RowsForOwner, expected: ActiveSession) {
 
 export async function reserve(rows: RowsForOwner, start: SessionClosure["start"], phase: Reservation["phase"],
   opId: string | null) {
-  const hold = { sessionId: start.sessionId, opId, phase };
+  const hold = { sessionId: start.sessionId, occurrenceId: start.occurrenceId, opId, phase };
   await rows.put("session", hold, start.sessionId);
   if (start.occurrenceId) await rows.put("occurrence", hold, start.occurrenceId);
 }
 
-async function persist(rows: RowsForOwner, active: ActiveSession) {
+export async function persist(rows: RowsForOwner, active: ActiveSession) {
   const rev = (await rows.get("counter", "active") ?? 0) + 1;
   ensure(Number.isSafeInteger(rev) && rev > active.rev, "blocked");
   const next = { ...active, rev };
@@ -59,8 +60,15 @@ async function persist(rows: RowsForOwner, active: ActiveSession) {
   return next;
 }
 
+export async function checkPrevious(rows: RowsForOwner, access: Access) {
+  const marker = await rows.get("previous");
+  if (!marker) return ensure(!access.legacyBlocked(), "blocked");
+  ensure(marker.phase === "adopted" &&
+    access.previous?.()?.getItem(draftKey(access.owner)) === marker.raw, "blocked");
+}
+
 export async function beginSession(rows: RowsForOwner, access: Access, input: Start, now: string) {
-  ensure(!access.legacyBlocked(), "blocked");
+  await checkPrevious(rows, access);
   ensure(!await activeSession(rows), "conflict", "session_conflict");
   const { plan, occurrence } = input;
   if (plan) {
@@ -170,7 +178,8 @@ export async function separate(rows: RowsForOwner, reviewed: ActiveSession, opId
 }
 
 export async function reopenSession(rows: RowsForOwner, access: Access, opId: string, original: ActiveSession) {
-  ensure(!access.legacyBlocked() && !await activeSession(rows), "conflict", "session_conflict");
+  await checkPrevious(rows, access);
+  ensure(!await activeSession(rows), "conflict", "session_conflict");
   const { start } = original.draft;
   const owns = (hold?: Reservation) => hold?.sessionId === start.sessionId && hold.phase === "pending" && hold.opId === opId;
   ensure(owns(await rows.get("session", start.sessionId)), "conflict", "session_conflict");
