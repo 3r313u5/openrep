@@ -80,12 +80,15 @@ export async function observedDocument(rows: RowsForOwner, key: string, rev: num
     const stored = await rows.get(measure ? "measure" : "reference", id);
     if (stored?.deleted && stored.rev === rev) return;
     await rows.put(measure ? "measure" : "reference", { rev, data: null, deleted: true }, id);
+    // Quitar los valores borrados. La orden DELETE solo lleva data:null y aún puede esperar su acuse.
+    const inflight = await rows.get("inflight", key);
     for (const { view } of await rows.all("operation")) {
       if (view.resourceId === id && view.kind.endsWith(measure ? "/measures/{id}" : "/references/{id}")) {
+        if (view.kind.startsWith("DELETE ")) continue;
         await rows.remove("operation", view.opId);
+        if (inflight === view.opId) await rows.remove("inflight", key);
       }
     }
-    await rows.remove("inflight", key);
     rows.invalidated = true;
   }
 }
