@@ -6,8 +6,8 @@
  * ofrece ni se termina en otra, y salir y volver a entrar en la misma cuenta lo recupera.
  *
  * Reglas (contrato §2.5 e I7):
- *  - Cada cambio es lectura, modificación y escritura **síncronas** sobre `localStorage`, nunca
- *    sobre la memoria: dos pestañas no se pisan las series.
+ *  - El formato heredado usa localStorage. La exclusión entre pestañas y la adopción del método
+ *    pertenecen a la transacción de IndexedDB.
  *  - Un borrador que esta versión no entiende no se sobrescribe: hay que descartarlo a mano.
  *  - Un borrador guardado bajo la clave de un ámbito pero que declara otro se trata como
  *    ilegible, no como propio.

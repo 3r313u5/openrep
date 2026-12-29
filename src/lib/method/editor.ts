@@ -1,5 +1,6 @@
 /** Entrevista recuperable y editor compartido por los dos orígenes del plan. */
 import { EXERCISES, exerciseById } from "../training-exercises.ts";
+import { normalizePlanSchedule, scheduleConflict } from "./agenda.ts";
 import { CATALOG_VERSION, INTERVIEW_STEPS } from "./contracts.ts";
 import type {
   Interview, InterviewAnswer, InterviewAnswers, InterviewStep, InterviewValues, PlanDay, PlanDraft, PlanSlot, PlanVersion,
@@ -61,30 +62,35 @@ export function answerStep<K extends InterviewStep>(
   return structuredClone({ step: nextStep(answers), answers });
 }
 
-export function manualPlan(planId: string, baseVersion = 0): PlanDraft {
+export function manualPlan(planId: string, baseVersion = 0, weeklyFrequency?: PlanDraft["weeklyFrequency"]): PlanDraft {
   const draft: PlanDraft = {
     planId, baseVersion, origin: "manual", rulesVersion: RULES_VERSION, catalogVersion: CATALOG_VERSION,
-    profileRev: null, reasons: [], days: [],
+    profileRev: null, reasons: [], days: [], ...(weeklyFrequency === undefined ? {} : { weeklyFrequency }),
   };
-  if (!validateOperationData("PUT /plans/{planId}/draft", draft)) throw new RangeError("Revisa el identificador de rutina.");
+  if (!validateOperationData("PUT /plans/{planId}/draft", draft)) throw new RangeError("Revisa la rutina y su frecuencia.");
   return draft;
 }
 
-export function blankDay(dayId: string, name: string): PlanDay {
-  const day = { dayId, name, slots: [] };
-  if (!validDay(day)) throw new RangeError("Revisa el identificador y nombre del día.");
+export function blankDay(dayId: string, name: string, weekday?: PlanDay["weekday"]): PlanDay {
+  const day = { dayId, name, slots: [], ...(weekday === undefined ? {} : { weekday }) };
+  if (!validDay(day)) throw new RangeError("Revisa el identificador, nombre y horario del día.");
   return day;
 }
 
-export function copyDay(day: PlanDay, dayId: string, name: string): PlanDay {
+/** La copia es un día nuevo. Solo ocupa un día fijo si se indica al copiar. */
+export function copyDay(day: PlanDay, dayId: string, name: string, weekday?: PlanDay["weekday"]): PlanDay {
   if (day.dayId === dayId || !validDay(day)) throw new RangeError("Elige otro identificador para la copia.");
-  const copy = blankDay(dayId, name);
+  const copy = blankDay(dayId, name, weekday);
   return { ...copy, slots: day.slots.map(s => ({ ...s, slotId: dayId + "/" + s.slotId, target: { ...s.target } })) };
 }
 
 export function editDay(draft: PlanDraft, day: PlanDay): PlanDraft {
-  const found = draft.days.some(d => d.dayId === day.dayId);
-  const updated = { ...draft, days: found ? draft.days.map(d => d.dayId === day.dayId ? day : d) : [...draft.days, day] };
+  if (!validDay(day)) throw new RangeError("Revisa los datos del día.");
+  const prior = draft.days.find(d => d.dayId === day.dayId);
+  const replacement = prior?.weekday !== undefined && !Object.hasOwn(day, "weekday") ?
+    { ...day, weekday: prior.weekday } : day;
+  const days = prior ? draft.days.map(d => d === prior ? replacement : d) : [...draft.days, day];
+  const updated = { ...draft, days };
   if (!validateOperationData("PUT /plans/{planId}/draft", updated)) throw new RangeError("Revisa las series, identificadores y límites del día.");
   return structuredClone(updated);
 }
@@ -127,16 +133,19 @@ export function planRestrictions(draft: PlanDraft, answers: InterviewAnswers): s
 }
 
 export function acceptDraft(
-  draft: PlanDraft, currentVersion: number, acceptedAt: string,
+  draft: PlanDraft, current: number | PlanVersion, acceptedAt: string,
   context: { answers?: InterviewAnswers; timing?: PersonalTiming } = {},
 ): PlanVersion | null {
+  const currentVersion = typeof current === "number" ? current : current.plan.version;
   if (!validateOperationData("PUT /plans/{planId}/draft", draft) || !validInstant(acceptedAt) ||
+    (typeof current !== "number" && current.plan.planId !== draft.planId) ||
     currentVersion !== draft.baseVersion || !Number.isSafeInteger(currentVersion + 1) ||
     !draft.days.some(day => day.slots.some(s => s.kind === "work")) ||
     (context.answers && planRestrictions(draft, context.answers).length) ||
     draft.days.some(day => dayTiming(day, draft.timeBudget ?? null, context.timing).fit === "over")) return null;
-  const { planId, baseVersion, ...content } = draft;
-  return structuredClone({ ...content, parentVersion: baseVersion, plan: { planId, version: baseVersion + 1 }, acceptedAt });
+  const { planId, baseVersion, ...content } = normalizePlanSchedule(draft, typeof current === "number" ? null : current);
+  if (scheduleConflict(content)) return null;
+  return { ...content, parentVersion: baseVersion, plan: { planId, version: baseVersion + 1 }, acceptedAt };
 }
 
 export function restoreVersion(
@@ -146,8 +155,10 @@ export function restoreVersion(
     !validateOperationData("POST /plans/{planId}/versions", {
       action: "restore", baseVersion: observedVersion, restoreVersion: previous.plan.version,
     }) || !validInstant(acceptedAt) || !Number.isSafeInteger(observedVersion + 1)) return null;
-  return structuredClone({
-    ...previous, plan: { planId: current.plan.planId, version: observedVersion + 1 },
+  const restored = normalizePlanSchedule(previous, current);
+  if (scheduleConflict(restored)) return null;
+  return {
+    ...restored, plan: { planId: current.plan.planId, version: observedVersion + 1 },
     parentVersion: previous.plan.version, acceptedAt,
-  });
+  };
 }

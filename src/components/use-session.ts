@@ -26,6 +26,9 @@ function change(status: Session["status"], user: SessionUser | null = null) {
   for (const listener of listeners) listener();
 }
 export const isCurrent = (access: Session) => session === access;
+export function invalidateAccess(access: Session, reason: "expired" | "outdated") {
+  if (isCurrent(access) && access.status === "account") change(reason);
+}
 export function requireCurrent(access: Session) {
   if (!isCurrent(access)) throw new ApiError(409, "El acceso ha cambiado.", { code: "stale" });
 }

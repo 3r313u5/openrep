@@ -1,5 +1,6 @@
 /** Revisión por identidad estable. Los textos explican la diferencia y nunca se ejecutan. */
 import { exerciseById } from "../training-exercises.ts";
+import { scheduleConflict } from "./agenda.ts";
 import type {
   PlanDay, PlanDraft, PlanProposal, PlanSlot, PlanVersion, ProposalChange, ProposalDecisions, TimeBudget,
 } from "./contracts.ts";
@@ -42,9 +43,10 @@ function changedOrder(before: string[], after: string[]) {
 }
 
 function asDraft(base: PlanVersion): PlanDraft {
-  const { plan, origin, catalogVersion, rulesVersion, profileRev, reasons, days, timeBudget } = base;
+  const { plan, origin, catalogVersion, rulesVersion, profileRev, reasons, days, timeBudget, weeklyFrequency } = base;
   return { planId: plan.planId, baseVersion: plan.version, origin, catalogVersion, rulesVersion,
-    profileRev, reasons, days, ...(timeBudget ? { timeBudget } : {}) };
+    profileRev, reasons, days, ...(timeBudget ? { timeBudget } : {}),
+    ...(weeklyFrequency === undefined ? {} : { weeklyFrequency }) };
 }
 
 export function buildPlanReview(base: PlanVersion, draft: PlanDraft, draftRev: number, proposalId: string): PlanReview {
@@ -73,7 +75,9 @@ export function buildPlanReview(base: PlanVersion, draft: PlanDraft, draftRev: n
     const before = previous.get(dayId);
     const after = proposed.get(dayId);
     if (!before || !after) {
-      dayDependencies.push(add(key("day", dayId), { kind: "day", dayId, before: before ?? null, after: after ?? null },
+      // La revisión no ofrece un cambio de calendario. Una alta tampoco puede fijarlo implícitamente.
+      const newDay = after ? { dayId, name: after.name, slots: after.slots } : null;
+      dayDependencies.push(add(key("day", dayId), { kind: "day", dayId, before: before ?? null, after: newDay },
         after ? "Añadir " + after.name : "Retirar " + before!.name, "selection.priorities"));
       continue;
     }
@@ -179,7 +183,7 @@ export function applyPlanReview(
     const original = byOrdinal(prior);
     const sequence = ordered(slots, original.map(slotKey), byOrdinal(after).map(slotKey), changes.some(c => c.kind === "order"));
     const reordered = !same(sequence.map(slotKey), original.map(slotKey));
-    days.set(dayId, { dayId, name, slots: sequence.map((slot, i) => ({
+    days.set(dayId, { ...prior, name, slots: sequence.map((slot, i) => ({
       ...slot, ordinal: reordered ? i + 1 : original[i].ordinal,
     })) });
   }
@@ -188,7 +192,7 @@ export function applyPlanReview(
     days: ordered(days, base.days.map(dayKey), draft.days.map(dayKey), accepted.some(c => c.kind === "order" && !c.dayId)),
     ...(timeBudget ? { timeBudget } : {}), reasons: [...new Set([...base.reasons, ...accepted.flatMap(c => c.reasons)])],
   };
-  if (!validateOperationData("PUT /plans/{planId}/draft", asDraft(version)) ||
+  if (!validateOperationData("PUT /plans/{planId}/draft", asDraft(version)) || scheduleConflict(version) ||
     !version.days.some(d => d.slots.some(s => s.kind === "work")) ||
     version.days.some(day => dayTiming(day, version.timeBudget ?? null).fit === "over")) return null;
   return { proposal, version: structuredClone(version) };

@@ -10,8 +10,7 @@
  *   404 → `not_found` · 409 `session_conflict` → `conflict` · 409 `session_mismatch` →
  *   `mismatch` · 409 `sessions_limit` → `limit`.
  * Lo que no se reconoce (otro 4xx, un error sin forma de `ApiError`, una respuesta inesperada)
- * es `unavailable`: no se sabe si se guardó, así que el envío se queda pendiente y se reintenta
- * con la misma carga, que es idempotente por `id`.
+ * es `unavailable`. El cliente conserva el cierre pendiente para consultarlo sin reenviarlo.
  */
 
 import type { ApiRequest } from "./api-repository.ts";

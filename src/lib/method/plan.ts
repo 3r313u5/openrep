@@ -3,8 +3,9 @@ import { EXERCISES, exerciseById } from "../training-exercises.ts";
 import type { Exercise } from "../training-exercises.ts";
 import { MUSCLES } from "../training-model.ts";
 import type { MuscleId } from "../training-model.ts";
+import { isWeekday } from "./agenda.ts";
 import type {
-  Interview, InterviewSchedule, LoadMode, MethodProfile, PlanDay, PlanDraft, PlanSlot, StrengthReference, VariantId,
+  Interview, InterviewSchedule, LoadMode, MethodProfile, PlanDay, PlanDraft, PlanSlot, StrengthReference, VariantId, Weekday,
 } from "./contracts.ts";
 import { answered, blankDay, manualPlan, planRestrictions, removeSlots } from "./editor.ts";
 import { plannedMap } from "./metrics.ts";
@@ -66,8 +67,9 @@ const strength = RULES["goal.strength"].value;
 const relevant = RULES["stimulus.relevantSets"].value;
 const scale = TWELFTHS_PER_SET;
 
-function dayDistribution(schedule: InterviewSchedule): (number | null)[] {
-  return schedule.kind === "fixed_days" ? [...schedule.weekdays].sort((a, b) => a - b) :
+function dayDistribution(schedule: InterviewSchedule): (Weekday | null)[] {
+  // La entrevista ya está validada, pero un horario antiguo tipa sus días como number.
+  return schedule.kind === "fixed_days" ? schedule.weekdays.filter(isWeekday).sort((a, b) => a - b) :
     Array.from({ length: schedule.sessionsPerWeek ?? 1 }, () => null);
 }
 
@@ -218,13 +220,14 @@ export function recommendPlan(input: PlanRequest): Recommendation {
   const details: DayRecommendation[] = [];
   const shorterDays: PlanDay[] = [];
   const priorStimulus = new Map<MuscleId, number>();
-  const hasFrequency = schedule && (schedule.kind === "fixed_days" || schedule.sessionsPerWeek !== null);
-  const base = manualPlan(input.planId, input.baseVersion);
+  const weeklyFrequency = schedule?.kind === "fixed_days" ? schedule.weekdays.length : schedule?.sessionsPerWeek;
+  const hasFrequency = weeklyFrequency != null;
+  const base = manualPlan(input.planId, input.baseVersion, weeklyFrequency);
   let fits: Recommendation["fit"] = calendar.length && budget ? "fits" : "unknown";
   let canShorten = true;
 
   for (const [index, weekday] of calendar.entries()) {
-    const day = blankDay(input.planId + "/d" + (index + 1), "Día " + (index + 1));
+    const day = blankDay(input.planId + "/d" + (index + 1), "Día " + (index + 1), weekday);
     const slots: PlanSlot[] = [];
     const decisions: DayRecommendation["decisions"] = [];
     const contributions = new Map<MuscleId, number>();

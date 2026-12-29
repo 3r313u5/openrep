@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import test from "node:test";
+import { closeSession, startSession } from "../method/session.ts";
+import { lookup, makeEnvelope, receipt, segment, transport, verifyEnvelope } from "./transport.ts";
+import type { Access } from "./types.ts";
+
+const access: Access = { owner: "u:A", generation: 1, current: () => true, legacyBlocked: () => false };
+const instant = "2026-12-29T22:55:00Z";
+const id = "550e8400-e29b-41d4-a716-446655440000";
+const draft = startSession({ sessionId: id, startedAt: instant });
+const data = closeSession(draft, { closedAt: instant, confirmEmpty: true });
+
+test("el sobre fija titular, bytes UTF-8 y ruta, sin transmitir la generación ni el titular", async () => {
+  const e = await makeEnvelope(access, { kind: "POST /closures", data, baseRev: 0, id }, "ámbito");
+  assert.equal(e.owner, access.owner);
+  assert.equal(e.path, "/api/v2/closures");
+  assert.equal(e.fingerprint, createHash("sha256").update("POST\n/api/v2/closures\n" + e.body).digest("hex"));
+  assert.match(e.command.nonce, /^[0-9a-f]{32}$/);
+  assert.deepEqual(Object.keys(JSON.parse(e.body)), ["opId", "baseRev", "dedupScope", "nonce", "data"]);
+  await verifyEnvelope({ ...access, generation: 3 }, e);
+  await assert.rejects(verifyEnvelope({ ...access, owner: "u:B" }, e));
+  await assert.rejects(verifyEnvelope(access, { ...e, body: e.body + " " }));
+  await assert.rejects(verifyEnvelope(access, { ...e, path: "/api/v2/profile" }));
+  await assert.rejects(makeEnvelope(access, { kind: "POST /closures", data, baseRev: 0, id: "ajena" }, "ámbito"));
+  for (const unsafe of ["..", ".", "a/b", "a?b", "a#b", ""]) assert.throws(() => segment(unsafe));
+});
+
+test("RC-13 exige consulta completa por operación, sesión y acuse que coincida con el cuerpo", async () => {
+  const e = await makeEnvelope(access, { kind: "POST /closures", data, baseRev: 0, id }, "scope");
+  const opId = e.command.opId;
+  const absent = { opId, dedupScope: "scope", status: "absent", receipt: null, retryAllowed: true };
+  assert.throws(() => lookup(absent, e));
+  assert.throws(() => lookup({ ...absent, current: null, status: "unknown" }, e));
+  assert.throws(() => lookup({ ...absent, current: { sessionId: "otra", rev: 1, state: "completed" } }, e));
+  assert.equal(lookup({ ...absent, current: null }, e).retryAllowed, true);
+  const proof = { opId, kind: e.kind, resourceId: id, appliedRev: 1, fingerprint: e.fingerprint };
+  for (const patch of [{ opId: "otra" }, { kind: "PUT /profile" }, { resourceId: "otro" },
+    { appliedRev: 0 }, { fingerprint: "" }]) assert.throws(() => receipt({ ...proof, ...patch }, e));
+  const result = lookup({ ...absent, status: "recorded", retryAllowed: false, receipt: proof,
+    current: { sessionId: id, rev: 3, state: "voided" } }, e);
+  assert.equal(result.current?.rev, 3);
+  assert.equal(result.receipt?.appliedRev, 1);
+});
+
+test("las capacidades no se infieren y una petición invalidada antes del envío no llega a fetch", async t => {
+  let generation = 1;
+  const port = transport({ ...access, current: () => generation === 1 });
+  const spy = t.mock.method(globalThis, "fetch", async () => Response.json({ minClient: 2, methodEnabled: true }));
+  await port.capabilities();
+  assert.equal(port.scope(), null);
+  assert.equal(port.readable(), false);
+  await assert.rejects(port.request("late", "/api/v2/profile", undefined, async () => {
+    generation = 3;
+    return true;
+  }));
+  assert.equal(spy.mock.callCount(), 1);
+});

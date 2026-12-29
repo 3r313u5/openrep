@@ -1,12 +1,13 @@
 import { createApiRepository } from "@/lib/api-repository";
 import { createLiveController } from "@/lib/live-controller";
-import { browserLiveStorage, readDraft } from "@/lib/live-draft";
+import { browserLiveStorage, draftKey, readDraft } from "@/lib/live-draft";
 import { canonicalSession, type DraftScope } from "@/lib/live-session";
+import { createMethodClient } from "@/lib/method-client/client";
 import { createApiSessionRepository } from "@/lib/session-api-repository";
 import { createLocalSessionRepository, failure } from "@/lib/session-repository";
 import { browserStorage, createLocalStorageRepository } from "@/lib/storage";
 import { createTrainingStore } from "@/lib/training-store";
-import { accountRequest, isCurrent, requireCurrent, type Session } from "../use-session";
+import { accountRequest, invalidateAccess, isCurrent, requireCurrent, type Session } from "../use-session";
 
 /** Se crea solo tras elegir invitado o verificar la cuenta. Las vistas comparten este único par. */
 export function workspace(access: Session) {
@@ -43,8 +44,7 @@ export function workspace(access: Session) {
     },
   };
 
-  // El controlador v1 intenta complete también al despertar. Solo una acción sobre un
-  // borrador activo puede autorizar su primer envío, nunca la reactivación de una vista.
+  // Solo una acción sobre un borrador activo puede autorizar su primer envío.
   let intent: string | undefined;
   const uncertain = () => failure("unavailable", "Falta confirmar si se ha guardado.");
   const controller = createLiveController({
@@ -81,5 +81,11 @@ export function workspace(access: Session) {
   // Una baja puede invalidar incluso un 401 de una comprobación anterior.
   const inspectWeek = (monday: string, valid: () => boolean) =>
     (local ? repository : createApiSessionRepository(accountRequest(access, valid))).loadWeek(monday);
-  return { store, controller, actions, inspectWeek, scope, volatile: !storage };
+  const method = createMethodClient({
+    owner: scope, generation: access.generation, current, zone: access.user?.defaultZone,
+    invalidate: reason => invalidateAccess(access, reason),
+    previous: () => current() ? browserStorage() : null,
+    legacyBlocked: () => !scopedStorage || scopedStorage.getItem(draftKey(scope)) !== null,
+  });
+  return { store, controller, actions, inspectWeek, method, scope, volatile: !storage };
 }
