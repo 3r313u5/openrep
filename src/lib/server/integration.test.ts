@@ -94,14 +94,18 @@ test("1. ensureSchema es idempotente y conserva los cambios de flags", async () 
   await Promise.all([ensureSchema(ctx.db), ensureSchema(ctx.db)]);
   await ctx.db.query(`UPDATE feature_flags SET enabled_global = TRUE WHERE key = 'coach_voice'`);
   await ensureSchema(ctx.db);
-  assert.deepEqual(await ctx.db.query(`SELECT id FROM schema_migrations ORDER BY id`), [{ id: "001_phase1_foundation" }, { id: "002_live_sessions" }]);
+  assert.deepEqual(await ctx.db.query(`SELECT id FROM schema_migrations ORDER BY id`),
+    [{ id: "001_phase1_foundation" }, { id: "002_live_sessions" }, { id: "003_method" }]);
   const flags = await ctx.db.query<{ key: string; enabled_global: boolean }>(`SELECT key, enabled_global FROM feature_flags ORDER BY key`);
   assert.deepEqual(flags.map(f => f.key), INITIAL_FLAGS.map(f => f.key).sort());
   assert.deepEqual(flags.filter(f => f.enabled_global).map(f => f.key), ["coach_voice"], "un flag cambiado a mano no se pisa al migrar");
   await ctx.db.query(`UPDATE feature_flags SET enabled_global = FALSE WHERE key = 'coach_voice'`);
   const tables = await ctx.db.query<{ table_name: string }>(
     `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name`);
-  assert.deepEqual(tables.map(t => t.table_name), ["feature_flags", "health_pillars_weekly", "quota_usage_weekly", "schema_migrations",
+  assert.deepEqual(tables.map(t => t.table_name), ["feature_flags", "health_pillars_weekly", "method_accounts", "method_agenda",
+    "method_closures", "method_corrections", "method_current", "method_documents", "method_milestones", "method_occurrences",
+    "method_policy", "method_proposals",
+    "method_receipts", "method_sessions", "method_sources", "method_versions", "quota_usage_weekly", "schema_migrations",
     "training_weeks", "user_sessions", "users", "weekly_exercise_sets", "weekly_muscle_overrides", "workout_sessions", "workout_sets"]);
   assert.deepEqual(await api.systemHealth(ctx), { db: { ok: true, mode: ctx.db.mode }, cache: { ok: true, mode: "memory" } });
 });

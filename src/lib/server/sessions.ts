@@ -1,14 +1,15 @@
 // Sesiones en vivo de la cuenta (contrato §7). Toda función recibe el userId autenticado y toda consulta
 // filtra por user_id. Lo que entra y lo que sale pasa por la validación del dominio (live-session.ts):
 // el servidor no arregla nada al guardar, y al leer omite lo que ya no valida en vez de convertirlo en 0.
-import { createHash } from "node:crypto";
-import { canonicalSession, lastMarks, parseCompletedSession, sessionWeek } from "../live-session.ts";
+import { lastMarks, parseCompletedSession, sessionWeek } from "../live-session.ts";
 import type { CompletedSession, Marks } from "../live-session.ts";
 import { exerciseById } from "../training-exercises.ts";
 import { weekFromInput } from "../training-model.ts";
 import { isoTime } from "./auth.ts";
 import type { AppContext } from "./context.ts";
 import type { SqlExecutor } from "./db.ts";
+import { conflict, guardLegacy, lockAccount } from "./method-access.ts";
+import { contentHash, resolveMilestone } from "./method-reader.ts";
 import { HttpError } from "./http.ts";
 
 type Row = Record<string, unknown>;
@@ -22,7 +23,7 @@ export const MARKS_WINDOW = 100;
 // Margen para un reloj de dispositivo adelantado. Más allá, la fecha no es creíble.
 export const FUTURE_TOLERANCE_MS = 24 * 3600 * 1000;
 
-const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+export const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 export type SaveOutcome = "created" | "existing";
 export interface SaveResult { id: string; outcome: SaveOutcome }
@@ -31,10 +32,7 @@ export interface VoidResult { id: string; outcome: "voided" | "already_voided" }
 const invalidSession = (message: string, index: number | null, path: string) =>
   new HttpError(400, message, "invalid_session", { index, path });
 
-// Huella del contenido normalizado. Un reintento con la misma carga da la misma huella.
-export function contentHash(session: CompletedSession) {
-  return createHash("sha256").update(canonicalSession(session)).digest("hex");
-}
+export { contentHash };
 
 // Valida el lote entero antes de tocar la base: un solo elemento no válido rechaza la petición.
 // Devuelve las sesiones normalizadas por el dominio (fechas con milisegundos), que son las que se guardan.
@@ -71,15 +69,20 @@ async function insertRows(db: SqlExecutor, table: string, columns: readonly stri
 
 const SET_COLUMNS = ["user_id", "session_id", "position", "exercise_id", "reps", "weight_kg", "rir", "source", "completed_at"] as const;
 
+export function insertSets(tx: SqlExecutor, userId: string, session: CompletedSession) {
+  return insertRows(tx, "workout_sets", SET_COLUMNS, session.sets.map((set, position) =>
+    [userId, session.id, position, set.exerciseId, set.reps, set.weightKg, set.rir, set.source, set.completedAt]));
+}
+
 async function countSessions(db: SqlExecutor, userId: string, weekMonday?: string) {
   const rows = weekMonday === undefined
-    ? await db.query<Row>(`SELECT COUNT(*)::int AS n FROM workout_sessions WHERE user_id = $1`, [userId])
-    : await db.query<Row>(`SELECT COUNT(*)::int AS n FROM workout_sessions WHERE user_id = $1 AND week_monday = $2`, [userId, weekMonday]);
+    ? await db.query<Row>(`SELECT COUNT(*)::int AS n FROM method_sessions WHERE user_id = $1`, [userId])
+    : await db.query<Row>(`SELECT COUNT(*)::int AS n FROM method_sessions WHERE user_id = $1 AND week_monday = $2`, [userId, weekMonday]);
   return Number(rows[0]?.n ?? 0);
 }
 
 // Se comprueba después de insertar y dentro de la misma transacción: si un tope se supera, se revierte todo.
-async function assertLimits(db: SqlExecutor, userId: string, weeks: ReadonlySet<string>) {
+export async function assertLimits(db: SqlExecutor, userId: string, weeks: ReadonlySet<string>) {
   for (const week of [...weeks].sort()) {
     if (await countSessions(db, userId, week) > MAX_SESSIONS_PER_WEEK) {
       throw new HttpError(409, `La semana ya tiene el máximo de ${MAX_SESSIONS_PER_WEEK} sesiones.`, "sessions_limit", { week });
@@ -104,8 +107,12 @@ export async function saveSessions(ctx: AppContext, userId: string, raw: unknown
   return ctx.db.transaction(async tx => {
     // Pone en fila las escrituras de sesiones de la misma cuenta: el recuento de los topes no puede
     // quedarse viejo por otra petición simultánea. El guardado de semanas usa el mismo bloqueo de cuenta.
-    const account = await tx.query(`SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE`, [userId]);
-    if (!account.length) throw new HttpError(401, "Inicia sesión para continuar.", "unauthenticated");
+    await lockAccount(tx, userId, true);
+    await guardLegacy(tx, userId, "append");
+    if ((await tx.query(`SELECT 1 FROM method_sessions WHERE user_id = $1 AND id = ANY($2::text[]) AND method_origin LIMIT 1`,
+      [userId, sessions.map(s => s.id)])).length) {
+      throw new HttpError(409, "La sesión ya tiene un registro del método.", "session_conflict");
+    }
     const stamp = now.toISOString();
     const results: SaveResult[] = new Array(sessions.length);
     const createdWeeks = new Set<string>();
@@ -117,8 +124,7 @@ export async function saveSessions(ctx: AppContext, userId: string, raw: unknown
          ON CONFLICT (user_id, id) DO NOTHING RETURNING id`,
         [userId, session.id, session.weekMonday, session.startedAt, session.completedAt, JSON.stringify(session.plan), hash, stamp]);
       if (inserted.length) {
-        await insertRows(tx, "workout_sets", SET_COLUMNS, session.sets.map((set, position) =>
-          [userId, session.id, position, set.exerciseId, set.reps, set.weightKg, set.rir, set.source, set.completedAt]));
+        await insertSets(tx, userId, session);
         createdWeeks.add(session.weekMonday);
         results[index] = { id: session.id, outcome: "created" };
         continue;
@@ -130,12 +136,15 @@ export async function saveSessions(ctx: AppContext, userId: string, raw: unknown
       }
       results[index] = { id: session.id, outcome: "existing" };
     }
-    if (createdWeeks.size) await assertLimits(tx, userId, createdWeeks);
+    if (createdWeeks.size) {
+      await assertLimits(tx, userId, createdWeeks);
+      await resolveMilestone(tx, userId);
+    }
     return results;
   });
 }
 
-const SESSION_SELECT = `SELECT id, week_monday, started_at, completed_at, plan_json FROM workout_sessions`;
+const SESSION_SELECT = `SELECT id, week_monday, started_at, completed_at, plan_json, content_hash FROM workout_sessions`;
 const nullableNumber = (value: unknown) => (value === null || value === undefined ? null : Number(value));
 const knownExercise = (value: unknown) => exerciseById(value) !== null;
 
@@ -161,14 +170,14 @@ function assemble(sessionRows: readonly Row[], setRows: readonly Row[]): Complet
         rir: nullableNumber(set.rir), completedAt: isoTime(set.completed_at), source: String(set.source),
       }));
       const dropped = setsRows.length - sets.length + (Array.isArray(rawPlan) && Array.isArray(plan) ? rawPlan.length - plan.length : 0);
-      if (dropped > 0) console.warn("[openrep] sesión leída sin las filas de ejercicios fuera del catálogo:", id, dropped);
+      if (dropped > 0) console.warn("[openrep] se omitieron ejercicios fuera del catálogo");
       const parsed = parseCompletedSession({
         id, weekMonday: String(row.week_monday), startedAt: isoTime(row.started_at), completedAt: isoTime(row.completed_at), plan, sets,
       });
       if (parsed.ok) sessions.push(parsed.session);
-      else console.warn("[openrep] sesión omitida al leer: ya no es válida:", id, parsed.path || "(raíz)");
-    } catch (error) {
-      console.warn("[openrep] sesión omitida al leer:", id, error instanceof Error ? error.message : error);
+      else console.warn("[openrep] sesión no válida al leer");
+    } catch {
+      console.warn("[openrep] no se pudo leer la sesión");
     }
   }
   return sessions;
@@ -176,7 +185,7 @@ function assemble(sessionRows: readonly Row[], setRows: readonly Row[]): Complet
 
 // Lee las series de las sesiones dadas por su id. Así una sesión de la lista nunca se queda sin las suyas
 // aunque otra petición cree o anule sesiones entre las dos consultas.
-async function withSets(db: SqlExecutor, userId: string, sessionRows: readonly Row[]): Promise<CompletedSession[]> {
+async function withSets(db: SqlExecutor, userId: string, sessionRows: readonly Row[], requireComplete: boolean): Promise<CompletedSession[]> {
   if (sessionRows.length === 0) return [];
   const ids = sessionRows.map(row => String(row.id));
   const setRows = await db.query<Row>(
@@ -184,7 +193,10 @@ async function withSets(db: SqlExecutor, userId: string, sessionRows: readonly R
      WHERE user_id = $1 AND session_id IN (${ids.map((_, i) => "$" + (i + 2)).join(", ")})
      ORDER BY session_id, position`,
     [userId, ...ids]);
-  return assemble(sessionRows, setRows);
+  const sessions = assemble(sessionRows, setRows);
+  if (requireComplete && (sessions.length !== sessionRows.length ||
+    sessions.some((session, i) => contentHash(session) !== sessionRows[i].content_hash))) conflict("client_outdated");
+  return sessions;
 }
 
 // Sesiones completadas de una semana (las anuladas no salen), por inicio y, a igualdad, por id.
@@ -193,16 +205,24 @@ export async function listSessionsOfWeek(ctx: AppContext, userId: string, week: 
   if (monday === null || monday !== week) {
     throw new HttpError(400, "La semana debe ser un lunes válido (YYYY-MM-DD).", "invalid_week");
   }
-  const rows = await ctx.db.query<Row>(
-    `${SESSION_SELECT} WHERE user_id = $1 AND week_monday = $2 AND status = 'completed' ORDER BY started_at, id`, [userId, monday]);
-  return { week: monday, sessions: await withSets(ctx.db, userId, rows) };
+  return ctx.db.transaction(async tx => {
+    await lockAccount(tx, userId, false);
+    const activated = await guardLegacy(tx, userId, "read");
+    const rows = await tx.query<Row>(
+      `${SESSION_SELECT} WHERE user_id = $1 AND week_monday = $2 AND status = 'completed' ORDER BY started_at, id`, [userId, monday]);
+    return { week: monday, sessions: await withSets(tx, userId, rows, activated) };
+  });
 }
 
 // Última marca de cada ejercicio entre las MARKS_WINDOW sesiones completadas más recientes.
 export async function listMarks(ctx: AppContext, userId: string): Promise<Marks> {
-  const rows = await ctx.db.query<Row>(
-    `${SESSION_SELECT} WHERE user_id = $1 AND status = 'completed' ORDER BY completed_at DESC, id DESC LIMIT ${MARKS_WINDOW}`, [userId]);
-  return lastMarks(await withSets(ctx.db, userId, rows));
+  return ctx.db.transaction(async tx => {
+    await lockAccount(tx, userId, false);
+    const activated = await guardLegacy(tx, userId, "read");
+    const rows = await tx.query<Row>(
+      `${SESSION_SELECT} WHERE user_id = $1 AND status = 'completed' ORDER BY completed_at DESC, id DESC LIMIT ${MARKS_WINDOW}`, [userId]);
+    return lastMarks(await withSets(tx, userId, rows, activated));
+  });
 }
 
 // Anula una sesión propia. Es idempotente y la sesión anulada no vuelve: sus filas se conservan como lápida.
@@ -211,11 +231,18 @@ export async function voidSession(ctx: AppContext, userId: string, id: string): 
   const notFound = new HttpError(404, "La sesión no existe.", "not_found");
   if (!UUID_V4.test(id)) throw notFound;
   return ctx.db.transaction(async tx => {
-    const rows = await tx.query<Row>(`SELECT status FROM workout_sessions WHERE user_id = $1 AND id = $2 FOR UPDATE`, [userId, id]);
+    await lockAccount(tx, userId, true);
+    await guardLegacy(tx, userId, "append");
+    const rows = await tx.query<Row>(`SELECT status FROM method_sessions WHERE user_id = $1 AND id = $2 FOR UPDATE`, [userId, id]);
     if (!rows[0]) throw notFound;
     if (rows[0].status === "voided") return { id, outcome: "already_voided" };
-    await tx.query(`UPDATE workout_sessions SET status = 'voided', updated_at = $3 WHERE user_id = $1 AND id = $2`,
-      [userId, id, ctx.now().toISOString()]);
+    await markVoided(tx, userId, id, ctx.now());
     return { id, outcome: "voided" };
   });
+}
+
+export async function markVoided(tx: SqlExecutor, userId: string, id: string, now: Date) {
+  await tx.query(`UPDATE method_sessions SET status = 'voided' WHERE user_id = $1 AND id = $2`, [userId, id]);
+  await tx.query(`UPDATE workout_sessions SET status = 'voided', updated_at = $3 WHERE user_id = $1 AND id = $2`,
+    [userId, id, now.toISOString()]);
 }

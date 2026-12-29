@@ -22,12 +22,12 @@ export function json(data: unknown, status = 200, headers: Record<string, string
 
 export function errorResponse(error: unknown) {
   if (error instanceof HttpError) return json({ error: error.message, code: error.code, ...error.details }, error.status);
-  // El detalle queda en el registro del servidor. El cliente recibe un mensaje genérico.
-  console.error("[openrep] error interno:", error instanceof Error ? error.message : error);
+  // Un error del controlador SQL puede incluir valores privados o fragmentos del cuerpo.
+  console.error("[openrep] error interno de la API");
   return json({ error: "No se pudo completar la operación. Inténtalo de nuevo.", code: "internal" }, 500);
 }
 
-const MAX_BODY_BYTES = 512 * 1024;
+export const MAX_BODY_BYTES = 512 * 1024;
 export async function readJson(request: Request): Promise<Record<string, unknown>> {
   const text = await request.text();
   if (text.length > MAX_BODY_BYTES) throw new HttpError(413, "La petición es demasiado grande.", "too_large");
