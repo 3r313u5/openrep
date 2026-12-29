@@ -42,7 +42,7 @@ interface MapProps {
   onSelect: (id: MuscleId) => void;
 }
 
-function Silhouette({ className, seam }: { className: string; seam?: boolean }) {
+export function Silhouette({ className, seam }: { className: string; seam?: boolean }) {
   return (
     <g className={className}>
       <ellipse cx={HEAD.cx} cy={HEAD.cy} rx={HEAD.rx} ry={HEAD.ry} />

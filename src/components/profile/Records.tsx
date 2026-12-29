@@ -1,0 +1,258 @@
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useMethod } from "@/components/navigation/MethodContext";
+import { LOAD_MODES, MEASURE_TYPES } from "@/lib/method/contracts";
+import type { LoadMode, MeasureType, StrengthReference, VariantId } from "@/lib/method/contracts";
+import { estimateReference } from "@/lib/method/metrics";
+import { exerciseById } from "@/lib/training-exercises";
+import { validateOperationData } from "@/lib/method/validation";
+import { weekFromInput } from "@/lib/training-model";
+import { decimal, FigureError, FiguresFields, invalid, readFigures, VariantField } from "./Fields";
+import { confirmed, dateLabel, documentKey, entryId, figuresText, first, modes, number, pageAt, today, type Entry } from "./readings";
+import { Pager, Reading, Sheet, Status, Title, useAction, useBack, useObserved, useRead, useReadingFocus, type Back, type Scope } from "./controls";
+import css from "./profile.module.css";
+
+const types: Record<MeasureType, string> = {body_weight:"Peso", waist:"Cintura", hip:"Cadera", arm:"Brazo"};
+const units = (type: MeasureType) => type === "body_weight" ? "kg" : "cm";
+const missing = "No se ha podido comprobar el registro. Esto no confirma que se haya borrado.";
+
+function Row({row}: {row: Entry}) {
+  if ("measureId" in row) return <div>
+    <h3>{types[row.type]} · {number(row.value)} {row.unit}</h3>
+    <p>{dateLabel(row.measuredOn)} · {row.origin === "manual" ? "Manual" : "Importada"}</p>
+  </div>;
+  const estimate = estimateReference(row);
+  return <div>
+    <h3>{exerciseById(row.variant)?.name}</h3>
+    <p>{row.kind === "tested_max" ? "Máximo probado" : "Referencia"} · {dateLabel(row.date)}</p>
+    <p>{figuresText(row.figures)} · {modes[row.loadMode]}
+      {row.figures.rir !== null && " · RIR " + number(row.figures.rir)}</p>
+    {estimate && <p className={css.muted}>1RM estimado · {number(estimate.valueKg)} kg · {estimate.formula} · {estimate.rulesVersion}</p>}
+  </div>;
+}
+
+function RecordFields({measure, initial, draft, validation}: {
+  measure: boolean; initial?: Entry; draft: Record<string, string>; validation?: FigureError;
+}) {
+  const ref = initial && "referenceId" in initial ? initial : undefined;
+  const item = initial && "measureId" in initial ? initial : undefined;
+  const [type, setType] = useState<MeasureType>((draft.type as MeasureType) ?? item?.type ?? "body_weight");
+  const [variant, setVariant] = useState<VariantId | "">((draft.variant as VariantId) ?? ref?.variant ?? "");
+  const [kind, setKind] = useState(draft.kind ?? (ref?.kind === "tested_max" ? "max" : ref?.figures.seconds != null ? "seconds" : "reps"));
+  return <>
+    <label>Fecha<input name="date" defaultValue={draft.date ?? item?.measuredOn ?? ref?.date ?? today()} placeholder="AAAA-MM-DD" /></label>
+    {measure ? <>
+      <label>Medida<select name="type" value={type} onChange={event => setType(event.target.value as MeasureType)}>
+        {MEASURE_TYPES.map(name => <option key={name} value={name}>{types[name]}</option>)}
+      </select></label>
+      <label>Valor ({units(type)})<input name="value" inputMode="decimal" defaultValue={draft.value ?? item?.value?.toString().replace(".",",") ?? ""} /></label>
+    </> : <>
+      <VariantField variant={variant} change={setVariant}/>
+      <label>Referencia<select name="kind" value={kind} onChange={e => setKind(e.target.value)}>
+        <option value="reps">Serie reciente</option><option value="seconds">Serie por tiempo</option><option value="max">Máximo probado</option>
+      </select></label>
+      <label>Modo de carga<select name="mode" defaultValue={draft.mode ?? ref?.loadMode ?? "unknown"}>
+        {LOAD_MODES.map(mode => <option key={mode} value={mode}>{modes[mode]}</option>)}
+      </select></label>
+      <FiguresFields key={kind} unit={kind === "seconds" ? kind : "reps"} max={kind === "max"}
+        initial={ref?.figures} draft={draft} validation={validation}/>
+    </>}
+  </>;
+}
+
+function readForm(form: HTMLFormElement, measure: boolean, id: string, initial?: Entry): Entry {
+  const data = new FormData(form);
+  const date = String(data.get("date"));
+  if (!weekFromInput(date)) invalid(form, "date", "Indica una fecha válida con el formato AAAA-MM-DD.");
+  if (measure) {
+    const type = data.get("type") as MeasureType;
+    const row = {measureId:id, type, measuredOn:date, unit:units(type), value:decimal(data.get("value")),
+      origin:initial && "measureId" in initial ? initial.origin : "manual"};
+    if (!validateOperationData("PUT /measures/{id}", row)) invalid(form, "value", "Indica una medida mayor que cero.");
+    return row;
+  }
+  if (!data.get("variant")) invalid(form, "variant", "Elige un ejercicio.");
+  const max = data.get("kind") === "max";
+  const seconds = data.get("kind") === "seconds";
+  const figures = readFigures(form, seconds ? "seconds" : "reps", max);
+  if (initial && "referenceId" in initial) {
+    if (seconds && initial.figures.seconds !== null) figures.weightKg = initial.figures.weightKg;
+    if (max && initial.kind === "tested_max") {
+      figures.reps = initial.figures.reps;
+      figures.rir = initial.figures.rir;
+    }
+  }
+  if (!max && !seconds && !figures.reps) throw new FigureError(form, "reps", "Indica las repeticiones de la serie.");
+  const row: StrengthReference = {referenceId:id, variant:data.get("variant") as VariantId,
+    kind:max ? "tested_max" : "recent_set", date, figures, loadMode:data.get("mode") as LoadMode};
+  if (!validateOperationData("PUT /references/{id}", row)) invalid(form, "kind", "Revisa los datos de la referencia.");
+  return row;
+}
+
+type Detail = Back & {measure: boolean; id: string; creating: boolean; close: (text?: string) => void};
+function EntryDetail({measure, id, creating, bindBack, close}: Detail) {
+  const {client, state} = useMethod();
+  const [stage, change] = useState<"detail" | "edit" | "delete" | "verify">(creating ? "edit" : "detail");
+  const seen = useObserved();
+  const action = useAction();
+  const [validation, setValidation] = useState<FigureError>();
+  const key = documentKey(measure, id);
+  const [base, observe] = useState(0);
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const preserve = useReadingFocus();
+  // La acción verifica su propio resultado. Otra lectura simultánea del mismo
+  // detalle invalidaría esa verificación en el transporte de cuenta.
+  const query = useRead(useCallback(({records, valid}: Scope) =>
+    seen.detail(records, measure, id, valid), [measure, id, seen]), !action.busy && (!creating || stage === "verify"), "document");
+  const current = query.data;
+  const initial = current?.data ?? undefined;
+  const rev = current?.rev ?? 0;
+  const pending = state.pending.some(op => op.resourceId === id);
+  const label = measure ? "medida" : "referencia";
+  const returnTo = useRef<"edit" | "delete" | null>(null);
+  const editor = useRef<HTMLButtonElement>(null);
+  const remove = useRef<HTMLButtonElement>(null);
+  const formTitle = useRef<HTMLHeadingElement>(null);
+  function cancel() {
+    if (creating) return close();
+    action.cancel();
+    setValidation(undefined);
+    setDraft({});
+    if (action.busy) query.retry();
+    returnTo.current = stage === "edit" ? "edit" : "delete";
+    change("detail");
+  }
+  useLayoutEffect(() => {
+    if (stage === "edit") formTitle.current?.focus();
+    if (returnTo.current && stage === "detail") {
+      (returnTo.current === "edit" ? editor : remove).current?.focus();
+      returnTo.current = null;
+    }
+  }, [stage]);
+  useBack(bindBack, () => {
+    if (!creating && stage === "edit") return cancel();
+    close();
+  });
+
+  function submit(form?: HTMLFormElement) {
+    const records = client.records;
+    if (!records || pending || action.busy || state !== client.getSnapshot() || !state.writable || (!creating && !initial) || base !== rev) return;
+    let entry: Entry | undefined;
+    if (form) {
+      try {entry = readForm(form, measure, id, initial);}
+      catch (reason) {
+        if (reason instanceof FigureError) {
+          action.setError("");
+          setValidation(reason);
+        } else action.setError((reason as Error).message);
+        return;
+      }
+    } else if (stage !== "delete" || rev < 1) return;
+    void action.run(async valid => {
+      const result = await (entry ? "measureId" in entry ? records.saveMeasure(entry, rev) : records.saveReference(entry, rev)
+        : measure ? records.deleteMeasure(id, rev) : records.deleteReference(id, rev));
+      if (!valid() || (!result.ok && result.reason === "stale")) return;
+      if (!result.ok && result.reason === "invalid") {
+        action.setError("Revisa los datos antes de guardar.");
+        return;
+      }
+      const accepted = result.ok && confirmed(result.value) && result.value.resourceId === id;
+      if (accepted) seen.document(key, rev + 1, false);
+      change("verify");
+      if (!accepted) {
+        action.setError("No se ha podido confirmar el cambio. Comprueba la revisión vigente.");
+        query.retry();
+        return;
+      }
+      const snapshot = client.getSnapshot();
+      const current = () => valid() && snapshot === client.getSnapshot();
+      const fresh = await seen.detail(records, measure, id, current);
+      if (!current()) return;
+      if (fresh.rev <= rev || (!fresh.deleted && (!fresh.data || entryId(fresh.data) !== id)) || (!entry && !fresh.deleted))
+        throw new Error();
+      close(fresh.deleted ? "Registro eliminado" : "Registro guardado");
+    }, missing);
+  }
+
+  return <div className={css.stack}>
+    <Title>{creating ? "Añadir " + label : "Detalle de la " + label}</Title>
+    <button type="button" onClick={() => close()}>Volver a la lista</button>
+    {action.error && stage !== "delete" && !query.failed && <p className={css.error} role="alert">{action.error}</p>}
+    {action.busy ? <Status>Comprobando el cambio…</Status> :
+      (!creating || stage === "verify") && !current ? <Reading {...query} message={missing} pending="Consultando el registro…"/> :
+      current?.deleted ? <p>Registro eliminado</p> :
+      (stage === "edit" || stage === "delete") && base !== rev ? <div className={css.stack}>
+        <p>El registro ha cambiado. Revisa la versión actual antes de continuar.</p>
+        <button type="button" onClick={cancel}>Ver revisión actual</button>
+      </div> :
+      <section className={css.panel} ref={preserve}>
+        {initial && <><p className={css.muted}>Revisión {rev}</p><Row row={initial}/></>}
+        {pending && <p>Hay un cambio por confirmar.</p>}
+        {state.writable && !pending && (stage === "detail" || stage === "delete") && <>
+          <button type="button" ref={editor} onClick={() => {observe(rev); change("edit");}}>Editar {label}</button>
+          <button type="button" ref={remove} className={css.danger} onClick={() => {observe(rev); change("delete");}}>Borrar {label}</button>
+        </>}
+        {state.writable && !pending && stage === "edit" && <form className={css.stack} key={rev}
+          onChange={event => {
+            setValidation(undefined);
+            const field = event.target;
+            if (field instanceof HTMLInputElement || field instanceof HTMLSelectElement)
+              setDraft({...draft, [field.name]:field.value});
+          }}
+          onSubmit={event => {event.preventDefault(); submit(event.currentTarget);}}>
+          {!creating && <h3 ref={formTitle} tabIndex={-1}>Editar {label}</h3>}
+          <RecordFields measure={measure} initial={initial} draft={draft} validation={validation}/>
+          <button type="button" onClick={cancel}>Cancelar</button>
+          <button className={css.primary} type="submit">Guardar {label}</button>
+        </form>}
+        {!pending && stage === "delete" && <Sheet bindBack={bindBack} title={"Borrar " + label} onClose={cancel}>
+          {initial && <Row row={initial}/>}
+          <p>Se borrará el registro y sus resultados derivados.</p>
+          <button type="button" data-initial onClick={cancel}>Conservar {label}</button>
+          {state.writable && <button className={css.danger} type="button"
+            onClick={() => submit()}>Confirmar borrado</button>}
+        </Sheet>}
+        {stage === "verify" && <button type="button" onClick={() => close()}>Volver</button>}
+      </section>}
+  </div>;
+}
+
+export function Records({measure, bindBack}: Back & {measure: boolean}) {
+  const {state} = useMethod();
+  const [at, move] = useState(first);
+  const [selected, select] = useState<{id:string; creating:boolean}>();
+  const [notice, setNotice] = useState("");
+  const focus = useRef<number | null>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const add = useRef<HTMLButtonElement>(null);
+  const query = useRead(useCallback(async ({records, valid, seen}: Scope) => {
+    const page = await pageAt<Entry>(cursor => measure ? records.measures(cursor) : records.references(cursor), at, valid);
+    if (!valid()) throw new Error();
+    return {...page, items:await seen.page(records, page.items, measure, valid)};
+  }, [measure, at]), !selected, "document");
+  const page = query.data;
+  useLayoutEffect(() => {
+    if (selected || focus.current === null || (!page && !query.failed)) return;
+    const buttons = list.current?.querySelectorAll("button");
+    (buttons?.[Math.min(focus.current, buttons.length - 1)] ?? add.current)?.focus();
+    focus.current = null;
+  }, [selected, page, query.failed]);
+  const label = measure ? "medida" : "referencia";
+  if (selected) return <EntryDetail measure={measure} bindBack={bindBack} {...selected}
+    close={text => {select(undefined); setNotice(text ?? "");}}/>;
+  return <section className={css.panel}>
+    <p>{measure ? "Las medidas son opcionales" : "Las referencias son opcionales. No suman series al historial."}</p>
+    {state.writable && <button ref={add} type="button" onClick={() => {
+      focus.current = -1; select({creating:true, id:crypto.randomUUID()});
+    }}>Añadir {label}</button>}
+    <Status>{notice}</Status>
+    {!page ? <Reading {...query} message="No se ha podido cargar esta lista." pending="Consultando registros…"/> : <>
+      <ul className={css.list} ref={list}>{page.items.map((row,index) =>
+        <li key={entryId(row)} className={css.stack}>
+          <Row row={row}/>
+          <button type="button" onClick={() => {focus.current = index; select({id:entryId(row),creating:false});}}>Ver {label}</button>
+        </li>)}
+      </ul>
+      <Pager page={page} move={next => {focus.current = 0; move(next);}}/>
+    </>}
+  </section>;
+}
