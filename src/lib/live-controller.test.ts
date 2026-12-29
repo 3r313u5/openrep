@@ -182,23 +182,45 @@ describe("P2-T6 · pestañas", () => {
     assert.equal(b.controller.getSnapshot().weekSessions.length, 1);
   });
 
-  test("K5: dos pestañas pulsan Terminar sobre la misma sesión y cuenta una vez", async () => {
+  test("K5: dos pestañas terminan la misma sesión, un envío y convergencia al comprobar", async () => {
     const storage = fakeStorage();
-    const a = await open(storage);
+    const spied = spy(createLocalSessionRepository(() => storage));
+    let release!: () => void;
+    spied.gate = new Promise<void>(resolve => { release = resolve; });
+    const a = await open(storage, { repository: spied.repo });
     plan(a.controller);
     a.controller.recordSet("press_banca");
     a.controller.recordSet("press_banca");
-    const b = await open(storage);
-    const results = await Promise.all([a.controller.finish(), b.controller.finish()]);
-    assert.deepEqual(results, [{ ok: true }, { ok: true }]);
+    const id = a.controller.getSnapshot().draft!.id;
+    const b = await open(storage, { repository: spied.repo });
+    const first = a.controller.finish();
+    const competing = await b.controller.finish();
+    assert.equal(competing.ok, false);
+    assert.equal(spied.calls.length, 1);
+    assert.equal(spied.calls[0].id, id);
+    assert.equal(b.controller.getSnapshot().draft?.frozen?.id, id);
+    assert.equal(b.controller.discard(id).ok, false);
+    assert.equal(await b.controller.checkPending(), "absent");
+    assert.equal(storage.raw(SESSIONS_KEY), null);
+    release();
+    assert.deepEqual(await first, { ok: true });
+    b.events.fire("storage", { key: draftKey("local") });
+    b.events.fire("storage", { key: signalKey("local") });
     assert.equal(readDraft(storage, "local").draft, null);
     for (const tab of [a, b]) {
       await tab.controller.whenIdle();
+      assert.equal(tab.controller.scope, "local");
       assert.equal(tab.controller.getSnapshot().draft, null);
-      assert.equal(tab.controller.getSnapshot().weekSessions.length, 1);
+      assert.deepEqual(tab.controller.getSnapshot().weekSessions, [spied.calls[0]]);
     }
     const stored = JSON.parse(storage.raw(SESSIONS_KEY)!).sessions;
-    assert.equal(Object.keys(stored).length, 1);
+    assert.deepEqual(Object.keys(stored), [id]);
+    assert.equal(stored[id].sets.length, 2);
+    assert.equal(spied.calls.length, 1);
+    plan(a.controller);
+    const later = storage.raw(draftKey("local"));
+    assert.equal((await b.controller.finish()).ok, false);
+    assert.equal(storage.raw(draftKey("local")), later);
   });
 });
 
@@ -260,58 +282,72 @@ describe("P2-T7 · envío", () => {
     assert.equal((await createControllerWithoutSession().finish()).ok, false);
   });
 
-  test("unavailable deja finishing y el evento online reintenta la misma carga; la sesión cuenta una vez", async () => {
+  test("unavailable conserva la carga exacta y online no reenvía ni libera lo ya guardado", async () => {
     const storage = fakeStorage();
     const spied = spy(createLocalSessionRepository(() => storage));
-    spied.script = ["lost"]; // K2: el servidor guardó pero la respuesta se pierde
+    spied.script = ["lost"];
     const { controller, events } = await open(storage, { repository: spied.repo });
     plan(controller);
     controller.recordSet("press_banca");
     controller.recordSet("dominadas", { reps: null, weightKg: 0, rir: null });
-    const first = await controller.finish();
-    assert.equal(first.ok, false);
-    let state = controller.getSnapshot();
+    assert.equal((await controller.finish()).ok, false);
+    const state = controller.getSnapshot();
     assert.equal(state.finishing, "failed");
     assert.equal(state.finishIssue, "unavailable");
     assert.equal(state.draft?.status, "finishing");
-    assert.equal(readDraft(storage, "local").draft?.status, "finishing", "el borrador congelado sobrevive en el almacenamiento");
-
+    const key = draftKey("local");
+    const raw = storage.raw(key)!;
+    assert.deepEqual(JSON.parse(raw).frozen, spied.calls[0]);
+    const prior = storage.snapshot();
+    events.fire("online");
     events.fire("online");
     await controller.whenIdle();
-    assert.equal(spied.calls.length, 2, "una llamada más");
-    assert.equal(JSON.stringify(spied.calls[1]), JSON.stringify(spied.calls[0]), "la misma carga, byte a byte");
-    state = controller.getSnapshot();
-    assert.equal(state.finishing, "idle");
-    assert.equal(state.draft, null);
-    assert.equal(readDraft(storage, "local").draft, null);
-    assert.equal(state.weekSessions.length, 1);
+    assert.equal(await controller.checkPending(), "found");
+    assert.equal(storage.snapshot(), prior);
+    assert.equal(storage.raw(key), raw);
+    assert.equal(spied.calls.length, 1);
+    // Acción local expresa. Se acredita la copia vigente sin reenviarla.
+    assert.deepEqual(await controller.retry(), { ok: true });
+    await controller.whenIdle();
+    assert.equal(controller.getSnapshot().finishing, "idle");
+    assert.equal(controller.getSnapshot().draft, null);
+    assert.equal(storage.raw(key), null);
+    assert.deepEqual(controller.getSnapshot().weekSessions, [spied.calls[0]]);
     assert.equal(Object.keys(JSON.parse(storage.raw(SESSIONS_KEY)!).sessions).length, 1);
-    // Sin más eventos no hay más llamadas: no hay bucles.
     events.fire("online");
-    await tick();
-    assert.equal(spied.calls.length, 2);
+    await controller.whenIdle();
+    assert.equal(spied.calls.length, 1);
   });
 
-  test("volver a la pestaña (visibilitychange) también reintenta, pero solo si está visible", async () => {
+  test("visibilitychange solo revalida. La ausencia comprobada local permite una acción idéntica", async () => {
     const storage = fakeStorage();
     const spied = spy(createLocalSessionRepository(() => storage));
-    spied.script = [{ ok: false, reason: "unavailable", message: "sin red" }];
+    spied.script = [{ ok: false, reason: "unavailable", message: "sin guardar" }];
     const { controller, doc } = await open(storage, { repository: spied.repo });
     plan(controller);
     controller.recordSet("press_banca");
     await controller.finish();
-    (doc as { visibilityState: string }).visibilityState = "hidden";
-    doc.fire("visibilitychange");
-    await tick();
-    assert.equal(spied.calls.length, 1, "oculta: no reintenta");
-    (doc as { visibilityState: string }).visibilityState = "visible";
-    doc.fire("visibilitychange");
-    await controller.whenIdle();
+    const raw = storage.raw(draftKey("local"))!;
+    const reads = spied.loadWeekCalls;
+    for (const visibilityState of ["hidden", "visible", "hidden", "visible"]) {
+      doc.visibilityState = visibilityState;
+      doc.fire("visibilitychange");
+      await controller.whenIdle();
+      assert.equal(spied.calls.length, 1);
+      assert.equal(storage.raw(draftKey("local")), raw);
+      assert.equal(storage.raw(SESSIONS_KEY), null);
+    }
+    assert.equal(spied.loadWeekCalls, reads + 2);
+    assert.equal(await controller.checkPending(), "absent");
+    assert.equal(spied.calls.length, 1);
+    assert.deepEqual(await controller.retry(), { ok: true });
     assert.equal(spied.calls.length, 2);
+    assert.equal(JSON.stringify(spied.calls[1]), JSON.stringify(spied.calls[0]));
     assert.equal(controller.getSnapshot().draft, null);
+    assert.deepEqual(controller.getSnapshot().weekSessions, [spied.calls[0]]);
   });
 
-  test("K3: un controlador nuevo con el borrador finishing reintenta solo y cuenta una vez", async () => {
+  test("K3: recrear desde finishing y reconectar conserva la copia y solo la consulta expresamente", async () => {
     const storage = fakeStorage();
     const lost = spy(createLocalSessionRepository(() => storage));
     lost.script = ["lost"];
@@ -319,16 +355,22 @@ describe("P2-T7 · envío", () => {
     plan(first.controller);
     first.controller.recordSet("press_banca");
     await first.controller.finish();
-    first.unsubscribe(); // se recarga la página
-    assert.equal(readDraft(storage, "local").draft?.status, "finishing");
-
+    first.unsubscribe();
+    const raw = storage.raw(draftKey("local"))!;
+    assert.equal(JSON.parse(raw).status, "finishing");
+    assert.deepEqual(JSON.parse(raw).frozen, lost.calls[0]);
     const reload = spy(createLocalSessionRepository(() => storage));
-    const second = make(storage, { repository: reload.repo });
-    second.controller.subscribe(() => {});
-    await second.controller.load();
-    assert.equal(reload.calls.length, 1, "reintento automático al cargar");
-    assert.equal(JSON.stringify(reload.calls[0]), JSON.stringify(lost.calls[0]));
+    const second = await open(storage, { repository: reload.repo });
+    second.events.fire("online");
+    second.doc.fire("visibilitychange");
+    await second.controller.whenIdle();
+    assert.equal(await second.controller.checkPending(), "found");
+    assert.equal(reload.calls.length, 0);
+    assert.equal(storage.raw(draftKey("local")), raw);
+    assert.deepEqual(second.controller.getSnapshot().draft?.frozen, lost.calls[0]);
+    assert.deepEqual(await second.controller.retry(), { ok: true });
     assert.equal(second.controller.getSnapshot().draft, null);
+    assert.equal(reload.calls.length, 0);
     assert.equal(Object.keys(JSON.parse(storage.raw(SESSIONS_KEY)!).sessions).length, 1);
   });
 
@@ -354,57 +396,85 @@ describe("P2-T7 · envío", () => {
     }
   });
 
-  test("mismatch, unauthorized y conflict dejan el borrador congelado en su ámbito", async () => {
-    const cases = [
-      { reason: "mismatch", issue: "mismatch" },
-      { reason: "unauthorized", issue: "unauthorized" },
-      { reason: "conflict", issue: "conflict" },
-    ] as const;
-    for (const { reason, issue } of cases) {
+  for (const reason of ["mismatch", "unauthorized", "conflict"] as const) {
+    test(reason + " congela en su ámbito sin convertir el fallo en permiso de reintento", async () => {
       const storage = fakeStorage();
       const spied = spy(createLocalSessionRepository(() => storage));
       spied.script = [{ ok: false, reason, message: "x" }];
-      const { controller, events } = await open(storage, { scope: "u:cuenta-a" as DraftScope, repository: spied.repo });
+      const { controller, events } = await open(storage, { scope: "u:cuenta-a", repository: spied.repo });
       plan(controller);
       controller.recordSet("press_banca");
       const result = await controller.finish();
       assert.equal(result.ok, false, reason);
       const state = controller.getSnapshot();
       assert.equal(state.finishing, "failed", reason);
-      assert.equal(state.finishIssue, issue, reason);
+      assert.equal(state.finishIssue, reason);
       assert.equal(state.draft?.status, "finishing", reason);
-      assert.notEqual(state.draft?.frozen, null, reason);
+      assert.deepEqual(state.draft?.frozen, spied.calls[0]);
       assert.equal(readDraft(storage, "u:cuenta-a").draft?.status, "finishing", reason);
-      assert.equal(storage.raw(SESSIONS_KEY), null, `${reason}: no se escribió ninguna sesión`);
+      assert.equal(storage.raw(SESSIONS_KEY), null);
       assert.notEqual(state.message, "");
-
-      // Sin decisión de la persona no se reintenta solo (salvo 401: no hay riesgo, vuelve con la cuenta).
+      assert.doesNotMatch(state.message, /se guardará/i);
+      const prior = storage.snapshot();
       events.fire("online");
-      await tick();
-      assert.equal(spied.calls.length, reason === "unauthorized" ? 2 : 1, reason);
-    }
-  });
+      await controller.whenIdle();
+      assert.equal(await controller.checkPending(), "absent");
+      assert.equal((await controller.retry()).ok, false);
+      assert.equal((await controller.confirmReplaceHistory()).ok, false);
+      assert.equal(spied.calls.length, 1);
+      assert.equal(storage.snapshot(), prior);
+    });
+  }
 
-  test("K8: tras un 401, al volver a entrar con la misma cuenta se reintenta solo y cuenta una vez", async () => {
+  test("K8: 401 y A → B → A. Solo la segunda A puede comprobar, nunca reenvía", async () => {
     const storage = fakeStorage();
-    const expired = spy(createLocalSessionRepository(() => storage));
+    const server = account(fakeStorage());
+    const expired = spy(server.repo);
     expired.script = [{ ok: false, reason: "unauthorized", message: "caducada" }];
-    const first = await open(storage, { scope: "u:cuenta-a" as DraftScope, repository: expired.repo });
+    let generation = 1;
+    const first = await open(storage, { scope: SCOPE_A, repository: expired.repo, current: () => generation === 1 });
     plan(first.controller);
     first.controller.recordSet("press_banca");
     await first.controller.finish();
+    assert.equal(expired.calls.length, 1);
+    const raw = storage.raw(draftKey(SCOPE_A))!;
+    assert.deepEqual(JSON.parse(raw).frozen, expired.calls[0]);
+    server.hold = true;
+    const late = first.controller.checkPending();
+    server.hold = false;
     first.unsubscribe();
-
-    // Mientras tanto, sin cuenta: ni ve ni toca el borrador de la cuenta.
+    generation = 2;
+    const reads = server.loadWeekCalls;
+    const b = await open(storage, { scope: SCOPE_B, current: () => generation === 2 });
+    assert.equal(b.controller.getSnapshot().draft, null);
+    assert.equal(await b.controller.checkPending(), "unknown");
+    assert.equal((await b.controller.retry()).ok, false);
+    assert.equal(server.loadWeekCalls, reads);
+    assert.equal(first.controller.getSnapshot(), INITIAL_LIVE_STATE);
+    assert.equal((await first.controller.retry()).ok, false);
+    assert.equal(first.controller.discard(expired.calls[0].id).ok, false);
+    b.unsubscribe();
     const local = await open(storage, { scope: "local" });
     assert.equal(local.controller.getSnapshot().draft, null);
     local.unsubscribe();
 
-    const back = spy(createLocalSessionRepository(() => storage));
-    const again = await open(storage, { scope: "u:cuenta-a" as DraftScope, repository: back.repo });
-    assert.equal(back.calls.length, 1);
-    assert.equal(again.controller.getSnapshot().draft, null);
-    assert.equal(Object.keys(JSON.parse(storage.raw(SESSIONS_KEY)!).sessions).length, 1);
+    generation = 3;
+    const back = spy(server.repo);
+    const again = await open(storage, { scope: SCOPE_A, repository: back.repo, current: () => generation === 3 });
+    again.events.fire("online");
+    await again.controller.whenIdle();
+    assert.equal(await again.controller.checkPending(), "absent");
+    assert.equal((await again.controller.retry()).ok, false);
+    // El servidor de prueba termina de hacer visible la sesión durante la segunda visita.
+    await server.repo.complete(expired.calls[0]);
+    assert.equal(await again.controller.checkPending(), "found");
+    server.release();
+    assert.equal(await late, "stale");
+    assert.equal(back.calls.length, 0);
+    assert.equal(expired.calls.length, 1);
+    assert.equal(storage.raw(draftKey(SCOPE_A)), raw);
+    assert.deepEqual(again.controller.getSnapshot().draft?.frozen, expired.calls[0]);
+    assert.deepEqual(await server.repo.loadWeek(WEEK), { ok: true, blocked: false, sessions: [expired.calls[0]] });
   });
 
   test("el ámbito u:A nunca lee ni borra el borrador local ni el de u:B", async () => {
@@ -517,7 +587,7 @@ describe("P2-T7 · envío", () => {
     assert.equal(controller.getSnapshot().draft, null);
   });
 
-  test("blocked: el historial ilegible deja la sesión congelada hasta confirmar; después se guarda", async () => {
+  test("blocked: proteger el original es obligatorio antes de recuperar una única sesión local", async () => {
     const storage = fakeStorage({ [SESSIONS_KEY]: "{roto" });
     const spied = spy(createLocalSessionRepository(() => storage));
     const { controller, events } = await open(storage, { repository: spied.repo });
@@ -529,19 +599,69 @@ describe("P2-T7 · envío", () => {
     let state = controller.getSnapshot();
     assert.equal(state.finishIssue, "blocked");
     assert.equal(state.draft?.status, "finishing");
-    assert.equal(storage.raw(SESSIONS_KEY), "{roto", "no se escribió nada");
+    const raw = storage.raw(draftKey("local"));
+    assert.deepEqual(JSON.parse(raw!).frozen, spied.calls[0]);
     events.fire("online");
-    await tick();
-    assert.equal(spied.calls.length, 1, "sin confirmación no hay reintentos");
-
+    await controller.whenIdle();
+    assert.equal(await controller.checkPending(), "blocked");
+    assert.equal((await controller.retry()).ok, false);
+    assert.equal(spied.calls.length, 1);
+    for (const key of ["openrep.sessions.v1.backup", SESSIONS_KEY]) {
+      storage.failWrites = k => k === key;
+      assert.equal((await controller.confirmReplaceHistory()).ok, false);
+      assert.equal(storage.raw(SESSIONS_KEY), "{roto");
+      assert.equal(storage.raw(draftKey("local")), raw);
+      assert.equal(spied.calls.length, 1);
+    }
+    storage.failWrites = null;
     assert.deepEqual(await controller.confirmReplaceHistory(), { ok: true });
     await controller.whenIdle();
     state = controller.getSnapshot();
     assert.equal(state.draft, null);
     assert.equal(state.historyBlocked, false);
-    assert.equal(state.weekSessions.length, 1);
+    assert.deepEqual(state.weekSessions, [spied.calls[0]]);
     assert.equal(storage.raw("openrep.sessions.v1.backup"), "{roto");
     assert.equal(spied.calls.length, 2);
+    assert.equal(JSON.stringify(spied.calls[1]), JSON.stringify(spied.calls[0]));
+    assert.deepEqual(Object.keys(JSON.parse(storage.raw(SESSIONS_KEY)!).sessions), [spied.calls[0].id]);
+  });
+
+  test("una anulación local prevalece sobre la copia y el resultado existing", async () => {
+    const storage = fakeStorage();
+    const spied = spy(createLocalSessionRepository(() => storage));
+    spied.script = ["lost"];
+    const { controller } = await open(storage, { repository: spied.repo });
+    plan(controller);
+    controller.recordSet("press_banca");
+    await controller.finish();
+    const id = spied.calls[0].id;
+    await controller.voidSession(id);
+    await controller.whenIdle();
+    const prior = storage.snapshot();
+    assert.equal((await controller.retry()).ok, false);
+    assert.equal(spied.calls.length, 1);
+    assert.equal(storage.snapshot(), prior);
+    assert.deepEqual(controller.getSnapshot().weekSessions, []);
+    assert.deepEqual(controller.getSnapshot().draft?.frozen, spied.calls[0]);
+    assert.equal(JSON.parse(storage.raw(SESSIONS_KEY)!).sessions[id].status, "voided");
+  });
+
+  test("una respuesta de guardado local sin lectura coincidente no retira la copia", async () => {
+    const storage = fakeStorage();
+    const spied = spy(createLocalSessionRepository(() => storage));
+    spied.script = [{ ok: true, outcome: "created" }];
+    const { controller } = await open(storage, { repository: spied.repo });
+    plan(controller);
+    controller.recordSet("press_banca");
+    assert.equal((await controller.finish()).ok, false);
+    const raw = storage.raw(draftKey("local"));
+    assert.deepEqual(JSON.parse(raw!).frozen, spied.calls[0]);
+    assert.equal(await controller.checkPending(), "absent");
+    assert.equal(storage.raw(draftKey("local")), raw);
+    assert.deepEqual(controller.getSnapshot().weekSessions, []);
+    assert.deepEqual(await controller.retry(), { ok: true });
+    assert.equal(storage.raw(draftKey("local")), null);
+    assert.deepEqual(controller.getSnapshot().weekSessions, [spied.calls[0]]);
   });
 
   test("openrep.v2 no cambia en todo el recorrido", async () => {

@@ -26,6 +26,7 @@ import type { LiveStorage } from "./live-draft.ts";
 import {
   DEFAULT_TARGET,
   addExercise as domainAddExercise,
+  canonicalSession,
   completeAsPlanned as domainCompleteAsPlanned,
   extendRest as domainExtendRest,
   freezeDraft,
@@ -50,8 +51,8 @@ import type {
   SessionTarget,
   SetValues,
 } from "./live-session.ts";
-import { SESSIONS_KEY } from "./session-repository.ts";
-import type { CompleteResult, SessionRepository } from "./session-repository.ts";
+import { MESSAGE_BLOCKED, MESSAGE_UNAVAILABLE, readHistory, SESSIONS_KEY } from "./session-repository.ts";
+import type { CompleteResult, SessionRepository, WeekResult } from "./session-repository.ts";
 import type { ExerciseId } from "./training-exercises.ts";
 import { weekFromInput } from "./training-model.ts";
 
@@ -109,6 +110,8 @@ export type LiveDocument = LiveEvents & { visibilityState?: string };
 
 export interface LiveControllerOptions {
   scope: DraftScope;
+  current?: () => boolean;
+  inspectWeek?: (monday: string, valid: () => boolean) => Promise<WeekResult>;
   /** `null` si el navegador no deja usar `localStorage`: el borrador dura solo esta visita. */
   storage: LiveStorage | null;
   repository: SessionRepository;
@@ -141,7 +144,9 @@ export interface LiveController {
   completeAsPlanned(): Promise<ActionResult>;
   /** Congela la carga y la envía. Un segundo `finish()` mientras hay uno en curso devuelve la misma promesa. */
   finish(): Promise<ActionResult>;
-  /** Conserva la firma v1 sin autorizar otro envío de resultado desconocido. */
+  /** Leer la semana del titular no envía, confirma ni retira el borrador. */
+  checkPending(valid?: () => boolean): Promise<"found" | "absent" | "unknown" | "blocked" | "stale">;
+  /** Solo para el historial local comprobable. Nunca reenvía un cierre de cuenta. */
   retry(): Promise<ActionResult>;
   /**
    * Descarta el borrador `draftId` del ámbito (la confirmación es cosa de la interfaz). Si lo
@@ -167,8 +172,8 @@ const TEXT_INVALID = "No se ha podido guardar el cambio.";
 const TEXT_SENDING = "Se está guardando la sesión.";
 const TEXT_MISMATCH = "La sesión es de otra cuenta: se conserva aquí hasta que vuelvas a entrar con la suya.";
 const TEXT_CONFLICT =
-  "Ya hay guardada otra versión de esta sesión. Se conserva la que había; puedes descartar la de este navegador.";
-const TEXT_UNAUTHORIZED = "Tu sesión ha caducado. La sesión en vivo se guardará cuando vuelvas a entrar con tu cuenta.";
+  "El historial no coincide con esta sesión. Conservamos la copia sin modificar el historial.";
+const TEXT_UNAUTHORIZED = "Tu sesión ha caducado. Vuelve a entrar con tu cuenta para comprobar el cierre.";
 const TEXT_MEMORY = "Este navegador no permite guardar el borrador: durará solo esta visita.";
 const TEXT_DISCARD_CHANGED = "La sesión en curso ha cambiado en otra pestaña: no se ha descartado. Revísala antes de descartarla.";
 
@@ -195,6 +200,7 @@ const sortSessions = (list: CompletedSession[]): CompletedSession[] =>
 
 export function createLiveController(options: LiveControllerOptions): LiveController {
   const { scope, repository } = options;
+  const verified = options.current ?? (() => true);
   const memoryOnly = options.storage === null || options.storage === undefined;
   const storage: LiveStorage = options.storage ?? createMemoryStorage();
   const events = options.events === undefined ? browserEvents() : options.events;
@@ -210,9 +216,11 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
   /** Cada lectura de sesiones o marcas lleva un número: una respuesta vieja no pisa una nueva. */
   let weekSeq = 0;
   let marksSeq = 0;
+  let checkSeq = 0;
   const background = new Set<Promise<unknown>>();
 
   const emit = (patch: Partial<LiveState>) => {
+    if (!verified()) return;
     state = { ...state, ...patch };
     for (const listener of [...listeners]) listener();
   };
@@ -228,13 +236,17 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
 
   /** Pone en el estado lo que hay guardado ahora mismo para este ámbito. */
   const syncDraft = () => {
+    if (!verified()) return;
     const read = readDraft(storage, scope);
     if (state.ready && state.draftUnreadable === read.unreadable && JSON.stringify(state.draft) === JSON.stringify(read.draft)) return;
-    emit({ ready: true, draft: read.draft, draftUnreadable: read.unreadable });
+    const changed = read.draft?.id !== state.draft?.id;
+    emit({ ready: true, draft: read.draft, draftUnreadable: read.unreadable,
+      ...(changed ? { finishing: "idle", finishIssue: null, message: "" } as const : {}) });
   };
 
   /** Edita el borrador activo: lectura, modificación y escritura síncronas. */
   const mutate = (edit: (draft: LiveDraft) => LiveResult): ActionResult => {
+    if (!verified()) return fail(TEXT_MISMATCH);
     let error = "";
     const result = updateDraft(storage, scope, (current) => {
       if (current === null) {
@@ -261,10 +273,10 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
 
   const loadWeekSessions = async (): Promise<void> => {
     const week = state.week;
-    if (week === null) return;
+    if (week === null || !verified()) return;
     const seq = ++weekSeq;
     const result = await repository.loadWeek(week);
-    if (seq !== weekSeq || state.week !== week) return;
+    if (!verified() || seq !== weekSeq || state.week !== week) return;
     if (result.ok) {
       emit({
         weekSessions: sortSessions(result.sessions),
@@ -282,9 +294,10 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
   };
 
   const loadMarks = async (): Promise<void> => {
+    if (!verified()) return;
     const seq = ++marksSeq;
     const result = await repository.loadMarks();
-    if (seq !== marksSeq) return;
+    if (!verified() || seq !== marksSeq) return;
     if (result.ok) {
       emit({ marks: result.marks, marksReady: true, historyBlocked: state.historyBlocked || result.blocked });
     }
@@ -297,7 +310,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
    * valor que cambia (sin datos); si no se puede escribir, las demás revalidan al volver a verse.
    */
   const signalOthers = () => {
-    if (memoryOnly) return;
+    if (memoryOnly || !verified()) return;
     try {
       storage.setItem(signalKey(scope), `${now()}-${Math.random().toString(36).slice(2, 10)}`);
     } catch {
@@ -306,6 +319,24 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
   };
 
   // ───────────────────────────── Envío ─────────────────────────────
+
+  const sameCopy = (frozen: CompletedSession) => {
+    if (!verified()) return false;
+    const saved = readDraft(storage, scope).draft?.frozen;
+    return !!saved && saved.id === frozen.id && canonicalSession(saved) === canonicalSession(frozen);
+  };
+
+  // El historial local incluye las bajas. Una semana vacía no acredita que el ID esté libre.
+  const localStatus = (frozen: CompletedSession) => {
+    try {
+      const history = readHistory(storage);
+      if (history.corrupt) return "blocked";
+      const entry = history.sessions[frozen.id];
+      if (!entry) return "absent";
+      return entry.status === "completed" && canonicalSession(entry) === canonicalSession(frozen)
+        ? "found" : "conflict";
+    } catch { return "unknown"; }
+  };
 
   /** Deja el borrador `finishing` como estaba y anota por qué sigue pendiente. */
   const pending = (issue: FinishIssue, message: string): ActionResult => {
@@ -320,9 +351,15 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
   };
 
   const settle = (frozen: CompletedSession, result: CompleteResult): ActionResult => {
+    if (!sameCopy(frozen)) {
+      syncDraft();
+      return fail(TEXT_UNAVAILABLE);
+    }
     if (result.ok) {
-      // Solo se borra este borrador: otra pestaña pudo terminarlo y empezar otro.
-      updateDraft(storage, scope, (current) => (current !== null && current.id === frozen.id ? null : current));
+      if (scope === "local" && localStatus(frozen) !== "found") return pending("unavailable", MESSAGE_UNAVAILABLE);
+      const cleared = updateDraft(storage, scope, current =>
+        current?.frozen && canonicalSession(current.frozen) === canonicalSession(frozen) ? null : current);
+      if (!cleared.ok || cleared.draft) return pending("unavailable", MESSAGE_UNAVAILABLE);
       const after = readDraft(storage, scope);
       const known = state.weekSessions.some((session) => session.id === frozen.id);
       weekSeq += 1;
@@ -393,6 +430,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
 
   /** Solo un gesto sobre un borrador activo puede iniciar el primer envío. */
   const begin = (prepare: (draft: LiveDraft) => LiveResult): Promise<ActionResult> => {
+    if (!verified()) return Promise.resolve(fail(TEXT_MISMATCH));
     if (inflight) return inflight;
     const moment = now();
     let error = "";
@@ -403,6 +441,10 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
       }
       if (current.status === "finishing") {
         error = "Comprueba primero el cierre pendiente.";
+        return current;
+      }
+      if (JSON.stringify(current) !== JSON.stringify(state.draft)) {
+        error = "La sesión ha cambiado en otra pestaña. Revísala antes de terminar.";
         return current;
       }
       const prepared = prepare(current);
@@ -420,6 +462,38 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
     }
     emit({ ready: true, draft: result.draft, draftUnreadable: false });
     return send(result.draft);
+  };
+
+  /** Solo por decisión expresa. El repositorio local deduplica por ID y conserva las bajas. */
+  const recoverLocal = async (replace: boolean): Promise<ActionResult> => {
+    if (!verified() || scope !== "local" || memoryOnly) return fail(TEXT_UNAVAILABLE);
+    if (inflight) return fail(TEXT_SENDING);
+    if (state.finishIssue === "conflict") return fail(TEXT_CONFLICT);
+    if (state.finishIssue === "mismatch" || state.finishIssue === "unauthorized") return fail(TEXT_MISMATCH);
+    const frozen = state.draft?.frozen;
+    if (frozen && !sameCopy(frozen)) return fail(TEXT_DISCARD_CHANGED);
+    if (replace) {
+      if (!state.historyBlocked) return fail(TEXT_UNAVAILABLE);
+      const result = await repository.replaceUnreadable();
+      if (!verified() || (frozen && !sameCopy(frozen))) return fail(TEXT_DISCARD_CHANGED);
+      if (!result.ok) {
+        emit({ message: result.message });
+        return fail(result.message);
+      }
+      emit({ historyBlocked: false, message: "" });
+      if (!frozen) {
+        await refresh();
+        return ok();
+      }
+    }
+    if (!frozen || !sameCopy(frozen)) return fail(TEXT_NO_SESSION);
+    switch (localStatus(frozen)) {
+      case "found": return settle(frozen, { ok: true, outcome: "existing" });
+      case "absent": return send(state.draft!);
+      case "blocked": return pending("blocked", MESSAGE_BLOCKED);
+      case "conflict": return pending("conflict", TEXT_CONFLICT);
+      default: return pending("unavailable", MESSAGE_UNAVAILABLE);
+    }
   };
 
   // ───────────────────────────── Carga y eventos ─────────────────────────────
@@ -480,7 +554,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
         }
       };
     },
-    getSnapshot: () => state,
+    getSnapshot: () => verified() ? state : INITIAL_LIVE_STATE,
     getServerSnapshot: () => INITIAL_LIVE_STATE,
     load,
 
@@ -492,6 +566,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
     },
 
     start() {
+      if (!verified()) return fail(TEXT_MISMATCH);
       let existed = false;
       const result = updateDraft(storage, scope, (current) => {
         if (current !== null) {
@@ -532,20 +607,31 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
       return begin((draft) => domainCompleteAsPlanned(draft, moment));
     },
     finish: () => begin((draft) => ({ ok: true, draft })),
-    retry() {
-      const draft = state.draft;
-      if (inflight) return inflight;
-      if (!draft || draft.status !== "finishing") return Promise.resolve(fail(TEXT_NO_SESSION));
-      return Promise.resolve(fail("Comprueba primero el cierre pendiente."));
+    async checkPending(valid = () => true) {
+      const frozen = state.draft?.frozen;
+      if (!verified() || !valid()) return "stale";
+      if (!frozen) return "unknown";
+      const seq = ++checkSeq;
+      const current = () => seq === checkSeq && valid() && sameCopy(frozen);
+      if (!current()) return "stale";
+      const week = await (options.inspectWeek?.(frozen.weekMonday, current) ?? repository.loadWeek(frozen.weekMonday));
+      if (!current()) return "stale";
+      if (!week.ok) return "unknown";
+      if (week.blocked) return "blocked";
+      const entry = week.sessions.find(s => s.id === frozen.id);
+      if (!entry) return "absent";
+      return canonicalSession(entry) === canonicalSession(frozen) ? "found" : "unknown";
     },
+    retry: () => recoverLocal(false),
 
     discard(draftId) {
+      if (!verified()) return fail(TEXT_MISMATCH);
       if (inflight) return fail(TEXT_SENDING);
       let changed = false;
       // El id se comprueba dentro de la lectura-modificación-escritura: si otra pestaña cambió el
       // borrador mientras el diálogo estaba abierto, se descarta solo el que se confirmó.
       const result = updateDraft(storage, scope, (current) => {
-        if (current === null || current.id === draftId) return null;
+        if (current === null || (current.id === draftId && current.status === "active")) return null;
         changed = true;
         return current;
       });
@@ -559,6 +645,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
     },
 
     discardUnreadable() {
+      if (!verified()) return fail(TEXT_MISMATCH);
       if (!readDraft(storage, scope).unreadable) return fail("No hay ninguna sesión ilegible que descartar.");
       if (!clearDraft(storage, scope)) return fail(TEXT_UNAVAILABLE);
       emit({ ready: true, draft: null, draftUnreadable: false, message: "" });
@@ -566,7 +653,10 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
     },
 
     async voidSession(id) {
+      if (!verified()) return fail(TEXT_MISMATCH);
+      if (id === state.draft?.frozen?.id) ++checkSeq;
       const result = await repository.voidSession(id);
+      if (!verified()) return fail(TEXT_MISMATCH);
       if (!result.ok) {
         emit({ message: result.message, historyBlocked: result.reason === "blocked" ? true : state.historyBlocked });
         return fail(result.message);
@@ -579,16 +669,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
       return ok();
     },
 
-    async confirmReplaceHistory() {
-      const result = await repository.replaceUnreadable();
-      if (!result.ok) {
-        emit({ message: result.message });
-        return fail(result.message);
-      }
-      emit({ historyBlocked: false, message: "" });
-      void refresh();
-      return ok();
-    },
+    confirmReplaceHistory: () => recoverLocal(true),
 
     async whenIdle() {
       while (background.size > 0) await Promise.allSettled([...background]);

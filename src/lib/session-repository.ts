@@ -236,8 +236,15 @@ export function createLocalSessionRepository(getStorage: () => SessionStorage | 
       if (!history.corrupt || history.raw === null) return { ok: true };
       // Sin copia verificada no se toca `SESSIONS_KEY`.
       try {
-        storage.setItem(SESSIONS_BACKUP_KEY, history.raw);
-        if (storage.getItem(SESSIONS_BACKUP_KEY) !== history.raw) throw new Error("copia no verificada");
+        let key = SESSIONS_BACKUP_KEY;
+        let previous = storage.getItem(key);
+        for (let n = 2; previous !== null && previous !== history.raw; n++) {
+          key = `${SESSIONS_BACKUP_KEY}.${n}`;
+          previous = storage.getItem(key);
+        }
+        if (previous === null) storage.setItem(key, history.raw);
+        if (storage.getItem(key) !== history.raw) return failure("unavailable", MESSAGE_BACKUP_FAILED);
+        if (storage.getItem(SESSIONS_KEY) !== history.raw) return failure("unavailable", MESSAGE_UNAVAILABLE);
       } catch {
         return failure("unavailable", MESSAGE_BACKUP_FAILED);
       }

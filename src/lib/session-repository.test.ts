@@ -198,6 +198,24 @@ describe("P2-T5 · repositorio local", () => {
     assert.equal(lying.raw(SESSIONS_KEY), raw);
   });
 
+  test("la reparación conserva una copia anterior distinta y verifica que el origen no haya cambiado", async () => {
+    const raw = "{roto";
+    const storage = fakeStorage({ [SESSIONS_KEY]: raw, [SESSIONS_BACKUP_KEY]: "{anterior" });
+    const put = storage.setItem;
+    let copy = "";
+    storage.setItem = (key, value) => {
+      if (key.startsWith(SESSIONS_BACKUP_KEY)) {
+        copy = key;
+        put(SESSIONS_KEY, "{cambio en otra pestaña");
+      }
+      put(key, value);
+    };
+    assert.equal((await repoOn(storage).replaceUnreadable()).ok, false);
+    assert.equal(storage.raw(SESSIONS_KEY), "{cambio en otra pestaña");
+    assert.equal(storage.raw(SESSIONS_BACKUP_KEY), "{anterior");
+    assert.equal(storage.raw(copy), raw);
+  });
+
   test("replaceUnreadable sin nada ilegible no hace nada", async () => {
     const storage = fakeStorage();
     const repo = repoOn(storage);
