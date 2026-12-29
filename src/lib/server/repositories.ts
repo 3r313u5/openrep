@@ -11,6 +11,7 @@ import type { AppUser } from "./auth.ts";
 import type { AppContext } from "./context.ts";
 import type { SqlExecutor } from "./db.ts";
 import { HttpError } from "./http.ts";
+import { guardLegacy } from "./method-access.ts";
 
 type Row = Record<string, unknown>;
 type Input = Record<string, unknown>;
@@ -140,6 +141,7 @@ export async function saveWeeks(ctx: AppContext, userId: string, raw: unknown): 
   const now = ctx.now();
   return ctx.db.transaction(async tx => {
     const { keys, total } = await lockWeekWrites(tx, userId, weeks);
+    await guardLegacy(tx, userId, "replace");
     assertWeekLimit(total);
     for (const key of keys) await writeWeek(tx, userId, key, weeks[key], now, "replace");
     return (await readWeeks(tx, userId)).weeks;
@@ -151,6 +153,7 @@ export async function importWeeks(ctx: AppContext, userId: string, raw: unknown)
   const now = ctx.now();
   return ctx.db.transaction(async tx => {
     const { keys, missing, existing, total } = await lockWeekWrites(tx, userId, weeks);
+    await guardLegacy(tx, userId, "append");
     const existingMondays = keys.filter(key => existing.has(key));
     const stored = await readWeeks(tx, userId, existingMondays);
     const conflictMondays = existingMondays.filter(key =>

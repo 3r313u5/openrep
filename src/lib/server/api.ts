@@ -40,7 +40,7 @@ export function publicUser(user: AppUser) {
     aiQuotaTier: user.aiQuotaTier, weeklyAiLimit: user.weeklyAiLimit, weeklyVoiceLimit: user.weeklyVoiceLimit };
 }
 // Freno de intentos por ventana. La clave se guarda como huella para no dejar correos ni IP en la caché.
-async function rateLimit(ctx: AppContext, scope: string, subject: string, max: number, windowSec: number) {
+export async function rateLimit(ctx: AppContext, scope: string, subject: string, max: number, windowSec: number) {
   const count = await ctx.cache.incrWithTtl("openrep:rate:" + scope + ":" + fingerprint(subject), windowSec);
   if (count > max) throw new HttpError(429, "Demasiados intentos. Espera unos minutos y vuelve a probar.", "rate_limited");
 }

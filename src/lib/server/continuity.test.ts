@@ -79,13 +79,13 @@ test("E0 · salud y capacidades públicas, arranque compatible y sin cuenta aun 
     assert.deepEqual(await reply(await health()), { status: 200, body: {
       ok: true, backendConfigured: false, db: { ok: false, mode: "none" }, cache: { ok: true, mode: "memory" },
     } });
-    assert.deepEqual(await reply(capabilities()), { status: 200, body: { minClient: 2, methodEnabled: false } });
+    assert.deepEqual(await reply(await capabilities(request("/api/v2/capabilities", "GET", {}))), { status: 200, body: { minClient: 2, methodEnabled: false } });
     const me = (headers: Headers) => identity(request("/api/auth/me", "GET", headers), params).then(reply);
     assert.deepEqual(await me(V2), { status: 200, body: { backendConfigured: false, user: null } });
     assert.deepEqual(await me({}), { status: 409, body: { code: "client_outdated", error: "Actualiza la página" } });
     assert.equal((await importWeeks({ ...V2, "x-openrep-user": "sin-cuenta" }, {})).status, 503);
   } finally { process.env.OPENREP_PGLITE_DIR = "memory"; }
-  assert.deepEqual(await reply(capabilities()), { status: 200, body: { minClient: 2, methodEnabled: false } });
+  assert.deepEqual(await reply(await capabilities(request("/api/v2/capabilities", "GET", {}))), { status: 200, body: { minClient: 2, methodEnabled: false } });
   assert.deepEqual(await reply(await health()), { status: 200, body: {
     ok: true, backendConfigured: true, db: { ok: true, mode: "pglite" }, cache: { ok: true, mode: "memory" },
   } });
