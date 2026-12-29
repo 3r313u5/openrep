@@ -1,10 +1,14 @@
 import type {
-  OperationData, OperationKind, PlanRef, PlanVersion, ResourceRead, SessionClosure, SessionRead,
+  OperationData, OperationKind, PlanRef, PlanVersion, ResourceRead, SessionClosure,
 } from "../method/contracts.ts";
 import { effectiveSession, type SessionFacts } from "../method/history.ts";
 import { habit, offerRirPractice } from "../method/metrics.ts";
+import { acceptDraft, restoreVersion } from "../method/plan.ts";
+import { prepareOccurrence } from "../method/session.ts";
 import { buildPlanReview, applyPlanReview } from "../method/review.ts";
+import { RULES } from "../method/rules.ts";
 import { validateOperationData } from "../method/validation.ts";
+import { monday } from "../training-model.ts";
 import { reserve, separate } from "./active.ts";
 import { ensure, type RowsForOwner } from "./storage.ts";
 import type { ActiveSession, MethodRecords, Operation, Page, Period, Task } from "./types.ts";
@@ -24,7 +28,27 @@ async function activate(rows: RowsForOwner, value: PlanVersion, currentRev: numb
   const id = versionKey(value.plan);
   ensure(!await rows.get("version", id), "conflict", "revision_conflict");
   await rows.put("version", { rev: 1, data: value }, id);
-  await rows.put("current", { rev: currentRev + 1, data: value });
+  const { planId } = value.plan;
+  const calendar = await rows.get("calendar", planId) ??
+    { monday: monday(new Date(value.acceptedAt)), entries: [] };
+  const answer = (await rows.get("interview"))?.data?.answers.schedule;
+  const fixed = answer?.state === "answered" && answer.value.kind === "fixed_days" ? answer.value.weekdays : [];
+  const first = new Date(calendar.monday + "T12:00:00Z");
+  const occurrences = [];
+  for (let cycle = 0; cycle < RULES["review.blockWeeks"].value; cycle++) {
+    for (const [index, day] of value.days.entries()) {
+      if (!day.slots.length) continue;
+      const { dayId } = day;
+      const known = calendar.entries.find(c => c.dayId === dayId && c.cycle === cycle);
+      const occurrenceId = known?.occurrenceId ?? crypto.randomUUID();
+      if (!known) calendar.entries.push({ dayId, cycle, occurrenceId });
+      const date = new Date(first);
+      date.setUTCDate(date.getUTCDate() + 7 * cycle + (fixed[index] ?? index + 1) - 1);
+      occurrences.push(prepareOccurrence(occurrenceId, value, dayId, date.toISOString().slice(0, 10)));
+    }
+  }
+  await rows.put("calendar", calendar, planId);
+  await rows.put("current", { rev: currentRev + 1, data: value, occurrences });
 }
 
 async function reviewInputs(rows: RowsForOwner, base: PlanRef, draftRev: number) {
@@ -39,12 +63,11 @@ function local(kind: OperationKind, resourceId: string): Operation {
   return { opId: crypto.randomUUID(), kind, resourceId, state: "local", rev: 1, canRetry: false };
 }
 
-export async function milestone(rows: RowsForOwner, before: SessionRead[], confirmed: SessionRead) {
-  const reached = offerRirPractice(before, confirmed, !!await rows.get("offered"));
-  if (!reached) return {};
+export async function award(rows: RowsForOwner, opId: string) {
+  if (await rows.get("offered")) return {};
   const prefs = await rows.get("preferences") ?? DEFAULT_PREFERENCES;
   const beginner = (await rows.get("profile"))?.data?.level === "beginner";
-  await rows.put("offered", true);
+  await rows.put("offered", { opId });
   return { milestone: true, inviteRir: beginner && prefs.achievements && prefs.challenges && !prefs.practice };
 }
 
@@ -56,7 +79,8 @@ export async function closeLocal(rows: RowsForOwner, reviewed: ActiveSession, cl
   const current = effectiveSession(facts);
   ensure(current.state === "completed");
   const before = (await rows.all("facts")).map(effectiveSession);
-  const summary = { ...view, ...await milestone(rows, before, current) };
+  const reached = offerRirPractice(before, current, !!await rows.get("offered"));
+  const summary = { ...view, ...(reached ? await award(rows, view.opId) : {}) };
   await rows.put("facts", facts, sessionId);
   await reserve(rows, closure.start, "completed", view.opId);
   await rows.put("operation", { view: summary }, view.opId);
@@ -114,7 +138,7 @@ export function guestRecords(read: Run, write: Run, now: () => string): MethodRe
       compare(rev, await r.get("interview"));
       await r.put("interview", { rev: rev + 1, data });
     }),
-    currentPlan: () => read(async r => await r.get("current") ?? missing),
+    currentPlan: () => read(async r => await r.get("current") ?? { ...missing, occurrences: [] }),
     version: ref => read(async r => {
       const version = await r.get("version", versionKey(ref));
       ensure(version, "not_found");
@@ -131,19 +155,19 @@ export function guestRecords(read: Run, write: Run, now: () => string): MethodRe
       const base = action.baseVersion;
       if (base) ensure(current?.data?.plan.planId === planId && current.data.plan.version === base,
         "conflict", "revision_conflict");
-      const next = { plan: { planId, version: base + 1 }, parentVersion: base, acceptedAt: now() };
       if (action.action === "restore") {
         const previous = await r.get("version", versionKey({ planId, version: action.restoreVersion }));
-        ensure(previous?.data, "not_found");
-        await activate(r, { ...previous.data, ...next }, rev);
+        ensure(previous?.data && current?.data, "not_found");
+        const next = restoreVersion(previous.data, current.data, base, now());
+        ensure(next, "conflict", "revision_conflict");
+        await activate(r, next, rev);
       } else {
         const draft = await r.get("draft", planId);
         ensure(draft?.data && draft.rev === action.draftRev && draft.data.baseVersion === base,
           "conflict", "revision_conflict");
-        const { origin, rulesVersion, catalogVersion, profileRev, reasons, days, timeBudget } = draft.data;
-        ensure(days.some(day => day.slots.length > 0));
-        await activate(r, { ...next, origin, rulesVersion, catalogVersion, profileRev, reasons, days,
-          ...(timeBudget ? { timeBudget } : {}) }, rev);
+        const next = acceptDraft(draft.data, base, now(), { answers: (await r.get("interview"))?.data?.answers });
+        ensure(next);
+        await activate(r, next, rev);
       }
     }),
     proposal: (planId, id) => read(async r => {
@@ -197,7 +221,7 @@ export function guestRecords(read: Run, write: Run, now: () => string): MethodRe
     }),
     habit: (period = {}) => read(async r => {
       const dates = habit((await r.all("facts")).map(effectiveSession)).dates.filter(d => within(d, period));
-      return { dates, count: dates.length };
+      return { dates, count: dates.length, rirInvitationOpId: (await r.get("offered"))?.opId ?? null };
     }),
     correct: (data, rev) => save("POST /sessions/{sessionId}/corrections", data.sessionId, data,
       r => updateSession(r, data.sessionId, rev, data)),

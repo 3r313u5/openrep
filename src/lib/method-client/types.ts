@@ -1,5 +1,5 @@
 import type {
-  BaseRev, Interview, LocalDate, Measure, MethodApiErrorCode, MethodCapabilities, MethodFailureReason,
+  BaseRev, Interview, LocalDate, Measure, MethodApiErrorCode, MethodFailureReason,
   MethodProfile, Occurrence, OperationKind, Owner, PendingOperationState, PlanAcceptance, PlanDraft, PlanProposal,
   PlanRef, PlanSlot, PlanVersion, PositionAdjustment, ProposalDecisions, ResourceRead, Rev, RirPerception,
   SessionClosure, SessionRead, SetCorrection, SetFigures, StrengthReference, VariantId,
@@ -72,12 +72,18 @@ export interface Period { from?: LocalDate; to?: LocalDate }
 export interface HistoryQuery extends Period { variantId?: VariantId; cursor?: string }
 export interface Page<T> { items: readonly T[]; nextCursor: string | null }
 type Read<T> = Task<ResourceRead<T>>;
+export type CurrentPlan = ResourceRead<PlanVersion> & { occurrences: readonly Occurrence[] };
+export interface Habit {
+  dates: readonly LocalDate[];
+  count: number;
+  rirInvitationOpId: string | null;
+}
 export interface MethodRecords {
   profile(): Read<MethodProfile>;
   saveProfile(profile: MethodProfile, baseRev: BaseRev): Task<Operation>;
   interview(): Read<Interview>;
   saveInterview(interview: Interview, baseRev: BaseRev): Task<Operation>;
-  currentPlan(): Read<PlanVersion>;
+  currentPlan(): Task<CurrentPlan>;
   version(ref: PlanRef): Read<PlanVersion>;
   draft(planId: string): Read<PlanDraft>;
   saveDraft(draft: PlanDraft, baseRev: BaseRev): Task<Operation>;
@@ -87,7 +93,7 @@ export interface MethodRecords {
   decide(decisions: ProposalDecisions, proposalRev: Rev): Task<Operation>;
   session(sessionId: string): Task<SessionRead>;
   history(query?: HistoryQuery): Task<Page<SessionRead>>;
-  habit(period?: Period): Task<{ dates: readonly LocalDate[]; count: number }>;
+  habit(period?: Period): Task<Habit>;
   correct(correction: SetCorrection, sessionRev: Rev): Task<Operation>;
   voidSession(sessionId: string, sessionRev: Rev): Task<Operation>;
   references(cursor?: string): Task<Page<StrengthReference>>;
@@ -135,5 +141,5 @@ export interface Access {
   current(): boolean;
   zone?: string;
   legacyBlocked(): boolean;
-  capabilities?(): Promise<MethodCapabilities>;
+  invalidate?(reason: "expired" | "outdated"): void;
 }

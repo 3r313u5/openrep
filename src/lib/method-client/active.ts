@@ -1,7 +1,7 @@
 import type { SessionClosure } from "../method/contracts.ts";
 import {
   addPosition, adjustPosition, answerRir, closeSession, extendRest, finishRest, nextAction, postponePosition,
-  proposePosition, registerSet, reviewClosure, setPositionState, startSession, substitutePosition, undoSet,
+  proposePosition, registerSet, reviewClosure, setPositionState, startOccurrence, startSession, substitutePosition, undoSet,
 } from "../method/session.ts";
 import { validInstant } from "../method/validation.ts";
 import { ensure, type Reservation, type RowsForOwner } from "./storage.ts";
@@ -65,12 +65,15 @@ export async function beginSession(rows: RowsForOwner, access: Access, input: St
       occurrence.occurrenceId && occurrence.dayId);
     ensure(!await rows.get("occurrence", occurrence.occurrenceId), "conflict", "occurrence_conflict");
     const accepted = await rows.get("current");
-    ensure(accepted?.data && JSON.stringify(accepted.data) === JSON.stringify(plan), "conflict", "revision_conflict");
+    ensure(accepted?.data && JSON.stringify(accepted.data) === JSON.stringify(plan) &&
+      accepted.occurrences.some(o => o.occurrenceId === occurrence.occurrenceId &&
+        o.dayId === occurrence.dayId && o.date === occurrence.date &&
+        o.plan.planId === plan.plan.planId && o.plan.version === plan.plan.version), "conflict", "revision_conflict");
   } else ensure(!occurrence);
   const sessionId = crypto.randomUUID();
   ensure(!await rows.get("session", sessionId) && !await rows.get("facts", sessionId), "conflict", "session_conflict");
-  const draft = startSession({ sessionId, startedAt: now, startZone: access.zone,
-    plan, occurrenceId: occurrence?.occurrenceId, dayId: occurrence?.dayId });
+  const start = { sessionId, startedAt: now, startZone: access.zone };
+  const draft = plan ? startOccurrence(occurrence, plan, start) : startSession(start);
   const first = draft.positions[0];
   await reserve(rows, draft.start, "active", null);
   return persist(rows, { rev: 0, draft, selection: first ? { positionId: first.positionId } : null });
@@ -138,4 +141,14 @@ export async function separate(rows: RowsForOwner, reviewed: ActiveSession, opId
   await reserve(rows, saved.draft.start, "pending", opId);
   await rows.remove("active");
   return saved;
+}
+
+export async function reopenSession(rows: RowsForOwner, access: Access, opId: string, original: ActiveSession) {
+  ensure(!access.legacyBlocked() && !await activeSession(rows), "conflict", "session_conflict");
+  const { start } = original.draft;
+  const owns = (hold?: Reservation) => hold?.sessionId === start.sessionId && hold.phase === "pending" && hold.opId === opId;
+  ensure(owns(await rows.get("session", start.sessionId)), "conflict", "session_conflict");
+  if (start.occurrenceId) ensure(owns(await rows.get("occurrence", start.occurrenceId)), "conflict", "occurrence_conflict");
+  await reserve(rows, start, "active", null);
+  return persist(rows, original);
 }

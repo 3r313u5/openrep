@@ -4,7 +4,7 @@ import type {
 } from "../method/contracts.ts";
 import type { SessionFacts } from "../method/history.ts";
 import type { PlanReview } from "../method/review.ts";
-import type { Access, ActiveSession, Failure, Operation, Preferences, Task } from "./types.ts";
+import type { Access, ActiveSession, CurrentPlan, Failure, Operation, Preferences, Task } from "./types.ts";
 
 export class ClientError extends Error {
   readonly failure: Failure;
@@ -37,6 +37,8 @@ export interface SavedOperation {
   envelope?: AnyOperationEnvelope;
   receipt?: OperationReceipt;
   original?: ActiveSession;
+  repeated?: boolean;
+  dismissed?: boolean;
 }
 
 export interface Reservation {
@@ -52,17 +54,20 @@ interface Rows {
   operation: SavedOperation;
   facts: SessionFacts;
   pointer: SessionPointer;
+  floor: { rev: number; deleted?: boolean };
+  inflight: string;
   profile: ResourceRead<MethodProfile>;
   interview: ResourceRead<Interview>;
   draft: ResourceRead<PlanDraft>;
-  current: ResourceRead<PlanVersion>;
+  current: CurrentPlan;
+  calendar: { monday: string; entries: { dayId: string; cycle: number; occurrenceId: string }[] };
   version: ResourceRead<PlanVersion>;
   proposal: ResourceRead<PlanProposal>;
   review: PlanReview;
   reference: ResourceRead<StrengthReference>;
   measure: ResourceRead<Measure>;
   counter: number;
-  offered: boolean;
+  offered: { opId: string | null };
   preferences: Preferences;
 }
 
