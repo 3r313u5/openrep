@@ -9,28 +9,45 @@ export async function floor(rows: RowsForOwner, key: string, rev: number, delete
   if (!prior || known.rev !== prior.rev || known.deleted !== prior.deleted) {
     await rows.put("floor", known, key);
     // Descubrir una fila al paginar en otra pestaña no cambia el corte del servidor.
-    if (prior || deleted) await rows.put("counter", (await rows.get("counter", "cut") ?? 0) + 1, "cut");
+    if (prior || (deleted && !key.startsWith("/sessions/")))
+      await rows.put("counter", (await rows.get("counter", "cut") ?? 0) + 1, "cut");
   }
   return known;
 }
 
-export async function observeSession(rows: RowsForOwner, p: SessionPointer | SessionRead) {
+export async function observeSession(rows: RowsForOwner, p: SessionPointer | SessionRead, continuation = false) {
   const id = p.sessionId;
-  const known = await floor(rows, sessionKey(id), p.rev, p.state === "voided");
+  const key = sessionKey(id);
+  const minimum = await rows.get("floor", key);
+  if (minimum && (p.rev < minimum.rev || (minimum.deleted && p.state !== "voided"))) return false;
+  const known = await floor(rows, key, p.rev, p.state === "voided");
   const prior = await rows.get("pointer", id);
-  const state = known.deleted ? "voided" : p.rev < known.rev ? prior?.state ?? "incomplete" : p.state;
-  await rows.put("pointer", { sessionId: id, rev: known.rev, state }, id);
+  // Un puntero sin cuerpo acredita el mínimo y la baja, pero no aporta series efectivas.
+  const state = "data" in p || known.deleted ? p.state :
+    prior?.rev === p.rev ? prior.state : "incomplete";
+  if (prior?.rev === p.rev && prior.state === state) return true;
+  await rows.put("pointer", { sessionId: id, rev: p.rev, state }, id);
+  // Las filas antes desconocidas de la página siguiente pertenecen al mismo corte.
+  // Sí importa una revisión nueva de una fila conocida, incluso si ya no hay resumen.
+  if (prior || (state !== "incomplete" && (!continuation || minimum))) {
+    await rows.invalidateActivity();
+    if (prior?.rev === p.rev && !known.deleted)
+      await rows.put("counter", (await rows.get("counter", "cut") ?? 0) + 1, "cut");
+  }
   const hold = await rows.get("session", id);
-  const occurrenceId = hold?.occurrenceId ?? await rows.get("sessionOccurrence", id) ??
-    ("data" in p ? p.data?.closure.start.occurrenceId : null);
+  const linked = await rows.get("sessionOccurrence", id);
+  const occurrenceId = hold ? hold.occurrenceId ?? null :
+    linked !== undefined ? linked : "data" in p && p.data ? p.data.closure.start.occurrenceId ?? null : undefined;
+  if (occurrenceId !== undefined && linked === undefined) await rows.put("sessionOccurrence", occurrenceId, id);
   if (occurrenceId) {
     const seen = await rows.get("consumed", occurrenceId);
     if (seen !== "voided" && seen !== state) {
       await rows.put("consumed", state, occurrenceId);
-      await rows.invalidateAgenda();
+      if (!continuation || prior || minimum ||
+        (await rows.get("current"))?.occurrences.some(o => o.occurrenceId === occurrenceId))
+        await rows.invalidateAgenda();
     }
-    await rows.put("sessionOccurrence", occurrenceId, id);
-  } else if (state === "voided" && prior?.state !== state) {
+  } else if (occurrenceId === undefined && state === "voided" && prior?.state !== state && (prior || !continuation)) {
     // Una baja leída sin cuerpo puede pertenecer a una cita de otro navegador.
     await rows.invalidateAgenda();
   }
@@ -51,7 +68,7 @@ export async function observeSession(rows: RowsForOwner, p: SessionPointer | Ses
       }
     }
   }
-  return p.rev >= known.rev && (p.state === "voided" || !known.deleted);
+  return true;
 }
 
 export async function observedDocument(rows: RowsForOwner, key: string, rev: number, deleted: boolean) {
@@ -60,6 +77,8 @@ export async function observedDocument(rows: RowsForOwner, key: string, rev: num
   if (deleted && (key.startsWith("/measures/") || key.startsWith("/references/"))) {
     const measure = key.startsWith("/measures/");
     const id = decodeURIComponent(key.split("/")[2]);
+    const stored = await rows.get(measure ? "measure" : "reference", id);
+    if (stored?.deleted && stored.rev === rev) return;
     await rows.put(measure ? "measure" : "reference", { rev, data: null, deleted: true }, id);
     for (const { view } of await rows.all("operation")) {
       if (view.resourceId === id && view.kind.endsWith(measure ? "/measures/{id}" : "/references/{id}")) {
@@ -67,5 +86,6 @@ export async function observedDocument(rows: RowsForOwner, key: string, rev: num
       }
     }
     await rows.remove("inflight", key);
+    rows.invalidated = true;
   }
 }

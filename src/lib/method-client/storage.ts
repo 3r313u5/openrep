@@ -78,7 +78,7 @@ interface Rows {
   calendar: Calendar;
   pastCalendar: Calendar;
   consumed: Exclude<OccurrenceStatus, "available">;
-  sessionOccurrence: string;
+  sessionOccurrence: string | null;
   version: ResourceRead<PlanVersion>;
   acceptance: { view: Operation; baseRev: number; action: PlanAcceptance };
   proposal: ResourceRead<PlanProposal>;
@@ -120,6 +120,9 @@ function result<T>(request: IDBRequest<T>): Promise<T> {
 
 /** Todas las claves se forman aquí. Un aviso entre pestañas nunca aporta el titular ni el valor. */
 export class RowsForOwner {
+  /** Solo tiene efecto sobre los suscriptores si la transacción llega a completarse. */
+  invalidated = false;
+  private activityChanged = false;
   private readonly table: IDBObjectStore;
   private readonly owner: Owner;
   private readonly current: () => boolean;
@@ -155,6 +158,14 @@ export class RowsForOwner {
     const revision = (await this.get("counter", "agenda") ?? 0) + 1;
     ensure(Number.isSafeInteger(revision), "blocked");
     await this.put("counter", revision, "agenda");
+    this.invalidated = true;
+  }
+  async invalidateActivity() {
+    if (this.activityChanged) return;
+    const revision = (await this.get("counter", "activity") ?? 0) + 1;
+    ensure(Number.isSafeInteger(revision), "blocked");
+    await this.put("counter", revision, "activity");
+    this.activityChanged = this.invalidated = true;
   }
 }
 
