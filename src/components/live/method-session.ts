@@ -1,0 +1,112 @@
+import type { LoadMode, PositionAdjustment, SessionPosition, SetFigures } from "../../lib/method/contracts.ts";
+import type { MethodState, Operation } from "../../lib/method-client/types.ts";
+import { previewSet, type MethodDraft } from "../../lib/method/session.ts";
+import { exerciseById } from "../../lib/training-exercises.ts";
+
+export type Field = keyof SetFigures;
+export type Back = (close: () => void) => () => void;
+export type Destination = { onPending: (id: string) => void; onSummary: (id: string) => void };
+
+export const loadLabels: Record<LoadMode, string> = {
+  total: "Peso total", per_side: "Peso por lado", bodyweight: "Lastre", unknown: "Peso sin especificar",
+};
+
+export const exerciseName = (p: SessionPosition) => exerciseById(p.variant)!.name;
+export const numberText = (n?: number | null) => n == null ? "" : String(n).replace(".", ",");
+export const series = (n: number) => n === 1 ? "1 serie" : `${n} series`;
+
+// El objetivo de RIR nunca rellena el campo de la persona.
+export function fieldText(row: SessionPosition, field: Field) {
+  return row.adjustment?.[field] ?? numberText(field === "rir" ? null : row.proposal?.[field]);
+}
+
+export function figuresText(p: SessionPosition, values = p.done ?? p.proposal) {
+  if (!values) return "Sin datos";
+  const { weightKg, reps, seconds, rir } = values;
+  const weight = weightKg === null ? "" : `${numberText(weightKg)} kg${{
+    per_side: " por lado", total: " en total", bodyweight: " de lastre", unknown: " (modalidad sin dato)",
+  }[p.loadMode]}`;
+  const effort = rir === null ? "" : `RIR ${numberText(rir)} ${p.done ? "informado" : "objetivo"}`;
+  return [weight, p.unit === "seconds" ? `${seconds} s` : `${reps ?? "Sin dato de"} repeticiones`, effort]
+    .filter(Boolean).join(" · ");
+}
+
+export function editText(p: SessionPosition) {
+  const labels = { weightKg: loadLabels[p.loadMode], reps: "Repeticiones", seconds: "Segundos", rir: "RIR" };
+  return (Object.keys(p.adjustment ?? {}) as Field[])
+    .map(field => `${labels[field]} ${p.adjustment?.[field] || "sin dato"}`).join(" · ");
+}
+
+export function comparisonText(row: SessionPosition) {
+  const { perceived } = row;
+  const description = editText(row) || figuresText(row);
+  if (!perceived) return description;
+  const response = perceived.answer === "skipped" ? "Omitida" : perceived.answer === "unknown" ? "No lo sé" :
+    perceived.answer === "at_least" ? "4 o más" : numberText(perceived.rir);
+  return `${description} · Práctica · ${response}`;
+}
+
+export function validateFields(row: SessionPosition, visible: boolean, adjustment: PositionAdjustment | null = row.adjustment) {
+  try {
+    return { values: previewSet({ ...row, adjustment }, visible) };
+  } catch {
+    // Delega también la identificación del campo en la misma validación de Dominio.
+    const errors = {
+      weightKg: "Completa el peso, por ejemplo 62,5", reps: "Revisa las repeticiones",
+      seconds: "Revisa los segundos", rir: "Revisa el RIR",
+    };
+    for (const field of Object.keys(errors) as Field[]) {
+      if (adjustment?.[field] === undefined) continue;
+      try {
+        previewSet({ ...row, adjustment: { [field]: adjustment[field] } }, visible);
+      } catch {
+        return { field, error: errors[field] };
+      }
+    }
+    return { field: row.unit as Field, error: errors[row.unit] };
+  }
+}
+
+export function lastRegistered(draft: MethodDraft) {
+  const { positions, rest } = draft;
+  return positions.find(p => p.done && rest?.afterPositionId === p.positionId) ??
+    positions.reduce<SessionPosition | undefined>((latest, p) =>
+      p.done && (!latest?.done || p.done.completedAt >= latest.done.completedAt) ? p : latest, undefined);
+}
+
+export function findClosure(state: MethodState, opId: string) {
+  return [...state.pending, ...state.summaries].find(op => op.kind === "POST /closures" && op.opId === opId);
+}
+
+export function effective(op: Operation) {
+  return (op.state === "confirmed" || op.state === "local") && op.current?.state === "completed" &&
+    op.current.sessionId === op.resourceId && op.current.data.closure.start.sessionId === op.resourceId;
+}
+
+/** Solo la respuesta de esta acción y la lectura publicada de esa misma revisión permiten salir. */
+export function closureDestination(state: MethodState, result: Operation, sessionId: string) {
+  if (!state.readable || state.status !== "ready" || state.active || result.kind !== "POST /closures" ||
+    result.resourceId !== sessionId) return null;
+  const op = findClosure(state, result.opId);
+  if (!op || op.rev !== result.rev || op.resourceId !== sessionId) return null;
+  return effective(op) ? "summary" : state.pending.includes(op) ? "pending" : null;
+}
+
+export function mayRetry(state: MethodState, op: Operation) {
+  return state.writable && !state.active && op.canRetry && (op.state === "queued" || op.state === "uncertain") &&
+    state.pending.some(item => item.opId === op.opId && item.rev === op.rev && item.canRetry &&
+      item.state === op.state && item.resourceId === op.resourceId && item.kind === "POST /closures");
+}
+
+export function practiceVariant(positions: MethodDraft["positions"], previous?: SessionPosition["variant"]) {
+  const variants = [...new Set(positions.filter(p => p.kind === "work" && (p.state === "pending" || p.done?.source === "tap"))
+    .sort((a, b) => a.ordinal - b.ordinal).map(p => p.variant))];
+  const index = previous ? variants.indexOf(previous) : -1;
+  return variants[index + 1] ?? variants[0];
+}
+
+export function endsPracticeExercise(draft: MethodDraft, id: string, selected: SessionPosition["variant"]) {
+  const row = draft.positions.find(p => p.positionId === id);
+  return row?.variant === selected && row.kind === "work" && row.done?.source === "tap" &&
+    !draft.positions.some(p => p.perceived || (p.kind === "work" && p.variant === selected && p.state === "pending"));
+}
