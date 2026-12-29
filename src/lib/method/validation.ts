@@ -2,14 +2,16 @@
 import { LIVE_LIMITS as limits, parseSetValues } from "../live-session.ts";
 import { EQUIPMENT, exerciseById } from "../training-exercises.ts";
 import { MUSCLES, weekFromInput } from "../training-model.ts";
+import { isWeekday, scheduleConflict } from "./agenda.ts";
 import {
   CATALOG_VERSION, DATA_PROVENANCES, DETAIL_LEVELS, INTERVIEW_GOALS, INTERVIEW_STEPS,
-  LOAD_MODES, MEASURE_TYPES, METHOD_LEVELS, POSITION_KINDS, POSITION_STATES, REFERENCE_KINDS,
-  SET_UNITS,
+  LOAD_MODES, MEASURE_TYPES, METHOD_LEVELS, NEW_RESOURCE_REV, OCCURRENCE_STATUSES, POSITION_KINDS,
+  POSITION_STATES, REFERENCE_KINDS, SET_UNITS,
 } from "./contracts.ts";
 import type {
-  ClosureMode, OperationData, OperationKind, PlanDay, PlanSlot, RirPerception, SessionClosure,
-  SessionPosition, SessionRead, SessionStart, SetFigures, SetUnit, TimeBudget, VariantId,
+  ClosureMode, CurrentPlanRead, Occurrence, OccurrenceState, OperationData, OperationKind, PlanDay,
+  PlanDraft, PlanRef, PlanSlot, RirPerception, SessionClosure, SessionPosition, SessionRead, SessionStart,
+  SetFigures, SetUnit, TimeBudget, VariantId,
 } from "./contracts.ts";
 import { RULE_KEYS, RULES, RULES_VERSION } from "./rules.ts";
 
@@ -90,10 +92,10 @@ function interviewValue(step: string, x: unknown): boolean {
     case "references": return unique(x, id);
     case "schedule":
       if (fields(x, "kind weekdays") && x.kind === "fixed_days") {
-        return Array.isArray(x.weekdays) && x.weekdays.length > 0 && unique(x.weekdays, n => positive(n) && n <= 7);
+        return Array.isArray(x.weekdays) && x.weekdays.length > 0 && unique(x.weekdays, isWeekday);
       }
       return fields(x, "kind sessionsPerWeek") && (x.kind === "variable_shifts" || x.kind === "when_possible") &&
-        (x.sessionsPerWeek === null || (positive(x.sessionsPerWeek) && x.sessionsPerWeek <= 7));
+        (x.sessionsPerWeek === null || isWeekday(x.sessionsPerWeek));
     case "time": return validBudget(x);
     default: return false;
   }
@@ -122,7 +124,7 @@ function target(v: unknown, unit: SetUnit) {
   return figures(v, unit, "restSec") && "restSec" in v && rest(v.restSec);
 }
 
-function planRef(v: unknown) {
+function planRef(v: unknown): v is PlanRef {
   return fields(v, "planId version") && id(v.planId) && positive(v.version);
 }
 
@@ -151,17 +153,48 @@ export function withinLimits(rows: readonly (PlanSlot | SessionPosition)[]): boo
 }
 
 export function validDay(v: unknown): v is PlanDay {
-  return fields(v, "dayId name slots") && id(v.dayId) && text(v.name) && list(v.slots, validSlot) &&
+  return fields(v, "dayId name slots", "weekday") && id(v.dayId) && text(v.name) &&
+    (!Object.hasOwn(v, "weekday") || v.weekday === null || isWeekday(v.weekday)) && list(v.slots, validSlot) &&
     distinct(v.slots.map(s => s.slotId)) && distinct(v.slots.map(s => s.ordinal)) && withinLimits(v.slots);
 }
 
-function planDraft(v: unknown): boolean {
-  return fields(v, "planId baseVersion origin rulesVersion catalogVersion profileRev reasons days", "timeBudget") &&
+function planDraft(v: unknown): v is PlanDraft {
+  return fields(v, "planId baseVersion origin rulesVersion catalogVersion profileRev reasons days", "timeBudget weeklyFrequency") &&
     id(v.planId) && natural(v.baseVersion) && v.rulesVersion === RULES_VERSION && v.catalogVersion === CATALOG_VERSION &&
     ((v.origin === "manual" && v.profileRev === null) || (v.origin === "method" && positive(v.profileRev))) &&
     (!Object.hasOwn(v, "timeBudget") || v.timeBudget === null || validBudget(v.timeBudget)) &&
+    (!Object.hasOwn(v, "weeklyFrequency") || v.weeklyFrequency === null || isWeekday(v.weeklyFrequency)) &&
     reasons(v.reasons) && list(v.days, validDay) && distinct(v.days.map(day => day.dayId)) &&
     distinct(v.days.flatMap(day => day.slots.map(slot => slot.slotId)));
+}
+
+/** Coherencia interna de una lectura. Cuenta, reservas y revisión más reciente pertenecen al lector. */
+export function validateCurrentPlanRead(value: unknown): value is CurrentPlanRead {
+  try {
+    if (!fields(value, "rev data occurrences agenda")) return false;
+    const { rev, data, occurrences, agenda } = value;
+    if (data === null) {
+      return rev === NEW_RESOURCE_REV && agenda === null && Array.isArray(occurrences) &&
+        occurrences.length === 0 && list(occurrences, () => true);
+    }
+    if (!positive(rev) || !fields(data, "plan parentVersion acceptedAt origin rulesVersion catalogVersion profileRev reasons days",
+      "timeBudget weeklyFrequency") || !fields(agenda, "anchorDate states") || !date(agenda.anchorDate)) return false;
+    const { plan, parentVersion, acceptedAt, ...content } = data;
+    if (!planRef(plan) || !natural(parentVersion) || parentVersion >= plan.version || !validInstant(acceptedAt)) return false;
+    const draft = { ...content, planId: plan.planId, baseVersion: parentVersion };
+    if (!planDraft(draft) || scheduleConflict(draft)) return false;
+    const days = new Set(draft.days.map(day => day.dayId));
+    if (!list(occurrences, (o): o is Occurrence => fields(o, "occurrenceId plan dayId date") && id(o.occurrenceId) &&
+      planRef(o.plan) && o.plan.planId === plan.planId && o.plan.version === plan.version &&
+      id(o.dayId) && days.has(o.dayId) && date(o.date)) ||
+      !list(agenda.states, (s): s is OccurrenceState => fields(s, "occurrenceId status") &&
+        id(s.occurrenceId) && oneOf(OCCURRENCE_STATUSES, s.status))) return false;
+    const unmatched = new Set(occurrences.map(o => o.occurrenceId));
+    return unmatched.size === occurrences.length && agenda.states.length === unmatched.size &&
+      agenda.states.every(s => unmatched.delete(s.occurrenceId));
+  } catch {
+    return false;
+  }
 }
 
 function proposal(v: unknown): boolean {
@@ -303,7 +336,9 @@ const operations: Record<OperationKind, (v: unknown) => boolean> = {
   "PUT /interview": interview,
   "PUT /plans/{planId}/draft": planDraft,
   "POST /plans/{planId}/versions": v =>
-    (fields(v, "action baseVersion draftRev") && v.action === "accept" && natural(v.baseVersion) && positive(v.draftRev)) ||
+    (fields(v, "action baseVersion draftRev", "renewBlock") && v.action === "accept" &&
+      natural(v.baseVersion) && positive(v.draftRev) &&
+      (!Object.hasOwn(v, "renewBlock") || (v.renewBlock === true && v.baseVersion > 0))) ||
     (fields(v, "action baseVersion restoreVersion") && v.action === "restore" && positive(v.baseVersion) &&
       positive(v.restoreVersion) && v.restoreVersion <= v.baseVersion),
   "POST /plans/{planId}/proposals": proposal,
