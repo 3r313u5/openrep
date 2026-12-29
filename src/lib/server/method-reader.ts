@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { canonicalSession, parseStoredSession, sessionWeek } from "../live-session.ts";
 import type { CompletedSession } from "../live-session.ts";
-import type { SessionClosure, SessionPointer, SessionRead, SetCorrection } from "../method/contracts.ts";
+import type { OccurrenceState, SessionClosure, SessionPointer, SessionRead, SetCorrection } from "../method/contracts.ts";
 import { effectiveSession, latestSessions } from "../method/history.ts";
 import { habit, offerRirPractice } from "../method/metrics.ts";
 import { RULES } from "../method/rules.ts";
@@ -78,15 +78,18 @@ const facts = `SELECT h.*, w.status AS projection_status, c.original,
      LEFT JOIN method_closures c ON c.user_id = h.user_id AND c.session_id = h.id AND ${visible}
      WHERE h.user_id = $1`;
 
-export async function occupiedStates(db: SqlExecutor, user: string, ids: string[]) {
-  const rows = await db.query<FactRow>(
-    `${facts} AND h.occurrence_id IN (SELECT jsonb_array_elements_text($2::jsonb))`, [user, JSON.stringify(ids)]);
-  const states = new Map<string, SessionRead["state"]>();
-  for (const row of rows) {
-    if (!row.occurrence_id || states.has(row.occurrence_id)) throw new Error("Ocupación contradictoria");
-    states.set(row.occurrence_id, reconstruct(row).state);
-  }
-  return states;
+export async function occurrenceStates(db: SqlExecutor, user: string, ids: string[]): Promise<OccurrenceState[]> {
+  // Solo una cita existente sin cabecera de sesión está disponible. Si falta la propia
+  // cita faltará su estado y el validador de la lectura rechazará el conjunto.
+  const rows = await db.query<{ requested: string } & (FactRow | { id: null })>(
+    `SELECT a.occurrence_id AS requested, s.* FROM method_agenda a
+     LEFT JOIN (${facts} AND h.occurrence_id IS NOT NULL) s
+       ON s.user_id = a.user_id AND s.occurrence_id = a.occurrence_id
+     WHERE a.user_id = $1 AND a.occurrence_id IN (SELECT jsonb_array_elements_text($2::jsonb))
+     ORDER BY a.occurrence_id`, [user, JSON.stringify(ids)]);
+  return rows.map(row => ({
+    occurrenceId: row.requested, status: row.id === null ? "available" : reconstruct(row).state,
+  }));
 }
 
 async function batch(db: SqlExecutor, user: string, sessionId: string | null, from: string | null, to: string | null, offset: number) {

@@ -1,13 +1,18 @@
-import { materializeAgenda } from "../method/agenda.ts";
+import { materializeAgenda, scheduleConflict } from "../method/agenda.ts";
+import type { AgendaInput } from "../method/agenda.ts";
 import type { PlanAgenda, PlanVersion } from "../method/contracts.ts";
 import { RULES } from "../method/rules.ts";
 import { prepareOccurrence } from "../method/session.ts";
 import { habitDateAt } from "../method/validation.ts";
 import type { SqlExecutor } from "./db.ts";
 import { conflict, missing } from "./method-access.ts";
-import { occupiedStates } from "./method-reader.ts";
+import { occurrenceStates } from "./method-reader.ts";
 
 const cycles = RULES["review.blockWeeks"].value;
+
+export function requireSchedule(plan: AgendaInput) {
+  if (scheduleConflict(plan)) conflict("revision_conflict");
+}
 
 // Limitar el tratamiento de RangeError al cálculo de Dominio. Un fallo SQL se propaga.
 export function scheduleChange<T>(calculate: () => T): T {
@@ -54,16 +59,18 @@ export async function schedulePlan(db: SqlExecutor, user: string, version: PlanV
 async function snapshot(db: SqlExecutor, user: string, version: PlanVersion) {
   const { planId, version: v } = version.plan;
   const { first, anchor } = await blockAt(db, user, planId, v);
-  const rows = await db.query<{ occurrenceId: string; dayId: string; date: string; cycle: number; in_cycle: boolean }>(
-    `SELECT a.occurrence_id AS "occurrenceId", o.day_id AS "dayId", o.scheduled_on::text AS date, o.cycle,
-       o.scheduled_on - $5::date - 7 * (o.cycle - $4::int) BETWEEN 0 AND 6 AS in_cycle
+  const rows = await db.query<{ occurrenceId: string; dayId: string; date: string; cycle: number }>(
+    `SELECT a.occurrence_id AS "occurrenceId", o.day_id AS "dayId", o.scheduled_on::text AS date, o.cycle
      FROM method_occurrences o JOIN method_agenda a USING (user_id,plan_id,day_id,cycle)
      WHERE o.user_id = $1 AND o.plan_id = $2 AND o.version = $3
-     ORDER BY o.scheduled_on, o.day_id, o.cycle`, [user, planId, v, first, anchor]);
-  // La PK por día y ciclo y prepareOccurrence acotan la matriz completa de la versión.
+     ORDER BY o.scheduled_on, o.day_id, o.cycle`, [user, planId, v]);
+  // El contraste entre estados y citas no detecta una ausencia común. Cada par (día, ciclo)
+  // del bloque debe aparecer una sola vez, aunque se haya movido la fecha de la cita.
+  const expected = new Map(version.days.map(day =>
+    [day.dayId, new Set(Array.from({ length: cycles }, (_, i) => first + i))]));
   if (!rows.length || rows.length !== version.days.length * cycles ||
-      new Set(rows.map(r => r.occurrenceId)).size !== rows.length ||
-      rows.some(r => !r.in_cycle || r.cycle < first || r.cycle >= first + cycles)) {
+      rows.some(row => !expected.get(row.dayId)?.delete(row.cycle)) ||
+      new Set(rows.map(r => r.occurrenceId)).size !== rows.length) {
     throw new Error("Agenda incompleta");
   }
   const occurrences = rows.map(row => prepareOccurrence(row.occurrenceId, version, row.dayId, row.date));
@@ -73,11 +80,7 @@ async function snapshot(db: SqlExecutor, user: string, version: PlanVersion) {
 export async function readAgenda(db: SqlExecutor, user: string, version: PlanVersion) {
   const { anchor, occurrences } = await snapshot(db, user, version);
   const ids = occurrences.map(o => o.occurrenceId);
-  const states = await occupiedStates(db, user, ids);
-  const agenda: PlanAgenda = {
-    anchorDate: anchor,
-    states: ids.map(occurrenceId => ({ occurrenceId, status: states.get(occurrenceId) ?? "available" })),
-  };
+  const agenda: PlanAgenda = { anchorDate: anchor, states: await occurrenceStates(db, user, ids) };
   return { occurrences, agenda };
 }
 

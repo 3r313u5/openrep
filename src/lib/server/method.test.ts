@@ -5,9 +5,10 @@ import test, { after, before, beforeEach } from "node:test";
 import type { TestContext } from "node:test";
 import type { CompletedSession } from "../live-session.ts";
 import { sessionWeek } from "../live-session.ts";
-import { CATALOG_VERSION, OPERATION_KINDS } from "../method/contracts.ts";
+import { CATALOG_VERSION, OCCURRENCE_STATUSES, OPERATION_KINDS, WEEKDAYS } from "../method/contracts.ts";
 import type {
-  MethodProfile, Occurrence, OperationCommand, PlanAgenda, PlanDay, PlanDraft, PlanSlot, PlanVersion, SessionClosure, SessionRead,
+  CurrentPlanRead, MethodProfile, Occurrence, OperationCommand, PlanAcceptance, PlanDraft, PlanSlot, PlanVersion,
+  SessionClosure, SessionRead, Weekday,
 } from "../method/contracts.ts";
 import { latestSessions, projectV1 } from "../method/history.ts";
 import { exerciseHistory, habit, offerRirPractice, sessionTotals } from "../method/metrics.ts";
@@ -18,13 +19,14 @@ import {
   addPosition, adjustPosition, answerRir, closeSession, proposePosition, registerSet, reviewClosure,
   setPositionState, startOccurrence, startSession, substitutePosition,
 } from "../method/session.ts";
+import { validateCurrentPlanRead } from "../method/validation.ts";
 import { EXERCISES } from "../training-exercises.ts";
 import { emptyWeek } from "../training-model.ts";
 import * as api from "./api.ts";
 import { getAppContext } from "./context.ts";
 import type { AppContext } from "./context.ts";
 import { createPgliteExecutor } from "./db.ts";
-import type { SqlExecutor } from "./db.ts";
+import type { SqlExecutor, SqlParams } from "./db.ts";
 import { MAX_BODY_BYTES } from "./http.ts";
 import { PAGE_SIZE } from "./method-access.ts";
 import { sessionDetail } from "./method-reader.ts";
@@ -1334,9 +1336,9 @@ const friday = "2027-01-01T10:00:00.000Z";
 const saturday = "2027-01-02T10:00:00.000Z";
 const versions = "/plans/cycle/versions";
 const draftPath = "/plans/cycle/draft";
-const activate = { action: "accept", baseVersion: 0, draftRev: 1 };
-const edit = { action: "accept", baseVersion: 1, draftRev: 2 };
-const renew = { ...edit, renewBlock: true };
+const activate = { action: "accept", baseVersion: 0, draftRev: 1 } satisfies PlanAcceptance;
+const edit = { action: "accept", baseVersion: 1, draftRev: 2 } satisfies PlanAcceptance;
+const renew = { ...edit, renewBlock: true } satisfies PlanAcceptance;
 
 function clockAt(t: TestContext, instant = friday) {
   const prior = ctx.now;
@@ -1346,7 +1348,7 @@ function clockAt(t: TestContext, instant = friday) {
   return move;
 }
 
-function calendar(weekdays: PlanDay["weekday"][], weeklyFrequency: PlanDraft["weeklyFrequency"] = null): PlanDraft {
+function calendar(weekdays: readonly (Weekday | null | undefined)[], weeklyFrequency: PlanDraft["weeklyFrequency"] = null): PlanDraft {
   return {
     ...draft("cycle"), weeklyFrequency,
     days: weekdays.map((weekday, i) => ({
@@ -1361,12 +1363,80 @@ async function activatePlan(a: Account, input = calendar([null])) {
   await post(a, versions, activate);
 }
 
-async function readPair(a: Account, b: Account) {
+async function sameCut(a: Account, b: Account): Promise<CurrentPlanRead> {
   const before = await planCut(a);
   const [left, right] = await Promise.all([send(a, "/plans/current"), send(b, "/plans/current")]);
   assert.deepEqual(await planCut(a), before);
   assert.deepEqual(left, right);
-  const data: PlanVersion = left.data, occurrences: Occurrence[] = left.occurrences, agenda: PlanAgenda = left.agenda;
+  assert.ok(validateCurrentPlanRead(left));
+  assert.deepEqual(Object.keys(left).sort(), ["agenda", "data", "occurrences", "rev"]);
+  return left;
+}
+
+test("Agenda · dos sesiones sin plan leen la misma forma vacía sin crear filas", async () => {
+  const [a, b] = await browsers();
+  assert.deepEqual(await sameCut(a, b), { rev: 0, data: null, occurrences: [], agenda: null });
+});
+
+test("Agenda · las mismas cuatro identidades de dos cuentas conservan estados independientes y completos", async t => {
+  clockAt(t);
+  const [a, other] = await browsers(), b = await account();
+  for (const owner of [a, b]) {
+    await activatePlan(owner);
+    // Fuerza un orden de IDs inverso al cronológico y una colisión entre titulares.
+    await ctx.db.query("UPDATE method_agenda SET occurrence_id='id-' || (4-cycle) WHERE user_id=$1", [owner.id]);
+  }
+  const initial = await readPair(a, other);
+  const [first, second, third, fourth] = initial.occurrences;
+  const removed = scheduled(initial.data, first, friday);
+  await post(a, "/closures", removed);
+  await post(a, "/sessions/" + removed.start.sessionId + "/void", null, 1);
+  await post(other, "/closures", scheduled(initial.data, second, friday, true));
+  const damaged = scheduled(initial.data, third, friday);
+  await post(a, "/closures", damaged);
+  await ctx.db.query("UPDATE workout_sets SET weight_kg=10 WHERE user_id=$1 AND session_id=$2", [a.id, damaged.start.sessionId]);
+  await post(b, "/closures", removed);
+  const left = await readPair(a, other);
+  assert.deepEqual(left.states, new Map([
+    [first.occurrenceId, "voided"], [second.occurrenceId, "completed"],
+    [third.occurrenceId, "incomplete"], [fourth.occurrenceId, "available"],
+  ]));
+  const right: CurrentPlanRead = await send(b, "/plans/current");
+  assert.ok(right.agenda);
+  assert.deepEqual(new Map(right.agenda.states.map(s => [s.occurrenceId, s.status])), new Map([
+    [first.occurrenceId, "completed"], [second.occurrenceId, "available"],
+    [third.occurrenceId, "available"], [fourth.occurrenceId, "available"],
+  ]));
+  const db = ctx.db;
+  const cut = await planCut(a);
+  let observed = false;
+  t.mock.method(console, "error", () => undefined);
+  // Inducir una lectura parcial solo en los estados. La baja no trae cuerpo ni proyección.
+  ctx.db = {
+    mode: db.mode, query: (sql, args) => db.query(sql, args),
+    transaction: run => db.transaction(tx => run({
+      ...tx, async query<T>(sql: string, args?: SqlParams) {
+        const rows = await tx.query<T>(sql, args);
+        if (!sql.includes("a.occurrence_id AS requested")) return rows;
+        const row = rows.find(r => (r as { requested: string }).requested === first.occurrenceId);
+        assert.ok(row);
+        for (const key of ["original", "projection", "sets", "changes"]) assert.equal(Reflect.get(row, key), null);
+        observed = true;
+        return rows.filter(r => r !== row);
+      },
+    })),
+  };
+  try { assert.equal((await send(a, "/plans/current", "GET", undefined, {}, 500)).code, "internal"); }
+  finally { ctx.db = db; }
+  assert.ok(observed);
+  assert.deepEqual(await planCut(a), cut);
+  assert.deepEqual(await readPair(a, other), left);
+});
+
+async function readPair(a: Account, b: Account) {
+  const left = await sameCut(a, b);
+  assert.ok(left.data);
+  const { data, occurrences, agenda } = left;
   assert.equal(occurrences.length, data.days.length * 4);
   const ids = new Set(occurrences.map(o => o.occurrenceId));
   assert.equal(ids.size, occurrences.length);
@@ -1375,7 +1445,7 @@ async function readPair(a: Account, b: Account) {
   assert.deepEqual(new Set(agenda.states.map(s => s.occurrenceId)), ids);
   for (const state of agenda.states) {
     assert.deepEqual(Object.keys(state).sort(), ["occurrenceId", "status"]);
-    assert.ok(["available", "completed", "incomplete", "voided"].includes(state.status));
+    assert.ok(OCCURRENCE_STATUSES.includes(state.status));
   }
   const states = new Map(agenda.states.map(s => [s.occurrenceId, s.status]));
   return { rev: left.rev, data, occurrences, agenda, states };
@@ -1465,6 +1535,7 @@ test("Agenda · reparto civil, flexibles, fijos, colisiones con vuelta y frecuen
     [calendar([1, 5], 2), [4, 1]],
     [calendar([null, 5, 1]), [2, 1, 4]],
     [calendar([3, 4, null, null, null, null, null], 7), [6, 7, 3, 4, 5, 1, 2]],
+    [calendar(WEEKDAYS, 7), [4, 5, 6, 7, 1, 2, 3]],
   ];
   for (const [i, [input, days]] of cases.entries()) {
     const planId = "civil-" + i;
@@ -1506,7 +1577,7 @@ test("Agenda · orden por dayId, entrevista posterior, ausencia heredada, día n
   const [a, b] = await browsers();
   await activatePlan(a, calendar([1, 5], 2));
   const initial = await readPair(a, b);
-  const visits = (rows: Occurrence[], id: string) => rows.filter(o => o.dayId === id).map(o => [o.occurrenceId, o.date]);
+  const visits = (rows: readonly Occurrence[], id: string) => rows.filter(o => o.dayId === id).map(o => [o.occurrenceId, o.date]);
   assert.equal(visits(initial.occurrences, "d0")[0][1], "2027-01-04");
   assert.equal(visits(initial.occurrences, "d1")[0][1], "2027-01-01");
   const first = initial.occurrences[0];
@@ -1705,7 +1776,7 @@ test("Agenda · intentos inválidos y revisiones obsoletas no activan ni sobresc
   assert.equal((await send(a, draftPath)).data.days[0].weekday, 5);
 });
 
-test("Agenda · horario inválido se rechaza al validar y una colisión al materializar revierte la aceptación", async t => {
+test("Agenda · horario inválido se rechaza al validar y una colisión impide la activación del borrador", async t => {
   clockAt(t);
   const a = await account();
   await activatePlan(a);
@@ -1719,6 +1790,7 @@ test("Agenda · horario inválido se rechaza al validar y una colisión al mater
   let rev = 1;
   for (const input of [calendar([1, 1]), calendar([null, null, null, null, null, null, null, null])]) {
     await put(a, draftPath, { ...input, baseVersion: 1 }, rev++);
+    assert.deepEqual(await send(a, draftPath), { rev, data: { ...input, baseVersion: 1 } });
     const prior = await planCut(a);
     const rejection = await post(a, versions, { ...renew, draftRev: rev }, 1, 409);
     assert.equal(rejection.code, "revision_conflict");
@@ -1726,6 +1798,82 @@ test("Agenda · horario inválido se rechaza al validar y una colisión al mater
     assert.deepEqual(await planCut(a), prior);
     assert.deepEqual(await send(a, "/plans/current"), current);
   }
+});
+
+test("Agenda · colisión al heredar en aceptación y restauración frente a otro rechazo del motor", async t => {
+  clockAt(t);
+  const [a, b] = await browsers();
+  const prior = calendar([undefined, 1], 2);
+  await activatePlan(a, prior);
+  await put(a, draftPath, { ...calendar([1, 5], 2), baseVersion: 1 }, 1);
+  await post(a, versions, edit, 1);
+  const current = await readPair(a, b);
+  // El horario ausente de d0 hereda el lunes de la versión actual y colisiona con d1.
+  await put(b, draftPath, { ...prior, baseVersion: 2 }, 2);
+  const cut = await planCut(a);
+  for (const command of [
+    { action: "restore", baseVersion: 2, restoreVersion: 1 },
+    { action: "accept", baseVersion: 2, draftRev: 3, renewBlock: true },
+  ]) {
+    const error = await post(b, versions, command, 2, 409);
+    assert.equal(error.code, "revision_conflict");
+    assert.deepEqual(Object.keys(error).sort(), ["code", "error"]);
+    assert.deepEqual(await planCut(a), cut);
+    assert.deepEqual(await readPair(a, b), current);
+  }
+  const noWork = calendar([1], 1);
+  noWork.days = [{ ...noWork.days[0], slots: [] }];
+  await put(a, draftPath, { ...noWork, baseVersion: 2 }, 3);
+  const saved = await planCut(a);
+  assert.equal((await post(a, versions, { action: "accept", baseVersion: 2, draftRev: 4 }, 2, 400)).code, "invalid");
+  assert.deepEqual(await planCut(a), saved);
+});
+
+test("Agenda · renovar a la vez con los mismos bytes crea un bloque y un recibo, incluso con la misma ancla", async t => {
+  clockAt(t);
+  const [a, b] = await browsers();
+  await activatePlan(a);
+  const old = await readPair(a, b);
+  await put(a, draftPath, { ...calendar([null]), baseVersion: 1 }, 1);
+  const count = await receipts(a);
+  const order = command(a, renew, 1);
+  const bytes = JSON.stringify(order);
+  const submit = (browser: Account) => send(browser, versions, "POST", bytes);
+  const replies = await Promise.all([submit(a), submit(b)]);
+  assert.deepEqual(replies.map(r => r.outcome).sort(), ["created", "existing"]);
+  const receipt = replies[0].receipt;
+  assert.deepEqual(replies[1].receipt, receipt);
+  assert.equal(receipt.appliedRev, 2);
+  assert.equal(await receipts(a), count + 1);
+  const current = await readPair(a, b);
+  assert.equal(current.rev, 2);
+  assert.equal(current.agenda.anchorDate, old.agenda.anchorDate);
+  assert.ok(current.occurrences.every(o => !old.states.has(o.occurrenceId)));
+  assert.deepEqual(await ctx.db.query("SELECT first_cycle FROM method_blocks WHERE user_id=$1 ORDER BY first_cycle", [a.id]),
+    [{ first_cycle: 0 }, { first_cycle: 4 }]);
+  const cut = await planCut(a);
+  assert.deepEqual((await send(b, "/operations/" + order.opId)).receipt, receipt);
+  assert.deepEqual(await submit(a), { outcome: "existing", receipt });
+  await ctx.db.query("UPDATE method_policy SET enabled=FALSE");
+  try {
+    const caps = await send(b, "/capabilities");
+    assert.equal(caps.methodReadable, true);
+    assert.equal(caps.methodEnabled, false);
+    assert.deepEqual((await send(a, "/operations/" + order.opId)).receipt, receipt);
+    assert.deepEqual(await readPair(a, b), current);
+  } finally { await ctx.db.query("UPDATE method_policy SET enabled=TRUE"); }
+  assert.deepEqual(await planCut(a), cut);
+  // La misma cantidad de filas pero un ciclo del bloque previo tampoco es una lectura completa.
+  t.mock.method(console, "error", () => undefined);
+  await ctx.db.query("UPDATE method_occurrences SET cycle=0 WHERE user_id=$1 AND version=2 AND cycle=4", [a.id]);
+  const broken = await planCut(a);
+  assert.equal((await send(b, "/plans/current", "GET", undefined, {}, 500)).code, "internal");
+  assert.deepEqual(await planCut(a), broken);
+  // Tampoco se debe poder ocultar el fallo retrocediendo al bloque anterior, aún íntegro.
+  await ctx.db.query("UPDATE method_current SET version=1 WHERE user_id=$1", [a.id]);
+  const stale = await planCut(a);
+  assert.equal((await send(a, "/plans/current", "GET", undefined, {}, 500)).code, "internal");
+  assert.deepEqual(await planCut(a), stale);
 });
 
 test("004 · lectura de 003 sin generar agenda y fallo cerrado ante una instantánea incoherente", async t => {
@@ -1755,12 +1903,14 @@ test("004 · lectura de 003 sin generar agenda y fallo cerrado ante una instant�
     assert.equal((await post(b, "/closures", scheduled(previous.data, second, now), 0, 409)).code, "occurrence_conflict");
     await db.query("UPDATE method_policy SET enabled = FALSE");
     const cut = await planCut(a);
-    const read = await send(a, "/plans/current");
+    const read = await sameCut(a, b);
     assert.equal(read.rev, 2);
+    assert.ok(read.agenda);
     assert.equal(read.agenda.anchorDate, "2026-12-28");
     assert.equal(read.occurrences.length, 4);
     assert.equal(read.agenda.states.length, 4);
-    assert.deepEqual(read.agenda.states[0], { occurrenceId: day.occurrence_id, status: "voided" });
+    assert.deepEqual(read.agenda.states.find(s => s.occurrenceId === day.occurrence_id),
+      { occurrenceId: day.occurrence_id, status: "voided" });
     assert.deepEqual(await detail(a, id), { sessionId: id, rev: 2, state: "voided", data: null });
     assert.deepEqual(await send(a, "/plans/current"), read);
     assert.deepEqual(await planCut(a), cut);
@@ -1769,6 +1919,12 @@ test("004 · lectura de 003 sin generar agenda y fallo cerrado ante una instant�
       SELECT user_id,$1,week_monday,started_at,completed_at,true,occurrence_id,habit_date,'completed' FROM method_sessions WHERE id=$2`,
       [randomUUID(), id]), { code: "23505" });
     await db.query("UPDATE method_occurrences SET scheduled_on=scheduled_on+7 WHERE cycle=4");
+    const moved = await readPair(a, b);
+    assert.equal(moved.states.get(day.occurrence_id), "voided");
+    assert.equal(moved.occurrences.find(o => o.occurrenceId === day.occurrence_id)?.date, "2027-01-06");
+    // Simular la pérdida de una fila de la versión actual. Tanto las citas como sus estados
+    // perderían el mismo ID. El contraste de las dos listas, por sí solo, no lo detectaría.
+    await db.query("UPDATE method_occurrences SET version=1 WHERE version=2 AND cycle=4");
     const broken = await planCut(a);
     const error = await send(a, "/plans/current", "GET", undefined, {}, 500);
     assert.equal(error.code, "internal");
