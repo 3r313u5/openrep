@@ -88,7 +88,7 @@ export function actualMap(reads: readonly SessionRead[], table?: ContributionTab
 }
 
 /** Referencia común para ambas vistas. El color representa volumen. */
-export function volumeDisplay(twelfths: number | null, scale = RULES["volume.weeklySets"].value.max as number) {
+export function volumeDisplay(twelfths: number | null, scale: number = RULES["volume.weeklySets"].value.max) {
   const sets = twelfths === null ? null : twelfths / TWELFTHS_PER_SET;
   return { sets, intensity: intensity(sets, scale) };
 }
@@ -186,6 +186,8 @@ export interface ExerciseHistory {
   unit: SetUnit;
   loadMode: LoadMode;
   series: ExerciseSeries[];
+  /** Última observación con magnitud conocida, sin transformar un objetivo copiado en marca. */
+  lastMark: ExerciseSeries | null;
   references: StrengthReference[];
   bestEstimate: OneRepMaxEstimate | null;
   testedMax: StrengthReference | null;
@@ -197,7 +199,7 @@ export function exerciseHistory(reads: readonly SessionRead[], references: reado
   function find(variant: VariantId, unit: SetUnit, loadMode: LoadMode) {
     const key = [variant, unit, loadMode].join("/");
     const group: ExerciseHistory = histories.get(key) ??
-      { variant, unit, loadMode, series: [], references: [], bestEstimate: null, testedMax: null };
+      { variant, unit, loadMode, series: [], references: [], lastMark: null, bestEstimate: null, testedMax: null };
     histories.set(key, group);
     return group;
   }
@@ -225,6 +227,8 @@ export function exerciseHistory(reads: readonly SessionRead[], references: reado
   }
   for (const group of histories.values()) {
     group.series.sort((a, b) => Date.parse(b.done.completedAt) - Date.parse(a.done.completedAt));
+    group.lastMark = group.series.find(({ done }) => done.rirSource !== "bulk_target" &&
+      (done.weightKg !== null || done.reps !== null || done.seconds !== null)) ?? null;
     group.references.sort((a, b) => b.date.localeCompare(a.date));
   }
   return [...histories.values()];

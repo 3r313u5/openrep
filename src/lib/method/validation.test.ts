@@ -67,6 +67,8 @@ test("las trece órdenes aceptan su dato y rechazan titulares, revisiones y valo
 test("rechaza datos anómalos en profundidad sin convertir ni truncar", () => {
   for (const patch of [
     { ...row, state: "removed" }, { ...row, adjustment: { weightKg: "62," } }, { ...row, plannedVariant: null },
+    { ...row, proposal: null, done: { ...done, source: "plan" } },
+    { ...row, proposal: { ...figures, rir: 2 }, done: { ...done, source: "plan" } },
     { ...row, perceived: { answer: "unknown", rir: 0, answeredAt: done.completedAt } },
     { ...row, target: { ...row.target, owner: "local" } }, { ...row, target: { ...row.target, restSec: 17 } },
     { ...row, proposal: { ...figures, weightKg: Infinity } }, { ...row, unit: "seconds" },

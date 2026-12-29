@@ -4,6 +4,7 @@ import type {
   PlanDay, PlanDraft, PlanProposal, PlanSlot, PlanVersion, ProposalChange, ProposalDecisions, TimeBudget,
 } from "./contracts.ts";
 import type { RuleKey } from "./rules.ts";
+import { dayTiming } from "./time.ts";
 import { validInstant, validateOperationData } from "./validation.ts";
 
 type Difference =
@@ -187,6 +188,8 @@ export function applyPlanReview(
     days: ordered(days, base.days.map(dayKey), draft.days.map(dayKey), accepted.some(c => c.kind === "order" && !c.dayId)),
     ...(timeBudget ? { timeBudget } : {}), reasons: [...new Set([...base.reasons, ...accepted.flatMap(c => c.reasons)])],
   };
-  if (!validateOperationData("PUT /plans/{planId}/draft", asDraft(version))) return null;
+  if (!validateOperationData("PUT /plans/{planId}/draft", asDraft(version)) ||
+    !version.days.some(d => d.slots.some(s => s.kind === "work")) ||
+    version.days.some(day => dayTiming(day, version.timeBudget ?? null).fit === "over")) return null;
   return { proposal, version: structuredClone(version) };
 }

@@ -6,6 +6,7 @@ import type { PlanSlot, PlanVersion, SessionClosure, SessionRead, StrengthRefere
 import { applyCorrection, effectiveSession, latestSessions, projectV1 } from "./history.ts";
 import { REFERENCE_CASES as rc } from "./reference-cases.test.ts";
 import { applyPlanReview, buildPlanReview } from "./review.ts";
+import { usefulMinutes } from "./plan.ts";
 import {
   actualMap, estimateReference, exerciseHistory, habit, muscleMap, offerRirPractice, plannedMap, sessionTimes,
   sessionTotals, trainingWindows, volumeDisplay,
@@ -26,6 +27,10 @@ function completed(closure: SessionClosure) {
 
 const partial = rc.partialClosure.input;
 const sessionId = partial.start.sessionId;
+
+test("RC-04 · presupuesto de la rutina", () => {
+  assert.equal(usefulMinutes(rc.usefulTime.input), rc.usefulTime.expected.usefulMinutes);
+});
 
 test("RC-05 a RC-10 y RC-19 · validar y proyectar solo lo representable en v1", () => {
   for (const c of [rc.partialClosure, rc.confirmedPending, rc.differentReps, rc.timedPlanks, rc.emptyClosure, rc.zeroKgStaysZero]) {
@@ -70,6 +75,7 @@ test("T-INC y T-LIB · no degradar registros nuevos ni duplicar proyecciones y p
   const [row] = legacy.data.closure.positions;
   assert.deepEqual([row.positionId, row.done?.v1Index, row.loadMode, row.target], ["v1:0", 0, "unknown", null]);
   assert.deepEqual(latestSessions([legacy, read, legacy]), [read]);
+  assert.equal(latestSessions([effectiveSession(method), legacy])[0].state, "incomplete");
   const corrected = effectiveSession({ ...method, rev: 2, provenance: "legacy", legacyModes: ["total"],
     corrections: [{ ...rc.correction.input.correction, positionId: "v1:0" }] });
   assert.ok(corrected.state === "completed");
@@ -113,6 +119,7 @@ test("RC-20 · versiones, cinco escenarios y dos decisiones independientes por d
     assert.equal(result === null, scenario === expected.draftChangedElsewhere);
     assert.equal(result?.version?.plan.version ?? null, scenario.newVersion);
     assert.deepEqual((result?.version ?? base).timeBudget, scenario.timeBudget);
+    assert.equal(usefulMinutes((result?.version ?? base).timeBudget!), scenario.usefulMinutes);
     assert.deepEqual((result?.version ?? base).days, scenario.days);
   }
   for (const without of input.draftsWithoutTime) {
@@ -289,6 +296,7 @@ test("T-RIR, RC-01, RC-11, RC-15 · el objetivo y la percepción no suplen al RI
     const [group] = exerciseHistory([completed(c)]);
     assert.equal(group.bestEstimate?.valueKg ?? null, rc.bulkTargetRir.expected[i].oneRepMaxKg);
     assert.equal(group.series[0].done.rirSource, source.rirSource);
+    assert.equal(group.lastMark !== null, visible);
     assert.equal(!!group.bestEstimate, rc.bulkTargetRir.expected[i].feedsEstimate);
   }
   for (const sample of rc.rirAbsentIsNotZero.expected) {
@@ -360,4 +368,21 @@ test("domingo y lunes se separan de los siete días y de las horas reales entre 
   assert.equal(windows.lastSeven.physicalSets, 8);
   assert.equal(windows.frequency.triceps?.[1].hoursSincePrevious, 48);
   assert.equal(windows.frequency.biceps, undefined);
+});
+
+test("lecturas de RC-16 y RC-18 · conciliar B antes de A, la baja prevalece sobre un detalle tardío", () => {
+  const { input, expected } = rc.pendingsOutOfOrder;
+  const active = structuredClone(input.active);
+  const rest = restSeconds(active, at(360));
+  const [b, a] = expected.steps;
+  const first = latestSessions([b.read], [b.lookup.current!]);
+  assert.equal(actualMap(first).physicalSets, 1);
+  const second = latestSessions([...first, a.read, b.read], [a.lookup.current!]);
+  assert.deepEqual(habit(second).dates, expected.habitDates);
+  assert.deepEqual(second.filter(s => s.state === "completed").map(s => s.sessionId), expected.countedSessions);
+  const late = rc.readableNotEnabled.expected.lateResponse.find(s => s.event === "read")!.read!;
+  assert.equal(actualMap(latestSessions([...second, late])).physicalSets, 1);
+  assert.deepEqual(active, input.active);
+  assert.equal(restSeconds(active, at(360)), rest);
+  assert.equal(reviewClosure(active).edited[0].adjustment?.weightKg, "62,");
 });

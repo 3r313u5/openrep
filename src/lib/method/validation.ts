@@ -57,12 +57,16 @@ export function validInstant(x: unknown): x is string {
     new Date(x).toISOString().slice(0, 19) === x.slice(0, 19);
 }
 
+function calendar(zone: string) {
+  return new Intl.DateTimeFormat("sv-SE", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" });
+}
+const defaultCalendar = calendar(RULES["habit.day"].value.defaultZone);
+
 export function habitDateAt(instant: string, zone: string = RULES["habit.day"].value.defaultZone): string | null {
   if (!validInstant(instant) || !text(zone) || /^[+-]/.test(zone)) return null;
   try {
-    const result = new Intl.DateTimeFormat("sv-SE", {
-      timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit",
-    }).format(new Date(instant));
+    const format = zone === RULES["habit.day"].value.defaultZone ? defaultCalendar : calendar(zone);
+    const result = format.format(new Date(instant));
     return date(result) ? result : null;
   } catch {
     return null;
@@ -131,11 +135,17 @@ export function validSlot(v: unknown): v is PlanSlot {
 /** Cada variante prevista o usada consume una plaza. Una sustitución mantiene su origen. */
 export function withinLimits(rows: readonly (PlanSlot | SessionPosition)[]): boolean {
   const counts = new Map<string, number>();
+  const planned = new Map<string, number>();
   for (const row of rows) {
     const count = (counts.get(row.variant) ?? 0) + 1;
     if (count > limits.setsPerExerciseMax) return false;
     counts.set(row.variant, count);
-    if ("plannedVariant" in row && row.plannedVariant && !counts.has(row.plannedVariant)) counts.set(row.plannedVariant, 0);
+    if ("plannedVariant" in row && row.plannedVariant) {
+      const startCount = (planned.get(row.plannedVariant) ?? 0) + 1;
+      if (startCount > limits.targetSetsMax) return false;
+      planned.set(row.plannedVariant, startCount);
+      if (!counts.has(row.plannedVariant)) counts.set(row.plannedVariant, 0);
+    }
   }
   return counts.size <= limits.planMax;
 }
@@ -224,6 +234,8 @@ function position(v: unknown, start: SessionStart, until: number, original: bool
   if (v.unit === "reps" && v.kind === "work" ? !natural(d.v1Index) : d.v1Index !== null) return false;
   if (legacy && (v.target !== null || v.proposal !== null || v.kind !== "work" || v.unit !== "reps" ||
     v.positionId !== "v1:" + d.v1Index || v.perceived !== null)) return false;
+  if (!legacy && d.source === "plan" && (!v.proposal || !figures(v.proposal, v.unit) ||
+    (d.rev === 1 && d.rir !== v.proposal.rir))) return false;
   if (d.rir === null) {
     if (d.rirSource !== null) return false;
   } else if (d.rirSource === "legacy") {
