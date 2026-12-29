@@ -230,6 +230,28 @@ export const MIGRATIONS: readonly Migration[] = [{
       FOREIGN KEY (user_id, session_id) REFERENCES method_sessions ON DELETE CASCADE
     )`,
   ],
+}, {
+  id: "004_agenda",
+  statements: [
+    // También las bajas y los cierres sin detalle consumen la cita. La creación del índice
+    // falla y revierte toda la actualización si 003 ya contiene dos ocupantes históricos.
+    `CREATE UNIQUE INDEX method_occupied_idx ON method_sessions(user_id, occurrence_id)
+       WHERE occurrence_id IS NOT NULL`,
+    `CREATE TABLE method_blocks (
+      user_id TEXT NOT NULL, plan_id TEXT NOT NULL,
+      first_version INTEGER NOT NULL, first_cycle INTEGER NOT NULL CHECK (first_cycle >= 0),
+      anchor_date DATE NOT NULL,
+      PRIMARY KEY (user_id, plan_id, first_version),
+      UNIQUE (user_id, plan_id, first_cycle),
+      FOREIGN KEY (user_id, plan_id, first_version) REFERENCES method_versions ON DELETE CASCADE
+    )`,
+    // Solo 003 usaba lunes ISO y cuatro ciclos numerados desde cero. La clave única
+    // impide elegir una de dos anclas contradictorias. Ninguna instantánea se reescribe.
+    `INSERT INTO method_blocks (user_id,plan_id,first_version,first_cycle,anchor_date)
+       SELECT user_id,plan_id,min(version),cycle - cycle % 4,
+              date_trunc('week',scheduled_on::timestamp)::date - 7 * (cycle % 4)
+       FROM method_occurrences GROUP BY 1,2,4,5`,
+  ],
 }];
 
 // Interruptores de lo que llega en fases posteriores. Hoy no encienden nada: existen para que

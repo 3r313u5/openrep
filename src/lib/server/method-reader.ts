@@ -18,7 +18,7 @@ export function contentHash(session: CompletedSession) {
 
 type FactRow = {
   id: string; method_origin: boolean; content_rev: number; status: string; occurrence_id: string | null;
-  started_at: Date; completed_at: Date; habit_date: string; week_monday: string;
+  started_at: Date; completed_at: Date; habit_date: string; week_monday: string; projection_status: string | null;
   original: SessionClosure | null; changes: { rev: number; data: SetCorrection }[] | null;
   projection: { id: string; week_monday: string; started_at: string; completed_at: string; plan_json: unknown;
     content_hash: string; method_origin: boolean; status: string } | null;
@@ -29,7 +29,7 @@ type FactRow = {
 // A diferencia del listado histórico v1, no se filtran ni renumeran filas de la proyección.
 function reconstruct(row: FactRow): SessionRead {
   const sessionId = row.id, rev = row.content_rev;
-  if (row.status === "voided" || row.projection?.status === "voided") {
+  if (row.status === "voided" || row.projection_status === "voided") {
     return { sessionId, rev: rev + 1, state: "voided", data: null };
   }
   const incomplete: SessionRead = { sessionId, rev, state: "incomplete", data: null };
@@ -65,17 +65,33 @@ function reconstruct(row: FactRow): SessionRead {
   } catch { return incomplete; }
 }
 
+// Una baja basta para determinar el estado. Ni el detalle ni la agenda recuperan su contenido.
+const visible = "h.status = 'completed' AND w.status IS DISTINCT FROM 'voided'";
+const facts = `SELECT h.*, w.status AS projection_status, c.original,
+       CASE WHEN ${visible} THEN to_jsonb(w) END AS projection,
+       CASE WHEN ${visible} THEN (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.position) FROM workout_sets s
+          WHERE s.user_id = h.user_id AND s.session_id = h.id) END AS sets,
+       CASE WHEN ${visible} THEN (SELECT jsonb_agg(jsonb_build_object('rev',r.rev,'data',r.correction) ORDER BY r.rev) FROM method_corrections r
+          WHERE r.user_id = h.user_id AND r.session_id = h.id) END AS changes
+     FROM method_sessions h
+     LEFT JOIN workout_sessions w ON w.user_id = h.user_id AND w.id = h.id
+     LEFT JOIN method_closures c ON c.user_id = h.user_id AND c.session_id = h.id AND ${visible}
+     WHERE h.user_id = $1`;
+
+export async function occupiedStates(db: SqlExecutor, user: string, ids: string[]) {
+  const rows = await db.query<FactRow>(
+    `${facts} AND h.occurrence_id IN (SELECT jsonb_array_elements_text($2::jsonb))`, [user, JSON.stringify(ids)]);
+  const states = new Map<string, SessionRead["state"]>();
+  for (const row of rows) {
+    if (!row.occurrence_id || states.has(row.occurrence_id)) throw new Error("Ocupación contradictoria");
+    states.set(row.occurrence_id, reconstruct(row).state);
+  }
+  return states;
+}
+
 async function batch(db: SqlExecutor, user: string, sessionId: string | null, from: string | null, to: string | null, offset: number) {
   const rows = await db.query<FactRow>(
-    `SELECT h.*, c.original, to_jsonb(w) AS projection,
-       (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.position) FROM workout_sets s
-          WHERE s.user_id = h.user_id AND s.session_id = h.id) AS sets,
-       (SELECT jsonb_agg(jsonb_build_object('rev',r.rev,'data',r.correction) ORDER BY r.rev) FROM method_corrections r
-          WHERE r.user_id = h.user_id AND r.session_id = h.id) AS changes
-     FROM method_sessions h
-     LEFT JOIN method_closures c ON c.user_id = h.user_id AND c.session_id = h.id
-     LEFT JOIN workout_sessions w ON w.user_id = h.user_id AND w.id = h.id
-     WHERE h.user_id = $1 AND ($2::text IS NULL OR h.id = $2)
+    `${facts} AND ($2::text IS NULL OR h.id = $2)
        AND ($3::text IS NULL OR h.habit_date >= $3) AND ($4::text IS NULL OR h.habit_date <= $4)
      ORDER BY h.started_at DESC, h.id LIMIT $5 OFFSET $6`, [user, sessionId, from, to, PAGE_SIZE + 1, offset]);
   return latestSessions(rows.map(reconstruct));

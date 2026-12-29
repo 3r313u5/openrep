@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
+import { normalizePlanSchedule } from "../method/agenda.ts";
 import type {
-  Occurrence, PlanAcceptance, PlanDraft, PlanProposal, PlanVersion, ProposalDecisions, ResourceRead,
+  Occurrence, PlanAcceptance, PlanAgenda, PlanDraft, PlanProposal, PlanVersion, ProposalDecisions, ResourceRead,
 } from "../method/contracts.ts";
 import { applyPlanReview, buildPlanReview } from "../method/review.ts";
 import { acceptDraft, answered, dayTiming, restoreVersion } from "../method/plan.ts";
@@ -9,7 +10,7 @@ import { validInstant, validateOperationData } from "../method/validation.ts";
 import type { SqlExecutor } from "./db.ts";
 import { conflict, identifier, invalid, missing, revision } from "./method-access.ts";
 import { readDocument, verifyReferences, writeDocument } from "./method-documents.ts";
-import { occurrences, schedulePlan } from "./method-agenda.ts";
+import { readAgenda, scheduleChange, schedulePlan } from "./method-agenda.ts";
 
 export async function versionAt(db: SqlExecutor, user: string, id: string, version: number) {
   if (!Number.isInteger(version) || version < 1 || version > 2147483647) missing();
@@ -31,19 +32,21 @@ async function latestVersion(db: SqlExecutor, user: string, id: string) {
   return row.version;
 }
 
-export async function currentPlan(db: SqlExecutor, user: string): Promise<ResourceRead<PlanVersion> & { occurrences: Occurrence[] }> {
+export async function currentPlan(db: SqlExecutor, user: string): Promise<
+  ResourceRead<PlanVersion> & { occurrences: Occurrence[]; agenda: PlanAgenda | null }
+> {
   const [row] = await db.query<{ rev: number; plan_id: string; version: number }>(
     `SELECT rev, plan_id, version FROM method_current WHERE user_id = $1`, [user]);
-  if (!row) return { rev: 0, data: null, occurrences: [] };
+  if (!row) return { rev: 0, data: null, occurrences: [], agenda: null };
   const data = await versionAt(db, user, row.plan_id, row.version);
-  return { rev: row.rev, data, occurrences: await occurrences(db, user, data) };
+  return { rev: row.rev, data, ...await readAgenda(db, user, data) };
 }
 
-async function publish(db: SqlExecutor, user: string, version: PlanVersion, pointerRev: number) {
+async function publish(db: SqlExecutor, user: string, version: PlanVersion, pointerRev: number, renew = false) {
   const { planId, version: v } = version.plan;
   await db.query(`INSERT INTO method_versions (user_id, plan_id, version, data) VALUES ($1,$2,$3,$4::jsonb)`,
     [user, planId, v, JSON.stringify(version)]);
-  await schedulePlan(db, user, version);
+  await schedulePlan(db, user, version, renew);
   await db.query(`INSERT INTO method_current (user_id, plan_id, version, rev) VALUES ($1,$2,$3,$4)
     ON CONFLICT (user_id) DO UPDATE SET plan_id = EXCLUDED.plan_id, version = EXCLUDED.version, rev = EXCLUDED.rev`,
     [user, planId, v, pointerRev + 1]);
@@ -91,18 +94,21 @@ export async function acceptPlan(db: SqlExecutor, user: string, id: string, base
   const acceptedAt = now.toISOString();
   let version: PlanVersion | null;
   if (data.action === "restore") {
-    if (!current.data || current.data.plan.planId !== id) conflict("revision_conflict");
+    const active = current.data;
+    if (!active || active.plan.planId !== id) conflict("revision_conflict");
     const restored = await versionAt(db, user, id, data.restoreVersion);
-    version = restoreVersion(restored, current.data, data.baseVersion, acceptedAt);
+    version = scheduleChange(() => restoreVersion(restored, active, data.baseVersion, acceptedAt));
     if (!version) conflict("revision_conflict");
   } else {
-    const draft = await exactDraft(db, user, id, data.draftRev, latest);
+    if (data.renewBlock && !latest) invalid();
+    const persisted = await exactDraft(db, user, id, data.draftRev, latest);
+    const draft = scheduleChange(() => normalizePlanSchedule(persisted, latest ? current.data : null));
     const candidate = latest && !draft.timeBudget && current.data?.timeBudget
       ? { ...draft, timeBudget: current.data.timeBudget } : draft;
     version = await acceptPersisted(db, user, candidate, latest, acceptedAt);
     if (!version) invalid();
   }
-  await publish(db, user, version, base);
+  await publish(db, user, version, base, data.action === "accept" && data.renewBlock === true);
   return { resourceId: id, appliedRev: base + 1 };
 }
 

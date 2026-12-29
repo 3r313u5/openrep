@@ -37,7 +37,7 @@ export async function closeSession(db: SqlExecutor, user: string, base: number, 
   await verifyOrigin(db, user, closure);
   if (occurrenceId !== null) {
     const [existing] = await db.query(`SELECT id FROM method_sessions
-      WHERE user_id = $1 AND occurrence_id = $2 AND status = 'completed'`, [user, occurrenceId]);
+      WHERE user_id = $1 AND occurrence_id = $2`, [user, occurrenceId]);
     if (existing) conflict("occurrence_conflict", { sessionId: existing.id });
   }
   let projection: CompletedSession | null;
