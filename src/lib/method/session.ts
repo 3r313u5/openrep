@@ -1,8 +1,9 @@
 /** Transiciones del entrenamiento. La capa de cliente confirma la escritura antes de avanzar. */
 import { REST_EXTEND_SEC, parseSetValues } from "../live-session.ts";
+import { weekFromInput } from "../training-model.ts";
 import { CATALOG_VERSION } from "./contracts.ts";
 import type {
-  DoneSet, PlanSlot, PlanVersion, PositionAdjustment, RirPerception, SessionClosure, SessionPosition,
+  DoneSet, Occurrence, PlanSlot, PlanVersion, PositionAdjustment, RirPerception, SessionClosure, SessionPosition,
   SessionStart, SetFigures, SetUnit,
 } from "./contracts.ts";
 import { RULES, RULES_VERSION } from "./rules.ts";
@@ -56,6 +57,21 @@ export function startSession(input: SessionInput): MethodDraft {
   check(validateOperationData("POST /closures", { start, closedAt: startedAt, mode: "empty", positions, endReason: null }),
     "No se puede iniciar con esos datos.");
   return { start, positions, rest: null };
+}
+
+/** Reprogramar una cita mantiene el ID aportado. La fecha real de hábito se fija al empezar. */
+export function prepareOccurrence(occurrenceId: string, version: PlanVersion, dayId: string, date: string): Occurrence {
+  check(occurrenceId && !/\s/.test(occurrenceId) && weekFromInput(date) && version.days.some(day => day.dayId === dayId),
+    "Revisa la cita y su día.");
+  return { occurrenceId, plan: { ...version.plan }, dayId, date };
+}
+
+export function startOccurrence(
+  occurrence: Occurrence, plan: PlanVersion, input: Pick<SessionInput, "sessionId" | "startedAt" | "startZone">,
+): MethodDraft {
+  check(occurrence.plan.planId === plan.plan.planId && occurrence.plan.version === plan.plan.version &&
+    weekFromInput(occurrence.date), "La cita corresponde a otra versión.");
+  return startSession({ ...input, plan, occurrenceId: occurrence.occurrenceId, dayId: occurrence.dayId });
 }
 
 function get(draft: MethodDraft, id: string) {
