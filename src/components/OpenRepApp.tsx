@@ -4,13 +4,14 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { CircleUserRound, Dumbbell, Sparkles, TriangleAlert, Wrench } from "lucide-react";
 
 import { exerciseLogFromSessions, canonicalSession } from "@/lib/live-session";
-import type { ExerciseId } from "@/lib/training-exercises";
+import { exerciseById, type ExerciseId } from "@/lib/training-exercises";
 import {
   MUSCLES,
   addExerciseSets,
   applySession,
   demoWeek,
   emptyWeek,
+  formatReading,
   monday,
   muscleAccounts,
   replaceExercise,
@@ -270,9 +271,18 @@ function Workspace({ version, session }: { version: string; session: Session }) 
             <section id="entrenamiento" tabIndex={-1} className="panel space-y-3 p-4">
               <h2 className="text-xl font-semibold">Una sesión está por confirmar</h2>
               <p>{live.finishing === "sending" ? "Guardando sesión" : "Falta confirmar si se ha guardado."}</p>
-              <ul>{live.draft?.sets.map((set, index) => (
-                <li key={index}>Serie {index + 1} · {set.weightKg} kg × {set.reps}</li>
-              ))}</ul>
+              <ul>{live.draft?.sets.map(({ exerciseId, weightKg, reps }, index) => {
+                const exercise = exerciseById(exerciseId);
+                return (
+                  <li key={index}>
+                    Serie {index + 1}{exercise && ` · ${exercise.name}`} ·{" "}
+                    {weightKg === null ? "Peso desconocido" :
+                      <span className="whitespace-nowrap">{formatReading(weightKg)} kg</span>}
+                    {reps === null ? " · Repeticiones sin dato" : weightKg !== null ? ` × ${reps}`
+                      : ` · ${reps} ${reps === 1 ? "repetición" : "repeticiones"}`}
+                  </li>
+                );
+              })}</ul>
               <p role="status">{result}</p>
               <button type="button" className="btn btn-primary w-full" aria-disabled={checking}
                 onClick={check}>{checking ? "Comprobando…" : "Comprobar ahora"}</button>
@@ -403,7 +413,7 @@ function Workspace({ version, session }: { version: string; session: Session }) 
         <p>
           <span className="font-semibold text-fg">Set2Sweat</span> · Seguimiento semanal
           de volumen y pilares de salud.{" "}
-          {user ? "Tus datos se guardan en tu cuenta." : "Tus datos no salen de este navegador."}
+          {!uncertain && (user ? "Tus datos se guardan en tu cuenta." : "Tus datos no salen de este navegador.")}
         </p>
         <p>
           <a

@@ -228,10 +228,41 @@ export function confirmImport(storage: Storage, request: ApiRequest, checkAccess
       data.unchanged();
       return data;
     };
+    // Distinguir las reservas anteriores de las que vamos a crear ahora. En el primer
+    // envío decide el servidor sobre el lote completo, incluidos los lunes en conflicto.
+    const resumingWeeks = preview.weeks.some(({ key }) => log.links["weeks:" + key]);
     for (const kind of kinds) {
-      await verified(kind, preview[kind]);
+      const data = await verified(kind, preview[kind]);
       for (const { key, hash } of preview[kind]) {
         log.links[kind + ":" + key] ??= { to: preview.to, hash, phase: "pending" };
+      }
+      if (kind === "weeks" && resumingWeeks) {
+        // Un POST sin acuse puede haberse aplicado. Cotejar toda la selección bajo
+        // el bloqueo antes de enviar siquiera el primer lote de esta confirmación.
+        checkAccess();
+        const reply = await request<{ weeks: unknown }>(WEEKS_PATH);
+        checkAccess();
+        data.unchanged();
+        const saved = readWeeks(reply.weeks);
+        const conflicts: string[] = [];
+        let progress = false;
+        for (const { key } of preview.weeks) {
+          const link = log.links["weeks:" + key];
+          if (!Object.hasOwn(saved, key) && link.phase === "pending") continue;
+          // La ausencia de una semana antes confirmada no permite volver a crearla.
+          if (link.phase === "inactive" || JSON.stringify(saved[key]) !== JSON.stringify(data.weeks[key])) {
+            conflicts.push(key);
+            continue;
+          }
+          if (link.phase === "pending") progress = true;
+          link.phase = "confirmed";
+          summary.existing++;
+        }
+        if (conflicts.length) {
+          if (progress) persist();
+          const matches = summary.existing === 1 ? "1 semana coincide" : `${summary.existing} semanas coinciden`;
+          throw new Error(`Conflicto en ${conflicts.join(", ")}. ${matches}. No se ha enviado el lote.`);
+        }
       }
     }
     persist();
@@ -243,24 +274,14 @@ export function confirmImport(storage: Storage, request: ApiRequest, checkAccess
         const link = (key: string) => log.links[kind + ":" + key];
         const fresh = items.filter(item => link(item.key).phase === "pending");
         if (kind === "weeks") {
-          if (fresh.length !== items.length) {
-            const saved = readWeeks((await request<{ weeks: unknown }>(WEEKS_PATH)).weeks);
-            for (const { key } of items) {
-              if (link(key).phase === "confirmed" && JSON.stringify(saved[key]) !== JSON.stringify(data.weeks[key])) {
-                throw new Error("Una semana ya importada ha cambiado. No se ha sustituido.");
-              }
-            }
-            summary.existing += items.length - fresh.length;
-          }
-          if (fresh.length) {
-            const batch = Object.fromEntries(fresh.map(({ key }) => [key, data.weeks[key]]));
-            checkAccess();
-            data.unchanged();
-            const result = await importWeeks(request, batch);
-            summary.created += result.createdMondays.length;
-            summary.existing += result.existingMondays.length;
-            for (const { key } of fresh) link(key).phase = "confirmed";
-          }
+          if (!fresh.length) continue;
+          const batch = Object.fromEntries(fresh.map(({ key }) => [key, data.weeks[key]]));
+          checkAccess();
+          data.unchanged();
+          const result = await importWeeks(request, batch);
+          summary.created += result.createdMondays.length;
+          summary.existing += result.existingMondays.length;
+          for (const { key } of fresh) link(key).phase = "confirmed";
         } else {
           const created = new Set<string>();
           if (fresh.length) {

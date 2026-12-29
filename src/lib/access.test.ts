@@ -50,11 +50,16 @@ function server() {
   const history = createLocalSessionRepository(() => storage);
   const storage = memory();
   const batches: string[] = [];
+  const weekRequests: ("GET" | string[])[] = [];
   const request: ApiRequest = async <T>(path: string, init?: { body?: unknown }) => {
-    if (path === "/api/weeks") return { weeks } as T;
+    if (path === "/api/weeks") {
+      weekRequests.push("GET");
+      return { weeks } as T;
+    }
     if (path === "/api/v2/imports/weeks") {
       const incoming = (init?.body as { weeks: Weeks }).weeks;
       const keys = Object.keys(incoming);
+      weekRequests.push(keys);
       batches.push("w" + keys.length);
       const conflictMondays = keys.filter(k => weeks[k] && JSON.stringify(weeks[k]) !== JSON.stringify(incoming[k]));
       if (conflictMondays.length) throw { code: "import_conflict", data: { conflictMondays } };
@@ -77,7 +82,7 @@ function server() {
     assert.equal(path, "/api/sessions?week=" + monday);
     return await history.loadWeek(monday) as T;
   };
-  return { request, batches, weeks, history };
+  return { request, batches, weekRequests, weeks, history };
 }
 
 test("T-IMP · conserva origen, excluye muestra, baja y sesión activa, repite sin escrituras y comprueba vigencia", async () => {
@@ -112,6 +117,7 @@ test("T-IMP · rechaza todo el lote en conflicto y conserva selección para rean
   api.weeks[monday] = demoWeek();
   await assert.rejects(confirmImport(storage, api.request, check, await previewImport(storage, "A"), weeksOnly), /Conflicto.*2026-11-30/);
   assert.deepEqual(api.weeks, { [monday]: demoWeek() });
+  assert.deepEqual(api.weekRequests, [[shiftWeek(monday, -1), monday]]);
   assert.equal((await previewImport(storage, "A")).pending, 2);
 });
 
@@ -149,7 +155,57 @@ test("T-CTA · A → B → A entre lotes y acuse perdido. La segunda visita deci
   assert.deepEqual(api.batches, ["w50"]);
   const result = await confirmImport(storage, api.request, check, again, both);
   assert.deepEqual(result, { created: 1, existing: 50, inactive: 0 });
+  const keys = again.weeks.map(item => item.key);
+  assert.deepEqual(api.weekRequests, [keys.slice(0, 50), "GET", keys.slice(50)]);
   assert.equal(Object.keys(api.weeks).length, 51);
+});
+
+test("T-IMP · una discrepancia al reanudar frena todos los lotes y solo acredita las coincidencias", async () => {
+  const storage = source(51);
+  const api = server();
+  const start = await previewImport(storage, "A");
+  const first = start.weeks[0].key;
+  const interrupted: ApiRequest = async () => { throw new Error("Sin respuesta"); };
+  await assert.rejects(confirmImport(storage, interrupted, check, start, weeksOnly), /Sin respuesta/);
+  api.weeks[first] = emptyWeek();
+  api.weeks[monday] = demoWeek();
+  const resume = () => previewImport(storage, "A").then(p => confirmImport(storage, api.request, check, p, weeksOnly));
+  await assert.rejects(resume(), /Conflicto en 2026-11-30.*1 semana coincide/);
+  assert.deepEqual(api.weekRequests, ["GET"]);
+  assert.deepEqual(api.weeks, { [first]: emptyWeek(), [monday]: demoWeek() });
+  assert.equal((await previewImport(storage, "A")).pending, 50);
+  assert.deepEqual((await previewImport(storage, "B")).weeks, []);
+
+  // La semana acreditada ya no figura en destino. No se recrea ni se da por vigente.
+  const absent: ApiRequest = async <T>(path: string) => {
+    assert.equal(path, "/api/weeks");
+    return { weeks: {} } as T;
+  };
+  await assert.rejects(confirmImport(storage, absent, check, await previewImport(storage, "A"), weeksOnly),
+    (error: Error) => error.message.includes(first));
+});
+
+test("T-IMP · una lectura fallida, inválida o revocada no autoriza enviar ni avanzar el registro", async () => {
+  const storage = source(2);
+  const interrupted: ApiRequest = async () => { throw new Error("Sin respuesta"); };
+  await assert.rejects(confirmImport(storage, interrupted, check, await previewImport(storage, "A"), weeksOnly));
+  const reserved = storage.getItem(IMPORT_KEY);
+  const preview = await previewImport(storage, "A");
+  for (const reason of ["red", "datos", "visita"]) {
+    let active = true;
+    const calls: string[] = [];
+    const request: ApiRequest = async <T>(path: string) => {
+      calls.push(path);
+      if (reason === "red") throw new Error("Sin conexión");
+      if (reason === "datos") return { weeks: { [monday]: null } } as T;
+      active = false;
+      return { weeks: { [monday]: emptyWeek() } } as T;
+    };
+    const current = () => { if (!active) throw new Error("Acceso revocado"); };
+    await assert.rejects(confirmImport(storage, request, current, preview, weeksOnly), /Sin conexión|ilegible|revocado/);
+    assert.deepEqual(calls, ["/api/weeks"]);
+    assert.equal(storage.getItem(IMPORT_KEY), reserved);
+  }
 });
 
 test("T-CTA · escritura aplazada y reconexión no cambian de titular. Al volver se contrasta la base", async () => {
