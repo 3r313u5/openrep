@@ -4,9 +4,9 @@ import { browserLiveStorage, draftKey, readDraft } from "@/lib/live-draft";
 import { canonicalSession, type DraftScope } from "@/lib/live-session";
 import { createMethodClient } from "@/lib/method-client/client";
 import { createApiSessionRepository } from "@/lib/session-api-repository";
-import { createLocalSessionRepository, failure } from "@/lib/session-repository";
+import { createLocalSessionRepository, failure, SESSIONS_KEY } from "@/lib/session-repository";
 import { browserStorage, createLocalStorageRepository } from "@/lib/storage";
-import { createTrainingStore } from "@/lib/training-store";
+import { createTrainingStore, exclusive } from "@/lib/training-store";
 import { accountRequest, invalidateAccess, isCurrent, requireCurrent, type Session } from "../use-session";
 
 /** Se crea solo tras elegir invitado o verificar la cuenta. Las vistas comparten este único par. */
@@ -48,11 +48,14 @@ export function workspace(access: Session) {
   let intent: string | undefined;
   const uncertain = () => failure("unavailable", "Falta confirmar si se ha guardado.");
   const controller = createLiveController({
-    scope, storage: scopedStorage,
+    scope, storage: scopedStorage, current,
+    // Una baja puede invalidar incluso un 401 de una comprobación anterior.
+    inspectWeek: (monday, valid) =>
+      (local ? repository : createApiSessionRepository(accountRequest(access, valid))).loadWeek(monday),
     repository: {
       ...repository,
       async complete(frozen) {
-        if (!current() || intent !== frozen.id) return uncertain();
+        if (!current() || (!local && intent !== frozen.id)) return uncertain();
         intent = undefined;
         const result = await repository.complete(frozen);
         if (!current()) return uncertain();
@@ -64,28 +67,42 @@ export function workspace(access: Session) {
       },
     },
   });
-  const submit = (action: typeof controller.finish) => {
+  // El gesto se refiere al borrador que se veía antes de esperar el turno. La cuenta
+  // solo necesita la exclusión hasta congelarlo, nunca mientras espera a la red.
+  const submit = async (action: typeof controller.finish, kind: "finish" | "retry" | "replace" | "void") => {
+    const changed = { ok: false as const, error: "No se pudo comprobar la copia guardada. Revisa la sesión." };
+    if (!current()) return changed;
+    if (kind === "void" && !local) return action();
     const draft = controller.getSnapshot().draft;
-    if (!current() || draft?.status !== "active" ||
-        JSON.stringify(readDraft(scopedStorage, scope).draft) !== JSON.stringify(draft)) {
-      return Promise.resolve({ ok: false as const, error: "No se pudo comprobar el borrador guardado. La sesión sigue abierta." });
-    }
-    intent = draft.id;
-    try { return action(); } finally { intent = undefined; }
+    if (kind === "finish" ? draft?.status !== "active" : !local) return changed;
+    try {
+      const history = kind === "replace" ? storage?.getItem(SESSIONS_KEY) : null;
+      const { result } = await exclusive("live-v1", async () => {
+        if (!current() || !scopedStorage) return { result: changed };
+        const saved = readDraft(scopedStorage, scope);
+        if (saved.unreadable || JSON.stringify(saved.draft) !== JSON.stringify(draft) ||
+            JSON.stringify(controller.getSnapshot().draft) !== JSON.stringify(draft) ||
+            (kind === "replace" && storage?.getItem(SESSIONS_KEY) !== history)) return { result: changed };
+        intent = kind === "finish" ? draft?.id : undefined;
+        try { return { result: local ? await action() : action() }; }
+        finally { intent = undefined; }
+      });
+      return result;
+    } catch { return changed; }
   };
   const actions = {
     ...controller,
-    finish: () => submit(controller.finish),
-    completeAsPlanned: () => submit(controller.completeAsPlanned),
+    finish: () => submit(controller.finish, "finish"),
+    completeAsPlanned: () => submit(controller.completeAsPlanned, "finish"),
+    retry: () => submit(controller.retry, "retry"),
+    confirmReplaceHistory: () => submit(controller.confirmReplaceHistory, "replace"),
+    voidSession: (id: string) => submit(() => controller.voidSession(id), "void"),
   };
-  // Una baja puede invalidar incluso un 401 de una comprobación anterior.
-  const inspectWeek = (monday: string, valid: () => boolean) =>
-    (local ? repository : createApiSessionRepository(accountRequest(access, valid))).loadWeek(monday);
   const method = createMethodClient({
     owner: scope, generation: access.generation, current, zone: access.user?.defaultZone,
     invalidate: reason => invalidateAccess(access, reason),
     previous: () => current() ? browserStorage() : null,
     legacyBlocked: () => !scopedStorage || scopedStorage.getItem(draftKey(scope)) !== null,
   });
-  return { store, controller, actions, inspectWeek, method, scope, volatile: !storage };
+  return { store, controller, actions, method, scope, volatile: !storage };
 }

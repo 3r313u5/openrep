@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { CircleUserRound, Dumbbell, Sparkles, TriangleAlert, Wrench } from "lucide-react";
 
-import { exerciseLogFromSessions, canonicalSession } from "@/lib/live-session";
+import { exerciseLogFromSessions } from "@/lib/live-session";
 import { exerciseById, type ExerciseId } from "@/lib/training-exercises";
 import {
   MUSCLES,
@@ -83,7 +83,7 @@ export function OpenRepApp({ version }: { version: string }) {
 
 function Workspace({ version, session }: { version: string; session: Session }) {
   const { user } = session;
-  const [{ store, scope, controller, actions, inspectWeek, method, volatile }] = useState(() => workspace(session));
+  const [{ store, scope, controller, actions, method, volatile }] = useState(() => workspace(session));
   const sessionTaps = useSessionTaps();
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
   const live = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot);
@@ -92,12 +92,12 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   const [editing, setEditing] = useState<{ id: string; sets: number } | null>(null);
   const [quickPending, setQuickPending] = useState(() => hasPendingQuick(scope));
   const [email, setEmail] = useState("");
-  const [review, setReview] = useState<{ id: string; phase: CheckPhase; busy: boolean } | null>(null);
+  const [review, setReview] = useState<{ id: string; phase: CheckPhase; busy: boolean; error?: string } | null>(null);
   const frozen = live.draft?.frozen;
   const { phase, busy } = review && review.id === frozen?.id ? review : { phase: "initial" as const, busy: false };
   const voided = phase === "voided" || phase === "voidUnverified";
   const pendingTitle = voided ? "Copia de la sesión" : "Una sesión está por confirmar";
-  const result = CHECK_MESSAGES[phase];
+  const result = review && review.id === frozen?.id && review.error ? review.error : CHECK_MESSAGES[phase];
   const checkSequence = useRef(0);
   const uncertain = live.draft?.status === "finishing";
   // La consulta y la baja de la misma sesión comparten secuencia. Solo la operación
@@ -107,40 +107,45 @@ function Workspace({ version, session }: { version: string; session: Session }) 
     setReview({ id, phase, busy: true });
     const valid = () => isCurrent(session) && seq === checkSequence.current &&
       controller.getSnapshot().draft?.frozen?.id === id;
-    const finish = (phase: CheckPhase) => { if (valid()) setReview({ id, phase, busy: false }); };
+    const finish = (phase: CheckPhase, error?: string) => { if (valid()) setReview({ id, phase, busy: false, error }); };
     return { valid, finish };
   }
   const check = async () => {
     if (!frozen || busy || !isCurrent(session)) return;
     const { valid, finish } = begin(frozen.id, phase);
-    const week = await inspectWeek(frozen.weekMonday, valid);
-    if (!week.ok || week.blocked) return finish(voided ? "voidUnverified" : "unknown");
-    const entry = week.sessions.find(s => s.id === frozen.id);
-    if (voided) return finish(entry ? "voidUnverified" : "voided");
-    finish(entry && canonicalSession(entry) === canonicalSession(frozen) ? "found" : "unknown");
+    const outcome = await controller.checkPending(valid);
+    if (voided) return finish(outcome === "absent" ? "voided" : "voidUnverified");
+    finish(outcome === "found" ? "found" : "unknown");
+  };
+  const historyAction = useRef<HTMLElement | null>(null);
+  const recover = async (trigger: HTMLElement) => {
+    if (user || !frozen || voided || busy || !isCurrent(session)) return;
+    historyAction.current = trigger;
+    const { finish } = begin(frozen.id, "initial");
+    const outcome = await (live.historyBlocked ? actions.confirmReplaceHistory() : actions.retry());
+    if (!outcome.ok) finish("initial", outcome.error);
   };
   const voidFromHistory = async (id: string) => {
     if (!isCurrent(session)) return;
     if (id !== frozen?.id) {
-      await controller.voidSession(id);
+      await actions.voidSession(id);
       return;
     }
     if (phase === "voiding" || voided) return;
     const { finish } = begin(id, "voiding");
-    const outcome = await controller.voidSession(id);
+    const outcome = await actions.voidSession(id);
     finish(outcome.ok ? "voided" : "voidFailed");
   };
-  const historyAction = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const trigger = historyAction.current;
     if (!trigger || trigger.isConnected) return;
     historyAction.current = null;
     if (view !== "Sesión" || !isCurrent(session) || document.activeElement !== document.body) return;
-    const next = document.querySelector<HTMLElement>('[aria-labelledby="live-history-title"] button');
+    const next = live.draft ? document.querySelector<HTMLElement>('[aria-labelledby="live-history-title"] button') : null;
     const title = document.getElementById("live-history-title");
     if (title) title.tabIndex = -1;
     (next ?? title)?.focus();
-  }, [live.weekSessions, view, session]);
+  }, [live.weekSessions, live.draft, view, session]);
   const currentWeek = useSyncExternalStore<string | null>(
     subscribeToNothing,
     readCurrentWeek,
@@ -335,6 +340,14 @@ function Workspace({ version, session }: { version: string; session: Session }) 
               <p role="status">{result}</p>
               <button type="button" className="btn btn-primary w-full" aria-disabled={busy}
                 onClick={check}>{busy ? "Comprobando…" : "Comprobar ahora"}</button>
+              {!user && !voided && live.finishing !== "sending" && live.finishIssue !== "conflict" && <>
+                {live.historyBlocked && <p>El historial de este navegador está dañado. Guardaremos una copia del
+                  original antes de conservar los registros legibles y esta sesión.</p>}
+                <button type="button" className="btn live-touch w-full" aria-disabled={busy}
+                  onClick={event => recover(event.currentTarget)}>
+                  {live.historyBlocked ? "Guardar y sustituir" : "Conservar en el historial"}
+                </button>
+              </>}
               <SessionHistory week={live.week} sessions={live.weekSessions} ready={live.sessionsReady}
                 offline={live.sessionsOffline} onVoid={voidFromHistory} />
             </section>
