@@ -1,10 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { closureDetail, sessionMode } from "./destination.ts";
+import { closureDetail, recoveredSession, sessionMode } from "./destination.ts";
 import { addPosition, closeSession, registerSet, startSession } from "../../lib/method/session.ts";
 import type { Operation } from "../../lib/method-client/types.ts";
 
 const ready = { status: "ready", active: null, readable: true, pending: [], summaries: [] } as const;
+
+test("el retorno de lectura requiere la misma sesión acreditada y una revisión al menos tan reciente", () => {
+  const draft = startSession({ sessionId: "C", startedAt: "2027-01-01T10:00:00Z" });
+  const state = { ...ready, active: { rev: 4, draft, selection: null, openRestAfter: null } };
+  assert(recoveredSession(state, "C", 4));
+  assert(recoveredSession(state, "C", 3));
+  assert(!recoveredSession(state, "C", 5));
+  assert(!recoveredSession(state, "B", 4));
+  assert(!recoveredSession(ready, "C", 4));
+  assert(!recoveredSession({ ...state, status: "blocked" }, "C", 4));
+  assert(!recoveredSession({ ...state, readable: false }, "C", 4));
+  assert(!recoveredSession({ ...state, failure: { ok: false, reason: "uncertain" } }, "C", 4));
+});
 const op: Operation = { opId: "cierre", resourceId: "sesion", kind: "POST /closures", state: "acknowledged",
   rev: 5, canRetry: false };
 

@@ -38,6 +38,7 @@ import { ExercisePanel } from "./ExercisePanel";
 import { PORTFOLIO_URL } from "./Header";
 import { LiveSession } from "./LiveSession";
 import { useSessionTaps } from "./live/session-tap";
+import { purgeSessionEdit } from "./live/use-method-draft";
 import type { LiveSessionState } from "./live/types";
 import { MuscleInspector } from "./MuscleInspector";
 import { Modal } from "./Modal";
@@ -55,9 +56,9 @@ import { MethodHome } from "./method/MethodHome";
 import { MethodPlan } from "./method/MethodPlan";
 import { MethodProfileView } from "./profile/MethodProfileView";
 import { ThemeToggle, useThemeSync } from "./ThemeToggle";
-import { closureDetail, sessionMode, sessionSource } from "./navigation/destination";
+import { closureDetail, recoveredSession, sessionMode, sessionSource } from "./navigation/destination";
 import { accountWeek, inspectLegacy } from "./navigation/account-history";
-import { SessionVisit } from "./navigation/SessionVisit";
+import { SessionRecovery, SessionVisit } from "./navigation/SessionVisit";
 import { useNavigation, type View } from "./navigation/useNavigation";
 import { MethodContext } from "./navigation/MethodContext";
 import { workspace } from "./navigation/workspace";
@@ -99,7 +100,18 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   const { user } = session;
   const [{ store, scope, controller, actions, method, volatile }] = useState(() => workspace(session));
   const sessionTaps = useSessionTaps();
-  const methodState = useSyncExternalStore(method.subscribe, method.getSnapshot, method.getServerSnapshot);
+  const subscribeMethod = useCallback((listener: () => void) => {
+    // Una revocación y la siguiente lectura pueden agruparse en un solo render, incluso en Hoy.
+    const unsubscribe = method.subscribe(() => {
+      purgeSessionEdit(method, method.getSnapshot());
+      listener();
+    });
+    return () => {
+      unsubscribe();
+      if (!method.current()) purgeSessionEdit(method, method.getSnapshot());
+    };
+  }, [method]);
+  const methodState = useSyncExternalStore(subscribeMethod, method.getSnapshot, method.getServerSnapshot);
   const source = sessionSource(methodState);
   const legacy = source === "local" || source === "legacy";
   // El cambio de modo revoca la cola anterior y vuelve a leer las semanas del titular.
@@ -126,6 +138,17 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   const historyOnly = target === "live-history-title" || (target === "previous-session" && !legacySession);
   const sessionView = view === "Sesión";
   const workout = sessionView && !historyOnly && modeOfSession === "method";
+  // Solo la identidad y la revisión de la lectura interrumpida. Una sesión distinta se abre desde Hoy.
+  const [interruption, setInterruption] = useState<{ key: string; sessionId: string; rev: number }>();
+  const blockedEditor = interruption?.key === visit.key ? interruption : undefined;
+  if (blockedEditor) {
+    if (recoveredSession(methodState, blockedEditor.sessionId, blockedEditor.rev)) setInterruption(undefined);
+    else if (methodState.active?.draft.start.sessionId === blockedEditor.sessionId && methodState.active.rev > blockedEditor.rev) {
+      setInterruption({ ...blockedEditor, rev: methodState.active.rev });
+    }
+  } else if (source === "blocked" && sessionView && !historyOnly && !visit.detail && methodState.active) {
+    setInterruption({ key: visit.key, sessionId: methodState.active.draft.start.sessionId, rev: methodState.active.rev });
+  } else if (interruption) setInterruption(undefined);
   const directProfile = view === "Perfil" && !tools && methodAvailable;
   // El teclado puede reducir el área visible después de enfocar el campo.
   useEffect(() => {
@@ -484,13 +507,15 @@ function Workspace({ version, session }: { version: string; session: Session }) 
         </Modal>}
 
         <main className="space-y-4" aria-busy={!initialized} key={visit.key}>
-          {!workout && !directProfile && (view !== "Perfil" || initialized) && (
+          {!workout && !blockedEditor && !directProfile && (view !== "Perfil" || initialized) && (
             <h1 className="workspace-title text-3xl font-bold" data-view-title tabIndex={-1}>
               {historyOnly ? "Sesiones de esta semana" : tools && !compatible ?
                 view === "Plan" ? "Herramientas de entrenamiento" : "Resumen semanal" : view}
             </h1>
           )}
-          {!initialized ? <p role="status">Comprobando tus datos…</p> : source === "blocked" ? <>
+          {!initialized ? <p role="status">Comprobando tus datos…</p> : blockedEditor ? (
+            <SessionRecovery visit={visit} sessionId={blockedEditor.sessionId} rev={blockedEditor.rev}/>
+          ) : source === "blocked" ? <>
             {recovery}
             {view === "Perfil" && settings}
             {sessionView && <button type="button" className="btn" onClick={() => go("Hoy")}>Volver a Hoy</button>}

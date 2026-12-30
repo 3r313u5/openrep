@@ -78,7 +78,8 @@ function Explanation({data, mode, selected}: {data: VolumeData; mode: Mode; sele
   return <>
     <p>Contamos series equivalentes. Una serie física puede trabajar varios músculos.
       Las aportaciones indirectas son parciales y el reparto es provisional.</p>
-    <p>Las aproximaciones no suman volumen. Cada fecha de inicio cuenta una vez, aunque entrenes varias veces ese día.</p>
+    <p>Las aproximaciones no suman volumen.</p>
+    <p>Cada fecha de inicio cuenta como un solo día de entreno, aunque guardes varias sesiones</p>
     {map && <div>
       <h3>{muscles.find(m => m.id === selected)?.label} · {mode}</h3>
       <Contributions map={map} selected={selected}/>

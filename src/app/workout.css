@@ -764,6 +764,8 @@
 .ms-session button:hover { background-color: var(--hover-bg); }
 .ms-session button[aria-disabled="true"] { cursor: progress; }
 .ms-session :focus-visible,
+.ms-session .ms-recovery button:focus,
+.ms-session [data-exercise]:focus,
 .ms-session .ms-review > h2:focus { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
 .ms-session :is(input:not([type="checkbox"]), select) { display: block; width: 100%; font-size: 1rem; }
 .ms-session input[type="checkbox"] { width: 1.25rem; height: 1.25rem; accent-color: var(--accent); margin-right: 0.5rem; }
@@ -854,6 +856,20 @@
 }
 .ms-session button.ms-primary:hover { filter: brightness(0.94); }
 .ms-dock { gap: 0.25rem; }
+.ms-recovery[data-visible="true"] {
+  display: grid;
+  justify-items: start;
+  gap: 0.5rem;
+  padding-block: 0.5rem;
+  font-size: 0.9375rem;
+}
+.ms-recovery[data-visible="false"] { position: absolute; }
+.ms-session [data-main][aria-disabled="true"]:not([aria-label="Guardando cambios"]) {
+  cursor: not-allowed;
+  color: var(--fg);
+  background: var(--field-bg);
+  border-color: var(--field-border);
+}
 .ms-dock > [role="status"] { min-height: 1.3rem; text-align: center; }
 /* Las dos medidas usan la misma fuente y el mismo ancho que la acción visible. */
 .ms-dock [data-main] { display: grid; align-items: center; }

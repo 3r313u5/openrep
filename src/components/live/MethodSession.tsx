@@ -13,6 +13,8 @@ import { MethodFields, Sheet } from "./MethodFields";
 import { MethodGuide, PreviousMark } from "./MethodGuide";
 import { MethodPending } from "./MethodPending";
 import { answer, PracticeLayout, PracticePrompt, usePractice } from "./MethodPractice";
+import { MethodRecovery, restored, risk } from "./MethodRecovery";
+import { denied, editGeneration, readableCopy, same } from "./session-edit";
 import { MethodRest } from "./MethodRest";
 import { MethodReview } from "./MethodReview";
 import {
@@ -20,7 +22,7 @@ import {
   progressText, showEffort, validateFields,
   type Back, type Destination, type Field,
 } from "./method-session";
-import { conflictWarning, memoryWarning, useMethodDraft, useVisit } from "./use-method-draft";
+import { conflictWarning, useMethodDraft, useVisit } from "./use-method-draft";
 
 type Props = Destination & { pendingOpId: string | null; bindBack?: Back };
 type Panel = "options" | "guide" | "discard" | "add" | "replace" | "progress" | "switch";
@@ -29,12 +31,13 @@ const select = (p: SessionPosition): Edit => ({ type: "select", selection: { pos
 const lossMessage = "No se ha podido guardar en este navegador. Tu sesión sigue abierta";
 
 function useGestures() {
-  const started = useRef<string | null>(null);
+  const started = useRef<{ button: Element | null; action: string } | null>(null);
   const last = useRef<{ time: number; x: number; y: number } | null>(null);
   const intent = (target: EventTarget) => (target as HTMLElement).closest("button")?.dataset.intent ?? "";
   return {
     onPointerDownCapture(event: PointerEvent) {
-      started.current = (event.target as Element).closest('[aria-disabled="true"]') ? "blocked" : intent(event.target);
+      const button = (event.target as Element).closest("button");
+      started.current = { button, action: button?.ariaDisabled === "true" ? "blocked" : intent(event.target) };
     },
     onKeyDownCapture(event: KeyboardEvent) {
       if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
@@ -44,7 +47,8 @@ function useGestures() {
       const pointer = event.detail > 0;
       const previous = last.current;
       const now = performance.now();
-      const different = pointer && started.current !== null && started.current !== current;
+      const different = pointer && started.current !== null &&
+        (started.current.action !== current || started.current.button !== (event.target as Element).closest("button"));
       started.current = null;
       const bounced = previous && now - previous.time < 600 &&
         (!!current || (pointer &&
@@ -60,7 +64,7 @@ function useGestures() {
 export function MethodSession(props: Props) {
   const { client, state, view } = useMethod();
   if (!client.current() || view !== "Sesión" || state.status === "loading") return null;
-  if (!state.readable && state.status !== "blocked") return null;
+  if (denied(state) || (!state.readable && (!state.active || props.pendingOpId !== null))) return null;
   return <SessionVisit {...props} />;
 }
 
@@ -73,9 +77,8 @@ function SessionVisit({ pendingOpId, bindBack, onPending, onSummary }: Props) {
   return (
     <div className="ms-session" {...gestures}>
       {pendingOpId !== null ? <MethodPending key={pendingOpId} opId={pendingOpId} bindBack={bindBack} onSummary={onSummary} /> :
-        active ? <Active key={active.draft.start.sessionId} initial={active} bindBack={bindBack}
+        active ? <Active key={`${active.draft.start.sessionId}:${editGeneration(client)}`} initial={active} bindBack={bindBack}
         onPending={onPending} onSummary={onSummary} hold={setClosing} /> :
-        state.status === "blocked" ? <button type="button" onClick={() => client.refresh()}>Reintentar lectura</button> :
         <button type="button" onClick={() => go("Hoy")}>Volver a Hoy</button>}
     </div>
   );
@@ -104,9 +107,11 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
   const visit = useVisit(client);
   const { draft } = active;
   const { positions } = draft;
-  const chosen = positions.find(p => p.positionId === active.selection?.positionId) ?? positions[0];
+  const selectedId = typing?.selection.positionId ?? active.selection?.positionId;
+  const chosen = positions.find(p => p.positionId === selectedId) ?? positions[0];
+  const missingPosition = typing && chosen?.positionId !== selectedId;
   const row = chosen && typing?.selection.positionId === chosen.positionId
-    ? { ...chosen, adjustment: typing.adjustment } : chosen;
+    ? { ...chosen, ...(editor.conflicting && editor.resumed?.origin), adjustment: typing.adjustment } : chosen;
   const available = row?.state === "pending";
   const next = row && nextAction(draft, row.positionId);
   const following = positions.find(p => p.positionId === next?.positionId);
@@ -120,21 +125,23 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
   const previous = group.filter(p => !!p.done).sort((a, b) => b.done!.completedAt.localeCompare(a.done!.completedAt))[0];
   const canAdapt = available && advanced && !row.adjustment && previous?.done?.rirSource === "visible" &&
     row.kind === "work" && row.unit === "reps";
-  const changed = !busy && !editor.marking && (!typing || editor.volatile) && state.active && state.active.rev !== active.rev;
+  const copy = readableCopy(state);
+  const changed = !busy && !editor.marking && !editor.checking && (!typing || editor.volatile) && copy &&
+    (editor.conflicting || !same(copy, active));
   const editing = layer && typeof layer === "object" ? layer.edit : null;
   const observed = changed && editing ? state.active?.draft.positions.find(p => p.positionId === editing.positionId) : undefined;
   const conflict = observed && JSON.stringify(observed) !== JSON.stringify(editing) ? observed : undefined;
   const selectedNow = state.active?.draft.positions.find(p => p.positionId === chosen?.positionId);
-  const canKeepEdit = row?.adjustment && selectedNow?.state === "pending" && row.variant === selectedNow.variant &&
+  const canKeepEdit = !missingPosition && row?.adjustment && selectedNow?.state === "pending" && row.variant === selectedNow.variant &&
     row.unit === selectedNow.unit && row.loadMode === selectedNow.loadMode;
-  const sameSelection = JSON.stringify(active.selection) === JSON.stringify(state.active?.selection) &&
-    JSON.stringify(row) === JSON.stringify(selectedNow);
-  const comparing = !!(!layer && (changed || error === conflictWarning) && state.active);
+  const sameSelection = !missingPosition && same(active.selection, state.active?.selection) && same(row, selectedNow);
+  const comparing = !!(!layer && (changed || error === conflictWarning) && copy);
   const comparisonTitle = useRef<HTMLHeadingElement>(null);
   useLayoutEffect(() => {
     if (comparing) comparisonTitle.current?.focus();
   }, [comparing]);
-  const blocked = state.status === "blocked" || !state.writable;
+  const blocked = !state.writable;
+  const cannotSave = blocked || editor.volatile;
   const title = row ? exerciseName(row) : "Sesión libre";
 
   useEffect(() => {
@@ -145,14 +152,15 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
     return () => { current = false; };
   }, [client]);
 
-  const restore = useRef(initial.selection);
+  const restore = useRef(editor.conflicting ? null : editor.resumed?.input.selection ?? initial.selection);
   useLayoutEffect(() => {
     const selection = restore.current;
     if (!selection?.field) return;
     const frame = requestAnimationFrame(() => {
+      restore.current = null;
       const field = root.current?.querySelector<HTMLInputElement>(`[data-field="${selection.field}"]`);
       if (client.current() && field && (document.activeElement === document.body ||
-        document.activeElement?.matches("[data-view-title], h1, h2"))) {
+        document.activeElement?.matches("[data-view-title]"))) {
         field.focus();
         if (selection.start !== undefined && selection.end !== undefined) field.setSelectionRange(selection.start, selection.end);
       }
@@ -171,7 +179,7 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
   }
 
   function dismiss() {
-    if (changed && state.active && sameSelection && !review) editor.adopt(state.active);
+    if (changed && state.active && sameSelection && !review && !editor.volatile) editor.adopt(state.active);
     setLayer(null);
     setError("");
     setNotice("");
@@ -220,7 +228,7 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
     focus("[data-main]");
   }
   function register() {
-    if (busy) return;
+    if (busy || cannotSave) return;
     if (!row) return show("add");
     if (!available) return following ? jump(following) : startReview();
     const result = validateFields(row, showRir);
@@ -319,18 +327,29 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
     layer && ({ options: "Opciones", guide: title, discard: "¿Descartar sesión?", add: "Añadir ejercicio",
       replace: "Sustituir serie", progress: "Ajustar la propuesta", switch: "Ir a otro ejercicio" })[layer];
 
+  // En un bloqueo transitorio se conserva la visita sin publicar datos ni controles.
+  if (!state.readable || state.status !== "ready" || state.failure) return null;
+
+  const recovery = <MethodRecovery paused={blocked} dirty={editor.volatile} failed={editor.failed}
+    recovered={!layer && notice === restored && !error}
+    verified={!typing && same(copy, active)} checking={editor.checking} stillPaused={editor.stillPaused}
+    resumedPause={!!editor.resumed?.paused} recover={editor.recover}
+    onRecovered={() => { if (!layer && client.current()) setNotice(restored); }}
+    returnFocus={() => {
+      if (layer || !client.current() || !same(readableCopy(client.getSnapshot()), active)) return;
+      root.current?.querySelector<HTMLElement>(review ? ".ms-review > h2" : "[data-exercise]")?.focus();
+    }} />;
+
   return (
     <div ref={root} onClickCapture={event => {
       if (busy && (event.target as Element).closest("button:not([data-extend])")) { event.preventDefault(); event.stopPropagation(); }
     }}>
-      {blocked && <div className="ms-error">
-        <p>{memoryWarning}</p>
-        <button type="button" onClick={() => client.refresh()}>Reintentar lectura</button>
-      </div>}
       {comparing && (
         <section className="ms-stack ms-review">
           <h2 ref={comparisonTitle} tabIndex={-1}>{sameSelection ? "Otra pantalla actualizó la sesión" : "Comparar versiones"}</h2>
-          {!sameSelection && row && <>
+          {editor.volatile && <p className="ms-error">{risk}</p>}
+          {missingPosition && <p>La posición editada ya no está disponible en esta sesión.</p>}
+          {!missingPosition && !sameSelection && row && <>
             <p>{exerciseName(row)} · {positionLabel(draft, row)}</p>
             <p>En esta pantalla · {comparisonText(row)}</p>
             <p>En el navegador · {selectedNow ? comparisonText(selectedNow) : "Sin esta serie"}</p>
@@ -347,21 +366,20 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
             const latest = state.active;
             if (!latest || latest.rev !== client.getSnapshot().active?.rev || busy) return;
             const selection = typing?.selection ?? active.selection ?? { positionId: row.positionId };
-            editor.adopt(latest);
+            editor.adopt(latest, { adjustment: row.adjustment, selection });
             setReview(false);
             setPractice(null);
-            editor.type({ adjustment: row.adjustment, selection });
             focus(selection.field ? `[data-field="${selection.field}"]` : "[data-main]");
           }}>Conservar mi ajuste de la {positionLabel(draft, row, true)}</button>}
         </section>
       )}
       <div hidden={comparing}>
-      {review ? <MethodReview active={active} bindBack={bindBack} busy={busy} saving={saving} retry={retry}
-        onContinue={resume} onClose={close} error={layer ? "" : error} notice={layer ? "" : notice} onEdit={p => show({ edit: p })}
-        onDiscard={() => show("discard")} /> :
+      {review ? <><MethodReview active={active} bindBack={bindBack} busy={busy} saving={saving} retry={retry}
+        onContinue={resume} onClose={close} error={layer ? "" : error} notice={layer || notice === restored ? "" : notice} onEdit={p => show({ edit: p })}
+        onDiscard={() => show("discard")} />{recovery}</> :
         <section className="ms-card">
           <div className="ms-top">
-            <button type="button" data-navigate onClick={() => proceed([], () => go("Hoy"))}>Volver a Hoy</button>
+            <button type="button" data-navigate onClick={() => cannotSave ? go("Hoy") : proceed([], () => go("Hoy"))}>Volver a Hoy</button>
             {positions.length > 0 && <button type="button" onClick={() => show("switch")}>Ejercicios</button>}
           </div>
           <h2 tabIndex={-1} data-exercise>{title}</h2>
@@ -390,12 +408,13 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
                 practiceSpace && practiceSpace.variant === row.variant &&
                   <PracticeLayout row={practiceSpace} label={positionLabel(draft, practiceSpace)} />}
               {available ? <MethodFields row={row} rir={showRir} busy={busy} error={problem}
+                selection={typing?.selection ?? active.selection}
                 onChange={(adjustment, selection, cleared) => {
                   if (adjustment !== row.adjustment) {
                     setProblem(null);
                     setNotice(cleared ? "RIR sin dato" : "");
                   }
-                  editor.type({ adjustment, selection });
+                  editor.type({ adjustment, selection }, adjustment === row.adjustment);
                 }} /> :
                 row.done ? <fieldset disabled aria-label={`${positionLabel(draft, row)} hecha`}>
                   <MethodFields row={{ ...row, proposal: row.done, adjustment: { rir: numberText(row.done.rir) } }}
@@ -406,15 +425,15 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
           </>}
           {!row && <p>Elige tu primer ejercicio para preparar una serie.</p>}
           <div className="ms-dock">
-            <p className={error ? "ms-error" : "ms-note"} role="status">{layer ? "" : error || notice}</p>
-            {!blocked && editor.volatile && error !== memoryWarning && <p className="ms-error">{memoryWarning}</p>}
-            <button type="button" className="ms-primary" data-main aria-disabled={busy}
+            <p className={error ? "ms-error" : "ms-note"} role="status">{layer ? "" : error || (notice === restored ? "" : notice)}</p>
+            <button type="button" className="ms-primary" data-main aria-disabled={busy || cannotSave}
               data-intent={!row ? "add" : available ? `register:${row.positionId}` : following ? `next:${following.positionId}` : "review"}
               data-register-size={longest} data-next-size={upcoming && nextExercise(upcoming)}
               aria-label={busy ? "Guardando cambios" : actionName} onClick={register}>
               <span>{busy ? "Guardando cambios" : action}</span>
             </button>
             {!available && following && <p className="ms-next">{positionLabel(draft, following)}</p>}
+            {recovery}
             <MethodRest key={last?.done?.completedAt} draft={draft} last={last} open={open} other={other} onUndo={undo}
               onExtend={() => apply([{ type: "extendRest" }], () => ready("Descanso ampliado"))}
               onFinish={() => setNotice("Descanso terminado")} />

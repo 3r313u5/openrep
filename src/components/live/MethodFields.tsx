@@ -10,6 +10,7 @@ type Props = {
   row: SessionPosition;
   rir: boolean;
   busy: boolean;
+  selection?: Selection | null;
   error?: { field: Field; message: string } | null;
   onChange: (adjustment: PositionAdjustment | null, selection: Selection, clearedRir?: boolean) => void;
 };
@@ -19,14 +20,32 @@ const steps = {
   reps: 1, seconds: RULES["limits.secondsPerSet"].value.step, rir: LIVE_LIMITS.rirStep,
 };
 
-export function MethodFields({ row, rir, busy, onChange, error }: Props) {
+export function MethodFields({ row, rir, busy, onChange, error, selection }: Props) {
   const id = useId();
   const fields = useRef<HTMLDivElement>(null);
+  const tabbing = useRef(false);
+  useLayoutEffect(() => {
+    // El navegador puede seleccionar la cifra entera al entrar con Tab o Mayús+Tab.
+    const gesture = (event: Event) => { tabbing.current = event instanceof KeyboardEvent && event.key === "Tab"; };
+    document.addEventListener("keydown", gesture, true);
+    document.addEventListener("pointerdown", gesture, true);
+    return () => {
+      document.removeEventListener("keydown", gesture, true);
+      document.removeEventListener("pointerdown", gesture, true);
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (!selection?.field || selection.positionId !== row.positionId ||
+      selection.start === undefined || selection.end === undefined) return;
+    const field = fields.current?.querySelector<HTMLInputElement>(`[data-field="${selection.field}"]`);
+    // Al volver de un bloqueo, el título ya puede tener el foco. Restaurar solo el rango.
+    if (field && field !== document.activeElement) field.setSelectionRange(selection.start, selection.end);
+  }, [selection, row.positionId]);
   useLayoutEffect(() => {
     const root = fields.current!;
     const cursor = (event: Event) => {
       const input = event.target;
-      if (!(input instanceof HTMLInputElement) || document.activeElement !== input || busy) return;
+      if (!(input instanceof HTMLInputElement) || document.activeElement !== input || busy || tabbing.current) return;
       const field = input.dataset.field as Field;
       if (field && fieldText(row, field) === input.value) {
         onChange(row.adjustment, { positionId: row.positionId, field,

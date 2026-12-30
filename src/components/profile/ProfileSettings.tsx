@@ -8,6 +8,20 @@ import css from "./profile.module.css";
 type Choice = {rev: number; level?: MethodLevel; detail?: DetailLevel; submitted?: boolean};
 type Props = {data?: ResourceRead<MethodProfile>; failed: boolean; retry: () => void};
 
+const notSaved = "No se han podido guardar los ajustes. Puedes intentarlo otra vez";
+const uncertain = "Falta comprobar el guardado de los ajustes.";
+
+// Solo la barra fija resta espacio a la ventana. Incluir el contorno de teclado.
+function bottomOverflow(node: Element) {
+  const box = node.getBoundingClientRect();
+  const style = getComputedStyle(node);
+  const ring = Math.max(0, parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth));
+  const bar = document.querySelector(".primary-nav");
+  const limit = bar && getComputedStyle(bar).position === "fixed" ? bar.getBoundingClientRect().top : window.innerHeight;
+  if (!box.height || box.top < ring || box.left < ring || box.right + ring > window.innerWidth) return null;
+  return Math.max(0, Math.ceil(box.bottom + ring - limit));
+}
+
 export function ProfileSettings({data: read, failed, retry}: Props) {
   const {client, state} = useMethod();
   const action = useAction();
@@ -15,16 +29,28 @@ export function ProfileSettings({data: read, failed, retry}: Props) {
   const levelInfo = useId();
   const detailInfo = useId();
   const title = useRef<HTMLHeadingElement>(null);
+  const [retried, setRetried] = useState(false);
   const beforeRetryEnds = useRef<"retry" | Element | null>(null);
   const captureRetry = useCallback((button: HTMLButtonElement | null) => {
-    if (button) return () => {
+    if (!button) return;
+    let scrollAtFocus = window.scrollY;
+    const rememberScroll = () => {
+      scrollAtFocus = window.scrollY;
+      if (button.closest("[hidden]") || document.querySelector("dialog[open]")) setRetried(false);
+    };
+    document.addEventListener("focusin", rememberScroll);
+    return () => {
+      document.removeEventListener("focusin", rememberScroll);
       const active = document.activeElement;
+      if (!document.hasFocus() || document.querySelector("dialog[open]")) return;
       if (active === button) beforeRetryEnds.current = "retry";
-      else if (active && button.closest("section")?.contains(active)) beforeRetryEnds.current = active;
+      else if (active && button.closest("main")?.contains(active) && window.scrollY === scrollAtFocus &&
+        bottomOverflow(active) === 0) beforeRetryEnds.current = active;
     };
   }, []);
   const submitButton = useRef<HTMLButtonElement>(null);
   const [draft, setDraft] = useState<Choice>();
+  const [unverified, setUnverified] = useState(false);
   const saved = read?.data;
   const level = draft?.level ?? saved?.level;
   const detail = draft?.detail ?? saved?.detail;
@@ -32,19 +58,20 @@ export function ProfileSettings({data: read, failed, retry}: Props) {
     saved?.level === draft.level && saved?.detail === draft.detail;
   const changed = draft && read && draft.rev !== read.rev && !verified;
   const pending = state.pending.find(op => op.kind === "PUT /profile" && op.state !== "rejected");
-  const checkable = pending && (pending.state === "uncertain" || pending.state === "acknowledged");
-  const blocked = !read || action.busy || !state.writable || !!pending || !!changed;
+  const checkable = pending ? pending.state === "uncertain" || pending.state === "acknowledged" : unverified;
+  const blocked = !read || action.busy || !state.writable || !!pending || !!changed || unverified;
   const dirty = level !== saved?.level || detail !== saved?.detail;
   const first = !failed && read?.rev === 0 && read.data === null && !read.deleted &&
-    state.status === "ready" && state.readable && state.writable && !pending && !changed;
+    state.status === "ready" && state.readable && state.writable && !pending && !changed && !unverified;
   const needLevel = first && !level && !!detail;
   const needDetail = first && !detail && !!level;
   const describe = (info: string) => first ? info + " " + help : info;
   const conflict = "Tu perfil ha cambiado. Revisa los ajustes actuales antes de guardar.";
-  const failure = "No se han podido comprobar los ajustes.";
-  const message = failed ? failure : !read ? "Consultando tus ajustes" : changed ? conflict :
+  const message = pending?.state === "queued" ? "Guardando ajustes…" : checkable ? uncertain :
+    failed ? "No se han podido consultar tus ajustes." : !read ? "Consultando tus ajustes" :
+    changed ? conflict :
     pending?.state === "conflict" ? "Hay un cambio en conflicto. Se muestran los ajustes vigentes." :
-    action.error || (pending ? "Hay un cambio de perfil por confirmar." : verified ? "Ajustes guardados" :
+    action.error || (verified ? "Ajustes guardados" :
       !state.writable ? "Perfil de solo lectura" : "");
 
   useLayoutEffect(() => {
@@ -52,7 +79,10 @@ export function ProfileSettings({data: read, failed, retry}: Props) {
     beforeRetryEnds.current = null;
     if (active && read && client.current()) {
       if (active === "retry" && document.activeElement === document.body) title.current?.focus();
-      else if (active === document.activeElement) active.scrollIntoView({block:"nearest", behavior:"instant"});
+      else if (active === document.activeElement) {
+        const distance = bottomOverflow(active);
+        if (distance) window.scrollBy({top:distance, behavior:"instant"});
+      }
     }
     const button = submitButton.current;
     if (message && button && document.activeElement === button && client.current())
@@ -73,12 +103,31 @@ export function ProfileSettings({data: read, failed, retry}: Props) {
       if (!draft) setDraft({rev:read.rev, level, detail});
       void action.run(async valid => {
         const result = await operations.check({opId, rev});
-        if (client.current()) retry();
         if (!valid() || (!result.ok && result.reason === "stale")) return;
-        if (!result.ok || result.value.opId !== opId || result.value.kind !== pending.kind || !confirmed(result.value))
-          action.setError(failure);
-        else if (draft) setDraft({...draft, submitted:true});
-      }, failure);
+        if (!result.ok || result.value.opId !== opId || result.value.kind !== pending.kind) {
+          action.setError(uncertain);
+          return;
+        }
+        if (result.value.state === "conflict") {
+          retry();
+          return;
+        }
+        if (!confirmed(result.value)) return;
+        setUnverified(false);
+        if (draft) setDraft({...draft, submitted:true});
+        retry();
+      }, uncertain);
+      return;
+    }
+    if (unverified && !pending) {
+      // Sin recibo identificable solo podemos consultar la revisión vigente.
+      void action.run(async valid => {
+        const current = await records.profile();
+        if (!valid() || !current.ok) return;
+        setUnverified(false);
+        if (current.value.rev !== read.rev) retry();
+        else action.setError("Aún no consta el guardado. Se conserva tu selección.");
+      }, uncertain);
       return;
     }
     if (changed) {
@@ -92,26 +141,44 @@ export function ProfileSettings({data: read, failed, retry}: Props) {
       // La selección pertenece a la revisión mostrada, incluso tras volver de otra pestaña.
       const current = await records.profile();
       if (!valid()) return;
-      if (!current.ok || current.value.rev !== rev) {
-        action.setError(current.ok ? conflict : failure);
+      if (!current.ok) {
+        if (current.reason !== "stale") action.setError(notSaved);
+        return;
+      }
+      if (current.value.rev !== rev) {
+        action.setError(conflict);
         retry();
         return;
       }
       if (!client.getSnapshot().writable) return;
       const next = {...(saved ?? {timeBudget:null, equipment:null}), level, detail};
+      // Un fallo de almacenamiento también puede ocurrir después del envío.
       const result = await records.saveProfile(next, rev);
-      if (client.current()) retry();
-      if (!valid()) return;
-      if (result.ok && result.value.kind === "PUT /profile" && confirmed(result.value))
+      if (!valid() || (!result.ok && result.reason === "stale")) return;
+      if (result.ok ? result.value.state === "conflict" : result.reason === "conflict") {
+        action.setError(conflict);
+        retry();
+      } else if (!result.ok) setUnverified(true);
+      else if (result.value.state === "rejected") action.setError(notSaved);
+      else if (result.value.kind === "PUT /profile" && confirmed(result.value)) {
         setDraft({rev, level, detail, submitted:true});
-      else action.setError(!result.ok && result.reason === "conflict" ? conflict : failure);
-    }, failure);
+        retry();
+      }
+    }, uncertain);
   }
 
-  if (!read && !draft) return <Reading failed={failed} retry={retry} retryRef={captureRetry}
-    pending="Consultando tus ajustes" message="No se han podido consultar tus ajustes."/>;
-  return <section className={css.panel}>
-    <h3 ref={title} tabIndex={-1}>Entrenamiento</h3>
+  const loading = !read && !draft;
+  const heading = <div>
+    {loading ? <Reading failed={failed} retry={() => {setRetried(true); retry();}} retryRef={captureRetry}
+      pending="Consultando tus ajustes" message="No se han podido consultar tus ajustes."/> :
+      <h3 ref={title} tabIndex={-1}>Entrenamiento</h3>}
+    <p role="status" aria-atomic="true" className={retried && !loading ? css.status : undefined}>
+      {retried && !loading && "Ajustes recuperados"}
+    </p>
+  </div>;
+  if (loading) return <section>{heading}</section>;
+  return <section className={css.panel + " " + css.training}>
+    {heading}
     <label>Nivel
       <select value={level ?? ""} disabled={blocked} required={first} aria-describedby={describe(levelInfo)}
         onChange={event => choose({level:event.target.value as MethodLevel})}>
@@ -137,7 +204,8 @@ export function ProfileSettings({data: read, failed, retry}: Props) {
       {needLevel ? "Falta elegir el nivel." : needDetail ? "Falta elegir el detalle." :
         "La primera vez, elige nivel y detalle. Después podrás cambiarlos por separado."}
     </p>}
-    <p role="status" className={failed || changed || action.error || pending?.state === "conflict" ? css.error : css.status}>
+    <p role="status" className={failed || changed || action.error || pending?.state === "conflict" ? css.error :
+      pending || unverified ? css.muted : css.status}>
       {message}
     </p>
     <button type="button" ref={submitButton} onClick={failed ? retry : submit}
