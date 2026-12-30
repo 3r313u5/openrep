@@ -3,6 +3,8 @@ import { after, before, test } from "node:test";
 import { INTEGRATION_CASES } from "../../src/lib/method/reference-cases.fixtures.ts";
 import { launch } from "./runtime.mjs";
 import { roundTrip } from "./return.mjs";
+import { dispute, documents, recover, retire } from "./conflicts.mjs";
+import { closureCollision, profileCollision } from "./collisions.mjs";
 
 const closures = p => new URL("/api/v2/closures", p.url()).href;
 const close = (p, doc) => p.evaluate(async plan => read(session.close(await work(plan), {})), doc);
@@ -91,7 +93,8 @@ async function uncertain({ page, writes, db, id }, expected) {
   assert.equal(writes.length, 2);
 }
 
-async function identities({ page, profile, writes, db, id }, expected) {
+async function identities(control, expected, t) {
+  const { page, profile, writes, db, id } = control;
   const a = await page(), b = await page(await profile());
   const doc = await a.evaluate(() => accept());
   const [one, two] = await Promise.all([a, b].map(p => p.evaluate(doc => work(doc), doc)));
@@ -122,6 +125,11 @@ async function identities({ page, profile, writes, db, id }, expected) {
   const rows = await db.query("SELECT occurrence_id FROM method_sessions WHERE user_id=$1", [id]);
   assert.equal(rows.length, 3);
   assert.deepEqual(rows.map(r => r.occurrence_id).filter(Boolean), [doc.occurrences[0].occurrenceId]);
+  await retire(control, [a, b][1 - winner], loser, pair[winner].current);
+  const second = await runtime.account(t);
+  const x = await second.page(), y = await second.page(await second.profile());
+  await recover(second, x, y, await dispute(x, y), { stranger: a });
+  for (const planned of [false, true]) await closureCollision(await runtime.account(t), planned);
 }
 
 async function outOfOrder({ page, profile, writes }, expected) {
@@ -222,7 +230,8 @@ async function readable(control, expected, t) {
   await roundTrip(await runtime.account(t), control, a, { close, lost });
 }
 
-async function review({ page, profile }, expected) {
+async function review(control, expected, t) {
+  const { page, profile } = control;
   const a = await page(), b = await page(await profile());
   for (const concurrent of [false, true]) {
     const original = await a.evaluate(async key => {
@@ -259,6 +268,7 @@ async function review({ page, profile }, expected) {
       const draft = await a.evaluate(() => read(records.draft("concurrent")));
       assert.equal(draft.rev, expected.draftChangedElsewhere.draftRevAfter);
       assert.equal(draft.data.days[0].name, "Otra edición");
+      await documents(control, a, b, result.value, draft, original);
     } else {
       assert.equal(result.value.state, "confirmed");
       assert.equal(now.data.plan.version, expected.acceptTwo.newVersion);
@@ -268,6 +278,7 @@ async function review({ page, profile }, expected) {
       assert.deepEqual(now.occurrences.map(o => o.occurrenceId), original.occurrences.map(o => o.occurrenceId));
     }
   }
+  for (const inconsistent of [false, true]) await profileCollision(await runtime.account(t), inconsistent);
 }
 
 const cases = { "RC-06": correction, "RC-13": uncertain, "RC-14": identities, "RC-16": outOfOrder,

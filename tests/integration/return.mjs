@@ -339,3 +339,5 @@ export async function roundTrip(account, control, other, { close, lost }) {
       server: hash(s.server), view: hash(s.view), local: hash(s.rows) }));
   }
 }
+
+export { local, origin, same };
