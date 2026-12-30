@@ -3,6 +3,13 @@ import type { LiveDraft } from "../../lib/live-session.ts";
 
 export type Detail = { kind: "pending" | "summary"; opId: string; rev: number };
 
+/** Una revisión posterior de la misma sesión puede abrir la comparación de versiones. */
+export function recoveredSession(state: Pick<MethodState, "status" | "failure" | "readable" | "active">,
+  sessionId: string, rev: number) {
+  return state.status === "ready" && !state.failure && state.readable &&
+    state.active?.draft.start.sessionId === sessionId && state.active.rev >= rev;
+}
+
 /** No basta un id de la visita anterior, un recibo, o una lectura que todavía esté incompleta. */
 export function closureDetail(state: Pick<MethodState, "status" | "active" | "readable" | "pending" | "summaries">,
   kind: Detail["kind"], opId: string): Detail | undefined {
