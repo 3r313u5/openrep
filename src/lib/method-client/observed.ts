@@ -1,6 +1,14 @@
 import type { SessionPointer, SessionRead } from "../method/contracts.ts";
 import { ensure, type RowsForOwner } from "./storage.ts";
-import { sessionKey } from "./transport.ts";
+import { object, sessionKey } from "./transport.ts";
+
+/** Dos respuestas JSON validadas. El orden de campos no altera una serie, el de posiciones sí. */
+export function sameContent(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((v, i) => sameContent(v, b[i]));
+  return object(a) && object(b) && Object.keys(a).length === Object.keys(b).length &&
+    Object.keys(a).every(k => Object.hasOwn(b, k) && sameContent(a[k], b[k]));
+}
 
 /** Una baja es terminal para esa identidad. Un acuse solo establece un mínimo. */
 export async function floor(rows: RowsForOwner, key: string, rev: number, deleted = false) {
@@ -15,7 +23,8 @@ export async function floor(rows: RowsForOwner, key: string, rev: number, delete
   return known;
 }
 
-export async function observeSession(rows: RowsForOwner, p: SessionPointer | SessionRead, continuation = false) {
+export async function observeSession(rows: RowsForOwner, p: SessionPointer | SessionRead, continuation = false,
+  corroboration?: SessionRead) {
   const id = p.sessionId;
   const key = sessionKey(id);
   const minimum = await rows.get("floor", key);
@@ -25,8 +34,15 @@ export async function observeSession(rows: RowsForOwner, p: SessionPointer | Ses
   // Un puntero sin cuerpo acredita el mínimo y la baja, pero no aporta series efectivas.
   const state = "data" in p || known.deleted ? p.state :
     prior?.rev === p.rev ? prior.state : "incomplete";
-  if (prior?.rev === p.rev && prior.state === state) return true;
-  await rows.put("pointer", { sessionId: id, rev: p.rev, state }, id);
+  const sameRev = prior?.rev === p.rev;
+  if (sameRev && prior.state === state) return true;
+  // El primer incomplete puede resolverse normalmente. Después de una contradicción
+  // ni la última respuesta ni un puntero sin cuerpo bastan para devolver las cifras.
+  if (sameRev && prior.disputed && state === "completed" && !sameContent(p, corroboration))
+    return "disputed";
+  const disputed = sameRev && prior.state === "completed" && state === "incomplete";
+  await rows.put("pointer", { sessionId: id, rev: p.rev, state,
+    ...(sameRev && { sequence: (prior.sequence ?? 0) + 1 }), ...(disputed && { disputed: true }) }, id);
   // La consulta de otra pestaña puede completar antes el mismo acuse. Guardar el
   // detalle solo en esa orden, sin convertir un puntero en prueba del contenido.
   const inflight = await rows.get("inflight", key);
@@ -52,8 +68,9 @@ export async function observeSession(rows: RowsForOwner, p: SessionPointer | Ses
   if (occurrenceId !== undefined && linked === undefined) await rows.put("sessionOccurrence", occurrenceId, id);
   if (occurrenceId) {
     const seen = await rows.get("consumed", occurrenceId);
-    if (seen !== "voided" && seen !== state) {
-      await rows.put("consumed", state, occurrenceId);
+    const status = disputed ? "disputed" : state;
+    if (seen !== "voided" && seen !== status) {
+      await rows.put("consumed", status, occurrenceId);
       if (!continuation || prior || minimum ||
         (await rows.get("current"))?.occurrences.some(o => o.occurrenceId === occurrenceId))
         await rows.invalidateAgenda();

@@ -98,7 +98,8 @@ export interface MethodRecords {
   proposal(planId: string, proposalId: string): Read<PlanProposal>;
   propose(proposal: PlanProposal): Task<Operation>;
   decide(decisions: ProposalDecisions, proposalRev: Rev): Task<Operation>;
-  session(sessionId: string): Task<SessionRead>;
+  /** recover solo para el gesto Recuperar de la fila o del detalle. */
+  session(sessionId: string, options?: { recover: true }): Task<SessionRead>;
   history(query?: HistoryQuery): Task<Page<SessionRead>>;
   habit(period?: Period): Task<Habit>;
   correct(correction: SetCorrection, sessionRev: Rev): Task<Operation>;
