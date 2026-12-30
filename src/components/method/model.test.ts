@@ -4,7 +4,9 @@ import type { Interview, PlanDay, PlanSlot } from "../../lib/method/contracts.ts
 import { acceptDraft, blankDay, copyDay, editDay, editSlot, manualPlan } from "../../lib/method/plan.ts";
 import { applyPlanReview, buildPlanReview } from "../../lib/method/review.ts";
 import type { CurrentPlan } from "../../lib/method-client/types.ts";
-import { asDraft, budgetText, changeCaption, changeIntent, formatDate, groups, homeAgenda, moveBlock, positionName, priorSteps, restrictions, sameData, setCounts, validAgenda } from "./model.ts";
+import { EXERCISES } from "../../lib/training-exercises.ts";
+import { asDraft, budgetText, changeCaption, changeIntent, formatDate, groups, homeAgenda, moveBlock, positionName, priorSteps,
+  replaceExercise, restrictions, sameData, setCounts, validAgenda } from "./model.ts";
 
 const time = { declaredMinutes: 60, changingRoomMinutes: 15 };
 const at = "2027-01-01T10:00:00Z";
@@ -43,6 +45,50 @@ test("Editor · subir y arrastrar mueven el bloque entero con sus aproximaciones
   assert.ok(next.slots.every(row => !day.slots.some(s => s.slotId === row.slotId)));
   assert.equal(moveBlock(day, "missing", "slot-1"), day);
   assert.equal(day.slots[0].ordinal, 1);
+});
+
+test("Editor · sustituye el bloque por ID sin validar una variante transitoria número 16", () => {
+  const press = Array.from({ length: 20 }, (_, i) => slot("press_banca", i + 1));
+  press[0].kind = "warmup";
+  press[1].target.restSec = null;
+  const other = EXERCISES.filter(e => !["press_banca", "curl_martillo", "plancha"].includes(e.id))
+    .slice(0, 14).map((e, i) => slot(e.id, i + 21));
+  const day = { ...blankDay("a", "Día 1"), slots: [...press, ...other] };
+  const draft = editDay(manualPlan("plan"), day);
+  const original = structuredClone(day);
+  const next = replaceExercise(day, [...press].reverse(), "curl_martillo", "unknown")!;
+  const result = editDay(draft, next).days[0];
+  assert.deepEqual(result.slots, [...press.map(p => ({ ...p, variant: "curl_martillo", loadMode: "unknown",
+    target: { ...p.target, weightKg: null } })), ...other]);
+  const partial = replaceExercise(day, press.slice(1), "curl_martillo", "total")!;
+  assert.throws(() => editDay(draft, partial), RangeError);
+  assert.deepEqual(day, original);
+  assert.deepEqual(draft.days[0], original);
+});
+
+test("Editor · admite 20 series combinadas y rechaza 21 sin alterar la revisión mostrada", () => {
+  for (const count of [19, 20]) {
+    const press = Array.from({ length: count }, (_, i) => slot("press_banca", i + 1));
+    const day = { ...blankDay("a", "Día 1"), slots: [...press, slot("curl_martillo", count + 1)] };
+    const draft = editDay(manualPlan("plan"), day);
+    const next = replaceExercise(day, press, "curl_martillo", "total")!;
+    if (count === 20) assert.throws(() => editDay(draft, next), RangeError);
+    else {
+      const result = editDay(draft, next).days[0];
+      assert.equal(groups(result).length, 1);
+      assert.equal(result.slots.length, 20);
+      assert.equal(result.slots.at(-1)?.target.weightKg, 20);
+    }
+    assert.deepEqual(day, draft.days[0]);
+  }
+});
+
+test("Editor · no sustituye una selección duplicada, incompleta o cambiada", () => {
+  const a = slot("press_banca", 1), b = slot("press_banca", 2);
+  const day = { ...blankDay("a", "Día 1"), slots: [a, b] };
+  for (const rows of [[], [a, a], [a, slot("press_banca", 3)], [a, { ...b, ordinal: 3 }]]) {
+    assert.equal(replaceExercise(day, rows, "curl_martillo", "total"), null);
+  }
 });
 
 test("Revisión · solo el tiempo elegido cambia, incluso con las decisiones en otro orden", () => {

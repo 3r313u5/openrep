@@ -157,6 +157,19 @@ export function groups(day: PlanDay) {
   return blocks;
 }
 
+// El editor valida el día completo con editDay. Una serie aislada dejaría dos variantes a mitad del cambio.
+export function replaceExercise(day: PlanDay, rows: readonly PlanSlot[], variant: PlanSlot["variant"], loadMode: PlanSlot["loadMode"]) {
+  const selected = new Map(rows.map(row => [row.slotId, row]));
+  if (!selected.size || selected.size !== rows.length) return null;
+  const slots = day.slots.map(slot => {
+    const original = selected.get(slot.slotId);
+    if (!original || !sameData(original, slot)) return slot;
+    selected.delete(slot.slotId);
+    return { ...slot, variant, loadMode, target: { ...slot.target, weightKg: null } };
+  });
+  return selected.size ? null : { ...day, slots };
+}
+
 export function moveBlock(day: PlanDay, id: string, to: string) {
   const blocks = groups(day);
   const from = blocks.findIndex(b => b[0].slotId === id);
