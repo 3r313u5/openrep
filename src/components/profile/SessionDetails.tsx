@@ -198,9 +198,10 @@ export function SessionDetails({sessionId, positionId, bindBack, back}: Back & {
   useLayoutEffect(() => {
     const fromRecovery = transfer.current;
     transfer.current = false;
-    if (fromRecovery && read?.state === "completed" && client.current() && document.activeElement === document.body) {
-      // P4 vuelve a validar el registro al resolver el incompleto. El encabezado
-      // con la fecha se desmonta en ese intervalo, el del detalle permanece.
+    if (fromRecovery && read?.sessionId === sessionId && (read.state === "completed" || read.state === "voided") &&
+        client.current() && document.activeElement === document.body) {
+      // El título del detalle permanece tanto al revalidar el registro
+      // recuperado como al confirmar su baja en otra pestaña.
       detail.current?.querySelector("h2")?.focus();
       return;
     }
@@ -208,7 +209,7 @@ export function SessionDetails({sessionId, positionId, bindBack, back}: Back & {
       buttons.current.get(focus.current)?.focus();
       focus.current = undefined;
     }
-  }, [client, edit, read]);
+  }, [client, edit, read, sessionId]);
   function close(result?: Update, reload = false) {
     if (result && !result.id) return back(result.text);
     focus.current = result?.id ?? edit?.row?.positionId;
