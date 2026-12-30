@@ -3,14 +3,14 @@ import type { PlanChange, PlanReview } from "@/lib/method/review";
 import type { PersonalTiming } from "@/lib/method/time";
 import { normalizePlanSchedule, scheduleConflict } from "@/lib/method/agenda";
 import { reviewReasons } from "@/lib/method/progression";
-import { budgetText, changeIntent, exerciseName } from "./model";
+import { budgetText, changeCaption, changeIntent, exerciseName, positionName } from "./model";
 import { slotText } from "./Exercises";
 import { Activate, Contents, Reasons } from "./Preview";
 import { Action } from "./ui";
 import s from "./Method.module.css";
 
-function slots(values: readonly PlanSlot[]) {
-  return values.length ? values.map(slot => <p key={slot.slotId}>{exerciseName(slot.variant)} · {slotText(slot)}</p>)
+function slots(values: readonly PlanSlot[], day?: PlanDay) {
+  return values.length ? values.map(slot => <p key={slot.slotId}>{exerciseName(slot.variant)} · {slotText(slot, day)}</p>)
     : "Sin ejercicio";
 }
 
@@ -18,17 +18,17 @@ function description(change: PlanChange, side: "before" | "after", days: readonl
   switch (change.kind) {
     case "time": return budgetText(change[side]);
     case "name": return change[side];
-    case "slots": return slots(change[side]);
+    case "slots": return slots(change[side], days.find(day => day.dayId === change.dayId));
     case "day": {
       const day = change[side];
-      return day ? <>{day.name}{slots(day.slots)}</> : "Sin día";
+      return day ? <>{day.name}{slots(day.slots, day)}</> : "Sin día";
     }
     case "order": {
       const day = days.find(d => d.dayId === change.dayId);
       return change[side].map(id => {
         if (!day) return days.find(d => d.dayId === id)?.name;
-        const slot = day.slots.find(row => row.slotId === id)!;
-        return exerciseName(slot.variant) + " · " + slot.ordinal;
+        const slot = day.slots.find(row => row.slotId === id);
+        return slot && exerciseName(slot.variant) + " · " + positionName(day, slot);
       }).join(" → ");
     }
   }
@@ -47,6 +47,7 @@ type Props = {
   comparison?: Comparison;
   change: (ids: string[]) => void;
   apply: () => void;
+  reject: () => void;
   useWhole: () => void;
   activationFailed: boolean;
   timing: PersonalTiming;
@@ -55,7 +56,7 @@ type Props = {
   busy: string;
 };
 
-export function Review({ comparison, change, apply, useWhole, activationFailed, timing, edit, back, busy }: Props) {
+export function Review({ comparison, change, apply, reject, useWhole, activationFailed, timing, edit, back, busy }: Props) {
   const values = comparison ? Object.values(comparison.review.changes) : [];
   const selected = comparison?.selected ?? [];
   const deciding = !!comparison?.proposalRev;
@@ -87,24 +88,25 @@ export function Review({ comparison, change, apply, useWhole, activationFailed, 
       <p>{deciding ? "Elige qué aplicar. El resto de la rutina seguirá igual." :
         "Marca lo que has pedido. Podrás revisar las demás sugerencias por separado."}</p>
       {values.map(row => {
-        const { changeId, summary, dependsOn } = row;
+        const { changeId, dependsOn } = row;
+        const before = row.kind === "slots" ? comparison.base.days.find(day => day.dayId === row.dayId) : undefined;
         const checked = selected.includes(changeId);
         return <section className={s.panel} key={changeId}>
           {deciding && <p className={s.accent}>{comparison.requested.includes(changeId) ?
             "Lo que pediste" : "Sugerencia"}</p>}
           <label className={s.choice}><input type="checkbox" checked={checked}
             onChange={() => change(checked ? selected.filter(id => id !== changeId) : [...selected, changeId])}/>
-            <span>{summary}</span></label>
+            <span>{changeCaption(row, comparison.base)}</span></label>
           {deciding && <>
             <div className={s.group}><strong>Antes</strong>
               <div>{description(row, "before", comparison.base.days)}</div>
               <strong>Después</strong><div>{description(row, "after", comparison.draft.days)}</div>
               <strong>Motivo</strong>{contextual(row) ?
-                <p>{comparison.requested.includes(changeId) ? "Has pedido " : "El borrador propone "}{changeIntent(row)}.</p> :
+                <p>{comparison.requested.includes(changeId) ? "Has pedido " : "El borrador propone "}{changeIntent(row, before)}.</p> :
                 <Reasons keys={row.reasons}/>}</div>
           </>}
           {!!dependsOn.length && <p>Requiere {dependsOn.map(id =>
-            comparison.review.changes[id].summary).join(", ")}.</p>}
+            changeCaption(comparison.review.changes[id], comparison.base)).join(", ")}.</p>}
         </section>;
       })}
       {deciding && criteria.length > 0 && <details>
@@ -112,14 +114,13 @@ export function Review({ comparison, change, apply, useWhole, activationFailed, 
         <Reasons keys={criteria}/>
       </details>}
       {unmet.length > 0 && deciding && <p className={s.alert}>Revisa también {Array.from(new Set(unmet)).map(id =>
-        comparison.review.changes[id].summary).join(", ")}.</p>}
+        changeCaption(comparison.review.changes[id], comparison.base)).join(", ")}.</p>}
     </>}
     {deciding ? <>
       <Action onClick={back}>Volver a elegir</Action>
-      {!!count && <Action onClick={() => change([])}>Conservar mi rutina</Action>}
-      <Action primary waiting={busy === "decide" && "Comprobando…"} onClick={apply}>
-        {count ? "Aplicar " + count + " de " + values.length + (values.length === 1 ? " cambio" : " cambios") :
-          "Conservar mi rutina"}</Action>
+      <Action primary={!count} waiting={busy === "reject" && "Comprobando…"} onClick={reject}>Conservar mi rutina</Action>
+      {!!count && <Action primary waiting={busy === "decide" && "Comprobando…"} onClick={apply}>
+        Aplicar {count} de {values.length} {values.length === 1 ? "cambio" : "cambios"}</Action>}
     </> : calendarChange && !values.length ? <Action onClick={back}>Conservar mi rutina</Action> : <>
       <Action onClick={back}>{count ? "Todo sigue igual" : "Conservar mi rutina"}</Action>
       <Action primary waiting={busy === "compare" && "Preparando…"} onClick={count ? apply : back}>
