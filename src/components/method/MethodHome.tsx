@@ -2,6 +2,7 @@
 
 import { Component, createRef, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useMethod } from "@/components/navigation/MethodContext";
+import { useGestureLayout } from "@/components/use-gesture-layout";
 import type { ActiveSession, CurrentPlan, Operation } from "@/lib/method-client/types";
 import type { Occurrence, SessionStart } from "@/lib/method/contracts";
 import { habitDateAt } from "@/lib/method/validation";
@@ -141,9 +142,9 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
   const { enabled, run, cancel, busy } = useTask("Hoy");
   // Una consulta de cierre local no espera al GET de agenda ni lo cancela.
   const { run: checkClosure, busy: checking } = useTask("Hoy");
-  const [data, setData] = useState<HomeRead>();
-  const outdated = !!data && data.agendaRevision !== state.agendaRevision;
-  const habitReady = !!data && data.activityRevision === state.activityRevision;
+  const [loaded, setData] = useState<HomeRead>();
+  const { held, onPointerDownCapture } = useGestureLayout();
+  const [waitAtPress, setWaitAtPress] = useState<"initial" | "refresh">();
   const refreshAfterAction = useRef(false);
   const [issue, setIssue] = useState<{ problem: Problem; notify?: boolean }>();
   const surface = useRef<HTMLElement>(null);
@@ -204,7 +205,7 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
     }, () => {
       if (superseded()) return;
       const notify = !!document.activeElement?.closest("[data-pending-closure]") ||
-        (!!data && !surface.current?.contains(document.activeElement));
+        (!!loaded && !surface.current?.contains(document.activeElement));
       setData(undefined);
       setIssue({ problem: new AgendaProblem(), notify });
     });
@@ -238,6 +239,12 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
   }, [enabled, other, issue]);
 
   if (!enabled) return <AccessNotice />;
+  // Mantener solo la presentación de la espera que ya se veía al tocar un cierre.
+  // En una relectura, conservar también el espacio de la agenda y el acceso a Ver plan.
+  const heldWait = held && !issue ? waitAtPress : undefined;
+  const data = heldWait === "initial" ? undefined : loaded;
+  const outdated = !!data && (heldWait === "refresh" || data.agendaRevision !== state.agendaRevision);
+  const habitReady = !!data && data.activityRevision === state.activityRevision;
   const agenda = data && homeAgenda(data.plan, data.today);
   const available = outdated ? [] : agenda?.available ?? [];
   const incomplete = agenda?.entries.filter(row => row.status === "Por recuperar") ?? [];
@@ -406,7 +413,11 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
       {!other && pending.slice(0, limit).map(op => {
         const start = op.frozen?.start;
         const label = start ? sessionName(start, data?.names) + ", " + formatDate(start.habitDate, true) : "Cierre pendiente";
-        return <div key={op.opId} data-pending-closure className={s.panel}>
+        return <div key={op.opId} data-pending-closure className={s.panel}
+          onPointerDownCapture={event => {
+            setWaitAtPress(waiting ? (outdated ? "refresh" : "initial") : undefined);
+            onPointerDownCapture(event);
+          }}>
           <h3>{label} · {op.state === "conflict" ? "En conflicto" : op.state === "rejected" ? "Rechazado" : "Por confirmar"}</h3>
           <Action aria-label={"Ver sus series · " + label} onClick={() => detail(op)}>Ver sus series</Action>
           {client.operations && <Action primary={mainPending === op} aria-label={"Comprobar ahora · " + label}

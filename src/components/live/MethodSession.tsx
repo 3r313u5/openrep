@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, MouseEvent, PointerEvent } from "react";
 import { useMethod } from "@/components/navigation/MethodContext";
+import { useGestureLayout } from "@/components/use-gesture-layout";
 import type { ActiveSession, Close, Edit } from "@/lib/method-client/types";
 import type { MethodProfile, SessionPosition } from "@/lib/method/contracts";
 import { nextAction } from "@/lib/method/session";
@@ -93,6 +94,7 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
 }) {
   const { client, state, go } = useMethod();
   const editor = useMethodDraft(client, initial);
+  const { held, onPointerDownCapture } = useGestureLayout();
   const { active, typing, apply, perform, busy, error, setError } = editor;
   const [profile, setProfile] = useState<MethodProfile | null>(null);
   const [layer, setLayer] = useState<Layer | null>(null);
@@ -142,6 +144,7 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
   }, [comparing]);
   const blocked = !state.writable;
   const cannotSave = blocked || editor.volatile;
+  const mainDisabled = busy || cannotSave || held;
   const title = row ? exerciseName(row) : "Sesión libre";
 
   useEffect(() => {
@@ -228,7 +231,7 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
     focus("[data-main]");
   }
   function register() {
-    if (busy || cannotSave) return;
+    if (mainDisabled) return;
     if (!row) return show("add");
     if (!available) return following ? jump(following) : startReview();
     const result = validateFields(row, showRir);
@@ -330,9 +333,11 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
   // En un bloqueo transitorio se conserva la visita sin publicar datos ni controles.
   if (!state.readable || state.status !== "ready" || state.failure) return null;
 
-  const recovery = <MethodRecovery paused={blocked} dirty={editor.volatile} failed={editor.failed}
+  // El clic táctil puede llegar después de pointerup. Conservamos el aviso y el destino
+  // hasta ese clic sin prolongar permisos ni cambiar la copia.
+  const recovery = <MethodRecovery paused={blocked || held} dirty={editor.volatile} failed={editor.failed}
     recovered={!layer && notice === restored && !error}
-    verified={!typing && same(copy, active)} checking={editor.checking} stillPaused={editor.stillPaused}
+    verified={!typing && same(copy, active)} checking={editor.checking || (held && !blocked)} stillPaused={editor.stillPaused}
     resumedPause={!!editor.resumed?.paused} recover={editor.recover}
     onRecovered={() => { if (!layer && client.current()) setNotice(restored); }}
     returnFocus={() => {
@@ -341,7 +346,7 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
     }} />;
 
   return (
-    <div ref={root} onClickCapture={event => {
+    <div ref={root} onPointerDownCapture={blocked ? onPointerDownCapture : undefined} onClickCapture={event => {
       if (busy && (event.target as Element).closest("button:not([data-extend])")) { event.preventDefault(); event.stopPropagation(); }
     }}>
       {comparing && (
@@ -426,7 +431,8 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
           {!row && <p>Elige tu primer ejercicio para preparar una serie.</p>}
           <div className="ms-dock">
             <p className={error ? "ms-error" : "ms-note"} role="status">{layer ? "" : error || (notice === restored ? "" : notice)}</p>
-            <button type="button" className="ms-primary" data-main aria-disabled={busy || cannotSave}
+            <button type="button" className="ms-primary" data-main aria-disabled={mainDisabled}
+              onMouseDown={event => { if (available && (blocked || held)) event.preventDefault(); }}
               data-intent={!row ? "add" : available ? `register:${row.positionId}` : following ? `next:${following.positionId}` : "review"}
               data-register-size={longest} data-next-size={upcoming && nextExercise(upcoming)}
               aria-label={busy ? "Guardando cambios" : actionName} onClick={register}>
