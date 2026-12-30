@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useMethod } from "@/components/navigation/MethodContext";
 import type { ConflictComparison } from "@/lib/method-client/types";
-import { conflictNames, isPlanConflict, sameBase, type ConflictItem, type PlanConflict } from "./conflicts";
+import { attemptTitle, conflictNames, isPlanConflict, sameBase, type ConflictItem, type DraftConflict, type PlanConflict } from "./conflicts";
 import { ConflictVersions } from "./ConflictDetails";
 import { loadDocuments, type Documents } from "./documents";
 import { sameData } from "./model";
@@ -10,9 +10,11 @@ import s from "./Method.module.css";
 
 type Props = {
   operation: ConflictItem;
+  fromEdit: boolean;
   bindBack?: BindBack;
   back: () => void;
   resolved: (comparison: PlanConflict, edit?: Documents) => void;
+  editAttempt: (comparison: DraftConflict, docs: Documents) => void;
 };
 
 function matches(value: ConflictComparison, op: ConflictItem): value is PlanConflict {
@@ -20,7 +22,7 @@ function matches(value: ConflictComparison, op: ConflictItem): value is PlanConf
     value.resourceId === op.resourceId;
 }
 
-export function PlanConflictView({ operation, bindBack, back, resolved }: Props) {
+export function PlanConflictView({ operation, fromEdit, bindBack, back, resolved, editAttempt }: Props) {
   const { client, state } = useMethod();
   const { enabled, run, cancel, busy } = useTask("Plan");
   const [comparison, show] = useState<PlanConflict>();
@@ -107,6 +109,11 @@ export function PlanConflictView({ operation, bindBack, back, resolved }: Props)
       }
       const live = client.getSnapshot().pending.find(op => op.opId === selected.opId);
       if (!live || !isPlanConflict(live) || !matches(selected, live)) return unreadable();
+      if (docs && selected.kind === "PUT /plans/{planId}/draft" && selected.local.origin === "method") {
+        if (!sameData(docs.drafts.get(selected.local.planId), selected.current)) return unreadable();
+        // El intento es la única copia durable. Solo se sustituye al guardar desde el editor.
+        return editAttempt(selected, docs);
+      }
       const result = await actions.resolve(selected, choice, v.current);
       v.check();
       if (!result.ok && result.reason === "unavailable") {
@@ -139,8 +146,12 @@ export function PlanConflictView({ operation, bindBack, back, resolved }: Props)
     setConfirm(false);
   }
 
+  const keepDraft = shown?.kind === "PUT /plans/{planId}/draft" && shown.local.origin === "method";
+  const title = attemptTitle(operation, state.pending.filter(isPlanConflict));
+  const canEdit = !fromEdit && shown?.choices.includes("edit") && (!keepDraft || sameBase(shown.local, draftBase));
   return <div ref={screen} className={s.stack}>
-    <h2 tabIndex={-1}>Comparar versiones · {conflictNames[operation.kind]}</h2>
+    <h2 tabIndex={-1}>Comparar versiones · {title}</h2>
+    {fromEdit && <p>Tu edición está aparte. Puedes volver a ella sin incorporar este intento.</p>}
     {!item ? !busy && <p role="status">Este intento ya no está pendiente. Vuelve al plan para ver los datos actuales.</p> :
       !shown ? <>
         {!comparison && !error ? <p role="status">Consultando la versión de tu cuenta…</p> : <>
@@ -151,10 +162,13 @@ export function PlanConflictView({ operation, bindBack, back, resolved }: Props)
         {notice && <p role="status" className={s.status}>{notice}</p>}
         <ConflictVersions comparison={shown} draftBase={draftBase}/>
         {!writable || !shown.choices.length ? <>
-          <p>Ahora solo puedes consultar.</p>
+          <p>Ahora solo puedes consultar. Tu intento sigue en este dispositivo.</p>
           <Action waiting={!!busy && "Consultando…"} onClick={compare}>Volver a consultar</Action>
         </> : <>
-          {shown.choices.includes("edit") && <p>Revisar retira este intento del dispositivo sin guardar nada en tu cuenta.{" "}
+          {fromEdit ? <p>Para trabajar con este intento, ábrelo desde Plan.</p> :
+          keepDraft ? <p>{canEdit ? "Puedes revisar tu edición. El intento se conserva hasta que guardes el borrador actualizado." :
+            "La rutina de partida ha cambiado. Puedes consultar tu edición, pero ya no se puede guardar sobre esa versión."}</p> :
+          shown.choices.includes("edit") && <p>Revisar retira este intento del dispositivo sin guardar nada en tu cuenta.{" "}
             {shown.kind === "PUT /interview" ? "Elige de nuevo sobre las respuestas actuales." :
               shown.kind === "PUT /plans/{planId}/draft" && sameBase(shown.local, draftBase) ?
                 "Podrás editar tu copia. Para sustituir el borrador de la cuenta tendrás que confirmarlo." :
@@ -162,7 +176,7 @@ export function PlanConflictView({ operation, bindBack, back, resolved }: Props)
                 "La rutina ha cambiado. Revisar abrirá la versión vigente sin trasladar este borrador." :
                 "Volverás a la rutina y al borrador vigentes. Tendrás que elegir los cambios de nuevo."}</p>}
           {error && !confirm && <p role="alert" className={s.alert}>{error}</p>}
-          {shown.choices.includes("edit") &&
+          {canEdit &&
             <Action data-action="edit" aria-disabled={!!busy} waiting={!confirm && !!busy && "Comprobando…"}
               onClick={error ? compare : () => choose("edit")}>{error ? "Volver a consultar" : "Revisar mi cambio"}</Action>}
           {shown.choices.includes("account") && <Action aria-disabled={!!busy || !!error} onClick={() =>
@@ -177,6 +191,6 @@ export function PlanConflictView({ operation, bindBack, back, resolved }: Props)
           </Sheet>}
         </>}
       </>}
-    <Action onClick={leave}>Volver al plan</Action>
+    <Action onClick={leave}>{fromEdit ? "Volver a mi edición" : "Volver al plan"}</Action>
   </div>;
 }

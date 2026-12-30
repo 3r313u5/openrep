@@ -22,6 +22,17 @@ test("una decisión puede perder el borrador 4 sin que avance la propuesta 1", (
   assert.ok(!planSuperseded({ resource, draft: { baseRev: 4, rev: 4 } }));
 });
 
+test("el PUT del borrador 2 puede perder el Perfil 1 mientras el borrador conserva su revisión", () => {
+  const resource = { baseRev: 2, rev: 2 };
+  const profile = { baseRev: 1, rev: 2 };
+  assert.ok(planSuperseded({ resource, profile }, 2));
+  assert.ok(planSuperseded({ resource, profile }));
+  assert.ok(!planSuperseded({ resource, profile: { baseRev: 1, rev: 1 } }, 2));
+  assert.ok(!planSuperseded({ resource, profile }, 3));
+  assert.ok(planSuperseded({ resource: { baseRev: 2, rev: 3 }, profile: { baseRev: 1, rev: 1 } }, 3));
+  assert.throws(() => planSuperseded({ resource: { baseRev: 2, rev: 1 }, profile }, 2), ClientError);
+});
+
 test("cada avance admite su propio indicio aunque hayan cambiado las dos revisiones", () => {
   const resource = { baseRev: 1, rev: 2 };
   const draft = { baseRev: 4, rev: 6 };

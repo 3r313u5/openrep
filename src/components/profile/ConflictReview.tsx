@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { useMethod } from "@/components/navigation/MethodContext";
 import type { ConflictComparison, Operation } from "@/lib/method-client/types";
 import { Sheet, useAction, type Back } from "./controls";
@@ -7,7 +7,7 @@ import css from "./profile.module.css";
 type Versions = {
   account: ReactNode;
   local: ReactNode;
-  review?: string;
+  review?: string | {label: string; description: string};
 };
 type Props = Back & {
   operation?: Operation;
@@ -31,6 +31,7 @@ function matches(op: Operation, other: Operation | ConflictComparison) {
 export function ConflictReview({operation, bindBack, trigger, message, versions, observed, resolved}: Props) {
   const {client, state} = useMethod();
   const action = useAction();
+  const reviewHint = useId();
   const [opened, open] = useState<Operation>();
   const [comparison, show] = useState<ConflictComparison>();
   const [confirming, confirm] = useState(false);
@@ -57,6 +58,11 @@ export function ConflictReview({operation, bindBack, trigger, message, versions,
   const info = active && comparison && matches(op, comparison) ? versions(comparison) : undefined;
   const discard = comparison?.choices.includes("account");
   const review = !comparison?.imported && comparison?.choices.includes("edit") && info?.review;
+  const reviewAction = review && (typeof review === "string" ? {
+    label:"Revisar mi cambio",
+    description:review + " Se retirará el intento anterior sin enviar nada.",
+    id:undefined,
+  } : {...review, id:reviewHint});
 
   function close() {
     action.cancel();
@@ -129,9 +135,11 @@ export function ConflictReview({operation, bindBack, trigger, message, versions,
           {discard && <button type="button" ref={keep} aria-disabled={action.busy} onClick={() => {
             if (!action.busy) {focus.current = "cancel"; confirm(true); action.setError("");}
           }}>Conservar la de mi cuenta</button>}
-          {review && <>
-            <p>{review} Se retirará el intento anterior sin enviar nada.</p>
-            <button type="button" aria-disabled={action.busy} onClick={() => read("edit")}>Revisar mi cambio</button>
+          {reviewAction && <>
+            <p id={reviewAction.id}>{reviewAction.description}</p>
+            <button type="button" aria-disabled={action.busy} aria-describedby={reviewAction.id} onClick={() => read("edit")}>
+              {reviewAction.label}
+            </button>
           </>}
         </>}
       </> : null}

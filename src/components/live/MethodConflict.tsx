@@ -205,8 +205,14 @@ export function MethodConflict({ opId, sessionId, bindBack }: {
   if (current?.imported) return <ImportedClosure />;
   const voided = current?.current.state === "voided";
   const count = series(op.frozen.positions.filter(p => p.done).length);
+  const appointment = op.failure?.code === "occurrence_conflict";
+  const explanation = choice === "account" ? <p>Se quitará la copia de este dispositivo con {count}. {voided ?
+    "La sesión de tu cuenta seguirá anulada." : "Se conservará la versión de tu cuenta."}</p> : <>
+    <p>Abriremos tu copia con {count} para revisarla, sin cita. No se enviará todavía.</p>
+    {!voided && <p>Si es el mismo entrenamiento, guardar esta sesión podría contar dos veces sus series.</p>}
+  </>;
   return (
-    <section className="ms-stack ms-conflict">
+    <section className="ms-stack ms-conflict" data-appointment={appointment || undefined}>
       <h2 id="comparar-cierre" ref={title} tabIndex={-1}>Comparar versiones</h2>
       <section className="ms-stack">
         <h3 ref={account} tabIndex={-1} aria-describedby={notice === changed ? "ms-resolution" : undefined}>En tu cuenta</h3>
@@ -234,12 +240,9 @@ export function MethodConflict({ opId, sessionId, bindBack }: {
           aria-disabled={reading || resolving} onClick={() => choose("free")}>Recuperar la mía en una sesión libre</button>}
         {choice && canChoose(choice) && <Sheet bindBack={bindBack} focusCancel cancelLabel="Seguir comparando"
           title={choice === "account" ? "¿Quitar mi copia de este dispositivo?" : "¿Recuperar en una sesión libre?"}
+          description={appointment ? explanation : undefined}
           onClose={() => setChoice(null)} busy={resolving}>
-          {choice === "account" ? <p>Se quitará la copia de este dispositivo con {count}. {voided ?
-            "La sesión de tu cuenta seguirá anulada." : "Se conservará la versión de tu cuenta."}</p> : <>
-            <p>Abriremos tu copia con {count} para revisarla, sin cita. No se enviará todavía.</p>
-            {!voided && <p>Si es el mismo entrenamiento, guardar esta sesión podría contar dos veces sus series.</p>}
-          </>}
+          {!appointment && explanation}
           <button type="button" data-requires-write data-intent="resolve" aria-disabled={resolving}
             onClick={() => resolve(current, choice)}>
             {resolving ? "Comprobando…" : choice === "account" ? "Quitar mi copia" : "Recuperar mis series"}

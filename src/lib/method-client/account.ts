@@ -121,11 +121,17 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
       if (state === "conflict" && error instanceof HttpFailure && error.conflict) {
         current.conflict = error.conflict;
         const { envelope } = current;
-        if (initial && error.status === 409 && code === "operation_conflict" && !item.repeated &&
+        if (initial && error.status === 409 && !item.repeated &&
             !current.repeated && current.view.state === "queued" && envelope.owner === access.owner &&
             envelope.accessGeneration === access.generation && envelope.command.dedupScope === port.scope() &&
             await rows.get("inflight", resourceKey(envelope)) === envelope.command.opId) {
-          current.conflict = { firstCollision: envelope.fingerprint };
+          if (code === "operation_conflict") current.conflict = { firstCollision: envelope.fingerprint };
+          if (error.planError === "revision_conflict" && current.view.rev === 1 && !envelope.command.source &&
+              ((envelope.kind === "POST /plans/{planId}/proposals" && envelope.command.baseRev === 0) ||
+               (envelope.kind === "PUT /plans/{planId}/draft" && envelope.command.data.origin === "method"))) {
+            current.conflict.firstRevision = { fingerprint: envelope.fingerprint, owner: envelope.owner,
+              generation: envelope.accessGeneration };
+          }
         }
       }
       return (await store(rows, current, { state, failure })).view;
@@ -232,12 +238,12 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
     }
   }
 
-  async function send(item: Held) {
+  async function send(item: Held, guard = access) {
     const { envelope: e } = item;
-    await verifyEnvelope(access, e);
+    await verifyEnvelope(guard, e);
     let ack: OperationReceipt;
     try {
-      const reply = await port.request("op:" + e.command.opId, e.path, e, fence(item));
+      const reply = await port.request("op:" + e.command.opId, e.path, e, fence(item, guard));
       ensure(Object.keys(reply).length === 2 && (reply.outcome === "created" || reply.outcome === "existing"), "uncertain");
       ack = receipt(reply.receipt, e);
     } catch (error) {
@@ -246,13 +252,17 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
     return reconcile(await acknowledge(item, ack));
   }
 
-  async function launch(item: Held) {
+  async function launch(item: Held, guard?: Access) {
     const id = item.view.opId;
     sending.add(id);
     try {
-      await changed();
-      return await send(item);
-    } finally { sending.delete(id); }
+      // Al sustituir un borrador, publicar la retirada antes del PUT desmontaría su propio editor.
+      if (!guard) await changed();
+      return await send(item, guard);
+    } finally {
+      sending.delete(id);
+      if (guard && access.current()) await changed();
+    }
   }
 
   function run(action: () => Promise<Operation>): Task<Operation> {
@@ -298,6 +308,11 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
     ...conflictActions(access, port, reader, changed, async (item, proof, guard) => {
       await reconcile(await acknowledge(item, proof.receipt, proof.current, guard), guard);
       await changed();
+    }, {
+      prepare: async (guard, draft, baseRev, scope) => waiting(await makeEnvelope(guard, {
+        kind: "PUT /plans/{planId}/draft", data: draft, baseRev, id: draft.planId,
+      }, scope)),
+      send: launch,
     }),
     check: key => run(async () => {
       ensure(port.readable(), "blocked");

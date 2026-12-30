@@ -42,6 +42,8 @@ export interface SavedOperation {
     currentRev?: number;
     /** Huella de la primera escritura rechazada directamente por colisión de clave. */
     firstCollision?: string;
+    /** Rechazo directo del primer envío del alta de propuesta o del borrador de método. */
+    firstRevision?: { fingerprint: string; owner: Owner; generation: number };
   };
   /** Detalle verificado durante esta revisión del acuse. Nunca se proyecta como resultado pendiente. */
   observed?: SessionRead;

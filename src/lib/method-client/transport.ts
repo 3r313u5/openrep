@@ -157,6 +157,8 @@ export function lookup(value: unknown, e: AnyOperationEnvelope): ReceiptLookup {
 export type Fence = (() => Promise<boolean>) & { current?: () => boolean };
 export class HttpFailure extends ClientError {
   readonly status: number;
+  /** Respuestas completas reconocidas en el transporte, sin ampliar los códigos públicos. */
+  planError?: "not_found" | "revision_conflict";
   conflict?: { sessionId?: string; currentRev?: number };
   constructor(status: number, reason: Failure["reason"], code?: MethodApiErrorCode, retryAfter?: number) {
     super(reason, code);
@@ -176,6 +178,12 @@ function failure(response: Response, body: unknown) {
     status === 409 && key === "sessions_limit" ? "limit" : status === 409 && code ? "conflict" :
     status === 400 || status === 413 ? "invalid" : status === 404 ? "not_found" : "uncertain";
   const error = new HttpFailure(status, reason, code, Number.isFinite(until) ? until : undefined);
+  if (object(body) && word(body.error)) {
+    const fields = Object.keys(body).length;
+    if (status === 404 && key === "not_found" && fields === 2) error.planError = "not_found";
+    if (status === 409 && key === "revision_conflict" && (fields === 2 || (fields === 3 && natural(body.currentRev))))
+      error.planError = "revision_conflict";
+  }
   if (status === 409 && reason === "conflict" && object(body)) {
     if (code === "operation_conflict" && (!word(body.error) || Object.keys(body).length !== 2)) return error;
     error.conflict = {};

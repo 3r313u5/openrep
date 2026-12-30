@@ -86,7 +86,7 @@ export function Editor({ draft, advanced, answers, update, save, preview, back, 
     update(editDay(draft, next));
     select(next.dayId);
     setUndo(undefined);
-    setMessage(notice ?? "Borrador actualizado.");
+    setMessage(notice ?? "Cambio en la edición. Aún no se ha guardado.");
     setRemovedDay(undefined);
     focus.current = id ? groups(next).find(block => block.some(slot => slot.slotId === id))?.[0].slotId ?? "add" : undefined;
     close();
@@ -247,7 +247,8 @@ export function Editor({ draft, advanced, answers, update, save, preview, back, 
     <PersonalPace timing={timing} update={setTiming}/>
     {notice}
     <div className={s.row}>
-      <Action onClick={back}>Atrás</Action><Action data-save waiting={saving && "Guardando…"} onClick={save}>Guardar borrador</Action>
+      <Action onClick={back}>Atrás</Action><Action data-save waiting={saving && "Guardando…"}
+        onClick={() => { setMessage(""); save(); }}>Guardar borrador</Action>
     </div>
     <Action primary onClick={preview}>Previsualizar</Action>
     {modal && <Sheet title={modal === "time" ? "Tiempo de la rutina" : modal === "group" ? "Agrupar series" :

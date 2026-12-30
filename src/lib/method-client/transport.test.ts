@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { closeSession, startSession } from "../method/session.ts";
-import { lookup, makeEnvelope, receipt, segment, transport, verifyEnvelope } from "./transport.ts";
+import { HttpFailure, lookup, makeEnvelope, receipt, segment, transport, verifyEnvelope } from "./transport.ts";
 import type { Access } from "./types.ts";
 
 const access: Access = { owner: "u:A", generation: 1, current: () => true, legacyBlocked: () => false };
@@ -10,6 +10,26 @@ const instant = "2026-12-29T22:55:00Z";
 const id = "550e8400-e29b-41d4-a716-446655440000";
 const draft = startSession({ sessionId: id, startedAt: instant });
 const data = closeSession(draft, { closedAt: instant, confirmEmpty: true });
+
+test("el lector de Plan distingue las respuestas precisas de un error parcial o de otra clase", async t => {
+  const port = transport(access);
+  const rejection = { code: "revision_conflict", error: "Revisa los datos" };
+  const opaque = { code: "not_found", error: "No encontrado" };
+  let response: Response;
+  t.mock.method(globalThis, "fetch", async (url: string) => url.endsWith("/capabilities") ?
+    Response.json({ minClient: 2, methodReadable: true, methodEnabled: true, dedupScope: "ámbito" }) : response);
+  await port.capabilities();
+  for (const [status, body, expected] of [
+    [409, rejection, "revision_conflict"], [409, { ...rejection, currentRev: 2 }, "revision_conflict"],
+    [409, { code: rejection.code }, undefined], [409, { ...rejection, currentRev: -1 }, undefined],
+    [409, { ...rejection, receipt: null }, undefined], [404, opaque, "not_found"],
+    [404, { code: "missing", error: opaque.error }, undefined], [404, rejection, undefined],
+  ] as const) {
+    response = Response.json(body, { status });
+    await assert.rejects(port.request("test", "/api/v2/plans/p/proposals/a"),
+      error => error instanceof HttpFailure && error.planError === expected);
+  }
+});
 
 test("el sobre fija titular, bytes UTF-8 y ruta, sin transmitir la generación ni el titular", async () => {
   const e = await makeEnvelope(access, { kind: "POST /closures", data, baseRev: 0, id }, "ámbito");

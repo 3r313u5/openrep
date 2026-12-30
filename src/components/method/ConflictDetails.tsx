@@ -89,7 +89,7 @@ export function ConflictDetails({ comparison: c, local = false }: { comparison: 
     case "POST /plans/{planId}/decisions": {
       const proposal = c.current.data;
       if (!local) return proposal ? <Changes proposal={proposal}/> :
-        <p>Sin propuesta vigente. La rutina o el borrador cambiaron antes de crearla.</p>;
+        <p>Esta propuesta no se guardó.</p>;
       if (c.kind === "POST /plans/{planId}/proposals") return <Changes proposal={c.local}/>;
       return <>
         <p>Versión {c.local.base.version}</p>

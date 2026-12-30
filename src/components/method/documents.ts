@@ -78,7 +78,13 @@ export async function prepareProfile(v: Visit, docs: Documents, interview: Inter
   return { ...docs, profile };
 }
 
-async function verifyBase(v: Visit, docs: Documents, draft: PlanDraft) {
+export class DraftUpdateRequired extends Problem {
+  constructor(readonly docs: Documents, readonly draft: PlanDraft) {
+    super("Revisa el borrador y los ajustes vigentes antes de continuar.");
+  }
+}
+
+export async function readDraftInputs(v: Visit, docs: Documents, draft: PlanDraft): Promise<Documents> {
   v.check();
   const [current, saved, interview, profile] = await Promise.all([
     v.readPlan(), v.read(v.records.draft(draft.planId)),
@@ -86,9 +92,25 @@ async function verifyBase(v: Visit, docs: Documents, draft: PlanDraft) {
   ]);
   v.check();
   if (!validAgenda(current) || current.rev !== docs.current.rev || !sameData(current.data, docs.current.data) ||
-    !sameData(saved, docs.drafts.get(draft.planId)) || (current.data?.plan.version ?? 0) !== draft.baseVersion ||
+    saved.deleted || (saved.data && saved.data.planId !== draft.planId) || (current.data?.plan.version ?? 0) !== draft.baseVersion ||
     (current.data && current.data.plan.planId !== draft.planId)) throw changed();
-  if (interview.rev !== docs.interview.rev || profile.rev !== docs.profile.rev) {
+  return { ...docs, current, interview, profile, drafts: new Map(docs.drafts).set(draft.planId, saved) };
+}
+
+function sameInputs(a: Documents, b: Documents, planId: string) {
+  return sameData(a.profile, b.profile) && sameData(a.interview, b.interview) &&
+    sameData(a.drafts.get(planId), b.drafts.get(planId));
+}
+
+async function verifyBase(v: Visit, docs: Documents, draft: PlanDraft, restore = false) {
+  const fresh = await readDraftInputs(v, docs, draft);
+  const saved = fresh.drafts.get(draft.planId)!;
+  if (!restore && v.account && draft.origin === "method" && (
+    !fresh.profile.data || draft.profileRev !== fresh.profile.rev || !sameInputs(fresh, docs, draft.planId))) {
+    throw new DraftUpdateRequired(fresh, draft);
+  }
+  if (!sameData(saved, docs.drafts.get(draft.planId))) throw changed();
+  if (!sameData(fresh.interview, docs.interview) || !sameData(fresh.profile, docs.profile)) {
     throw new Problem("Ha cambiado tu disponibilidad o tu perfil. Revisa los datos antes de continuar.",
       { ok: false, reason: "conflict" });
   }
@@ -109,8 +131,12 @@ export async function persist(v: Visit, docs: Documents, draft: PlanDraft) {
   return { ...docs, drafts: new Map(docs.drafts).set(draft.planId, saved) };
 }
 
-function checkContent(docs: Documents, draft: PlanDraft, timing: PersonalTiming) {
-  const answers = restrictions(docs.interview.data?.answers ?? {}, docs.profile.data);
+export function availableFor(docs: Documents, draft: PlanDraft | undefined, account: boolean) {
+  return restrictions(account && draft?.origin === "manual" ? {} : docs.interview.data?.answers ?? {}, docs.profile.data);
+}
+
+function checkContent(docs: Documents, draft: PlanDraft, timing: PersonalTiming, account: boolean) {
+  const answers = availableFor(docs, draft, account);
   const conflict = scheduleConflict(normalizePlanSchedule(draft, docs.current.data));
   if (conflict) throw new Problem(conflict + " Corrige el día antes de continuar.");
   const expected = acceptDraft(draft, docs.current.data ?? 0, new Date().toISOString(), { answers, timing });
@@ -125,7 +151,7 @@ export class ActivationFailure extends Problem {}
 
 export async function accept(v: Visit, docs: Documents, draft: PlanDraft, timing: PersonalTiming, renew?: true) {
   if (renew && !draft.baseVersion) throw changed();
-  const expected = checkContent(docs, draft, timing);
+  const expected = checkContent(docs, draft, timing, v.account);
   const saved = await verifyBase(v, docs, draft);
   v.check(true);
   if (!sameData(saved.data, draft) || !saved.rev) throw changed();
@@ -151,7 +177,7 @@ export async function restore(v: Visit, docs: Documents, previous: PlanVersion) 
   if (!base) throw changed();
   const expected = restoreVersion(previous, base, base.plan.version, new Date().toISOString());
   if (!expected) throw new Problem("El calendario de esa versión ya no es compatible. Revisa los días.");
-  await verifyBase(v, docs, asDraft(base));
+  await verifyBase(v, docs, asDraft(base), true);
   v.check(true);
   await v.save(() => v.records.accept(base.plan.planId, { action: "restore", baseVersion: base.plan.version,
     restoreVersion: previous.plan.version }, docs.current.rev));
@@ -210,7 +236,7 @@ export async function decide(v: Visit, docs: Documents, comparison: Comparison, 
     ({ changeId, decision: selected.includes(changeId) ? "accepted" as const : "rejected" as const })) };
   const expected = applyPlanReview(base, draft, review.draftRev, review, decision, new Date().toISOString());
   if (!expected) throw new Problem("Esta selección no cabe en la rutina. Revisa el tiempo y los ejercicios.");
-  if (expected.version) checkContent(docs, { ...asDraft(expected.version), baseVersion: base.plan.version }, timing);
+  if (expected.version) checkContent(docs, { ...asDraft(expected.version), baseVersion: base.plan.version }, timing, v.account);
   const saved = await verifyBase(v, docs, draft);
   v.check(true);
   if (saved.rev !== review.draftRev) throw changed();

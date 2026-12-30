@@ -290,7 +290,9 @@ export function createReader(access: Access, port: Transport, changed: () => Pro
       case "DELETE /measures/{id}": return measure(id, fence);
     }
   }
-  return { reads, effective, current, draft, proposed, habit, profile: (fence: Fence) => document("/profile", validProfile, fence) };
+  return { reads, effective, current, draft, proposed, habit,
+    profile: (fence: Fence) => document("/profile", validProfile, fence),
+    interview: (fence: Fence) => document("/interview", validInterview, fence) };
 }
 type OperationDataDraft = import("../method/contracts.ts").PlanDraft;
 export type Reader = ReturnType<typeof createReader>;
