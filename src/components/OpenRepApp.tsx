@@ -39,6 +39,7 @@ import { PORTFOLIO_URL } from "./Header";
 import { LiveSession } from "./LiveSession";
 import { useSessionTaps } from "./live/session-tap";
 import { purgeSessionEdit } from "./live/use-method-draft";
+import { useGestureScope } from "./use-gesture-layout";
 import type { LiveSessionState } from "./live/types";
 import { MuscleInspector } from "./MuscleInspector";
 import { Modal } from "./Modal";
@@ -100,17 +101,20 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   const { user } = session;
   const [{ store, scope, controller, actions, method, volatile }] = useState(() => workspace(session));
   const sessionTaps = useSessionTaps();
+  const { leave, revokeWrite, onPointerDownCapture, onKeyDownCapture, onKeyUpCapture } = useGestureScope();
   const subscribeMethod = useCallback((listener: () => void) => {
     // Una revocación y la siguiente lectura pueden agruparse en un solo render, incluso en Hoy.
     const unsubscribe = method.subscribe(() => {
-      purgeSessionEdit(method, method.getSnapshot());
+      const snapshot = method.getSnapshot();
+      if (!snapshot.writable) revokeWrite();
+      purgeSessionEdit(method, snapshot);
       listener();
     });
     return () => {
       unsubscribe();
       if (!method.current()) purgeSessionEdit(method, method.getSnapshot());
     };
-  }, [method]);
+  }, [method, revokeWrite]);
   const methodState = useSyncExternalStore(subscribeMethod, method.getSnapshot, method.getServerSnapshot);
   const source = sessionSource(methodState);
   const legacy = source === "local" || source === "legacy";
@@ -123,6 +127,7 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   const adopted = methodState.previous === "adopted";
   const previous = adopted ? null : live.draft;
   const visit = useNavigation(method.current, methodState.active?.draft.start.sessionId ?? previous?.id);
+  useLayoutEffect(() => leave, [leave, visit.key]);
   const { view, target, bindBack } = visit;
   const [transfer, setTransfer] = useState<{ key: string; message: string; busy: boolean }>();
   const transferring = useRef(false);
@@ -468,7 +473,9 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   return (
     <MethodContext.Provider value={{ client: method, state: methodState, view, target, go, bindBack }}>
       <div className="workspace mx-auto w-full max-w-6xl" data-workspace={sessionView ? "session" : "tabs"}
+        onPointerDownCapture={onPointerDownCapture} onKeyUpCapture={onKeyUpCapture}
         onKeyDownCapture={event => {
+          onKeyDownCapture(event);
           // En un buscador, Chromium consume el primer Escape para vaciar la consulta.
           // La hoja conserva su propio manejador de cancelación y decide si puede salir.
           const field = event.target;

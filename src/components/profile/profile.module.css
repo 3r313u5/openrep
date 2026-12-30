@@ -13,6 +13,7 @@
   max-width: 46rem;
 }
 .root [hidden] {display: none}
+.root :global(.theme-btn) { scroll-margin-block: 8px; }
 .stack, .panel, .tiles, .list {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

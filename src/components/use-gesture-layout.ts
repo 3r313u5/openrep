@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, useRef, useState, type PointerEventHandler } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type KeyboardEventHandler, type PointerEvent as ReactPointerEvent, type PointerEventHandler } from "react";
 
 function control(target: EventTarget | null) {
   return target instanceof Element
@@ -8,7 +8,57 @@ function control(target: EventTarget | null) {
     : null;
 }
 
-type Press = { origin: Element | null; release: (() => void) | null };
+type Press = { origin: Element | null; writes: boolean; release: (() => void) | null };
+
+// La raíz y el contenedor que aplaza su disposición observan el mismo pointerdown.
+const presses = new WeakMap<PointerEvent, Press>();
+
+function begin(event: ReactPointerEvent<HTMLElement>) {
+  if (!event.isPrimary || event.button !== 0) return null;
+  const origin = control(event.target);
+  if (!origin || !event.currentTarget.contains(origin)) return null;
+  const existing = presses.get(event.nativeEvent);
+  if (existing) return existing;
+  const press: Press = { origin, writes: origin.hasAttribute("data-requires-write"), release: null };
+  presses.set(event.nativeEvent, press);
+  follow(press, event.pointerId, event.pointerType);
+  return press;
+}
+
+// La visita puede terminar con el dedo aún apoyado. Una vez invalidado el origen,
+// solo queda descartar los eventos de compatibilidad de esa misma pulsación.
+export function useGestureScope() {
+  const current = useRef<Press | null>(null);
+  const space = useRef<"down" | "cancelled" | null>(null);
+  const leave = useCallback(() => {
+    if (current.current) current.current.origin = null;
+    if (space.current) space.current = "cancelled";
+  }, []);
+  const revokeWrite = useCallback(() => {
+    if (current.current?.writes) current.current.origin = null;
+    if (space.current) space.current = "cancelled";
+  }, []);
+  const onPointerDownCapture: PointerEventHandler<HTMLElement> = event => {
+    if (event.isPrimary && event.button === 0) current.current = begin(event);
+  };
+  // Espacio activa el botón al soltar. Cancelar su acción nativa antes del clic
+  // conserva Intro, las activaciones sin puntero y el siguiente gesto válido.
+  const onKeyDownCapture: KeyboardEventHandler<HTMLElement> = event => {
+    if (event.key !== " " || event.repeat) return;
+    const origin = control(event.target);
+    space.current = origin?.hasAttribute("data-requires-write")
+      ? origin.matches(":disabled, [aria-disabled=true]") ? "cancelled" : "down"
+      : null;
+  };
+  const onKeyUpCapture: KeyboardEventHandler<HTMLElement> = event => {
+    if (event.key !== " ") return;
+    if (space.current === "cancelled" && control(event.target)?.hasAttribute("data-requires-write")) {
+      event.preventDefault();
+    }
+    space.current = null;
+  };
+  return { leave, revokeWrite, onPointerDownCapture, onKeyDownCapture, onKeyUpCapture };
+}
 
 // Una microtarea de captura puede ejecutarse antes del burbujeo del evento nativo.
 function afterDispatch(run: () => void) {
@@ -107,20 +157,15 @@ export function useGestureLayout() {
   }, []);
 
   const onPointerDownCapture: PointerEventHandler<HTMLElement> = event => {
-    if (!event.isPrimary || event.button !== 0) return;
-    const origin = control(event.target);
-    if (!origin || !event.currentTarget.contains(origin)) return;
+    const press = begin(event);
+    if (!press) return;
     setHeld(true);
-    const press: Press = {
-      origin,
-      release() {
-        if (current.current !== press) return;
-        current.current = null;
-        setHeld(false);
-      },
+    press.release = () => {
+      if (current.current !== press) return;
+      current.current = null;
+      setHeld(false);
     };
     current.current = press;
-    follow(press, event.pointerId, event.pointerType);
   };
 
   return { held, onPointerDownCapture };
