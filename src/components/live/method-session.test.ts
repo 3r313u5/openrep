@@ -48,7 +48,9 @@ test("la práctica rota por variante y espera a la última serie realizada aunqu
 });
 
 const operation: Operation = { opId: "one", resourceId: id, rev: 1, state: "uncertain", kind: "POST /closures", canRetry: true };
+const initialRevisions = { agendaRevision: 0, activityRevision: 0 };
 const state: MethodState = {
+  ...initialRevisions,
   status: "ready", guest: false, writable: true, readable: true, active: null, summaries: [], pending: [operation],
   preferences: { practice: false, achievements: true, challenges: true },
 };
