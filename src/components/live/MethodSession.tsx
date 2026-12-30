@@ -16,7 +16,8 @@ import { answer, PracticePrompt, usePractice } from "./MethodPractice";
 import { MethodRest } from "./MethodRest";
 import { MethodReview } from "./MethodReview";
 import {
-  closureDestination, comparisonText, editText, exerciseName, fieldText, figuresText, lastRegistered, numberText, validateFields,
+  closureDestination, comparisonText, editText, exerciseName, fieldText, figuresText, lastRegistered, numberText, positionLabel,
+  progressText, validateFields,
   type Back, type Destination, type Field,
 } from "./method-session";
 import { conflictWarning, memoryWarning, useMethodDraft, useVisit } from "./use-method-draft";
@@ -71,10 +72,10 @@ function SessionVisit({ pendingOpId, bindBack, onPending, onSummary }: Props) {
   const active = state.active ?? closing;
   return (
     <div className="ms-session" {...gestures}>
-      {active ? <Active key={active.draft.start.sessionId} initial={active} bindBack={bindBack}
+      {pendingOpId !== null ? <MethodPending key={pendingOpId} opId={pendingOpId} bindBack={bindBack} onSummary={onSummary} /> :
+        active ? <Active key={active.draft.start.sessionId} initial={active} bindBack={bindBack}
         onPending={onPending} onSummary={onSummary} hold={setClosing} /> :
         state.status === "blocked" ? <button type="button" onClick={() => client.refresh()}>Reintentar lectura</button> :
-        pendingOpId ? <MethodPending key={pendingOpId} opId={pendingOpId} bindBack={bindBack} onSummary={onSummary} /> :
         <button type="button" onClick={() => go("Hoy")}>Volver a Hoy</button>}
     </div>
   );
@@ -224,9 +225,9 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
     const id = row.positionId;
     setNotice("");
     proceed([{ type: "register", id, rirVisible: showRir }], updated => {
-      ready(`Serie ${row.ordinal} registrada`);
+      ready(`${positionLabel(row)} registrada`);
       setPractice(practiceAfter(updated, id) ?? null);
-    }, `Serie ${row.ordinal} sin guardar. Tus valores siguen aquí`);
+    }, `${positionLabel(row)} sin guardar. Tus valores siguen aquí`);
   }
 
   function undo() {
@@ -234,7 +235,7 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
     const adjusted = row && row.positionId !== last.positionId && row.adjustment;
     apply([{ type: "undo", id: last.positionId }], () => {
       setPractice(null);
-      ready(`Serie ${last.ordinal} deshecha` + (adjusted ? `. Tu ajuste de la serie ${row.ordinal} se conserva` : ""));
+      ready(`${positionLabel(last)} deshecha` + (adjusted ? `. Tu ajuste de la ${positionLabel(row, true)} se conserva` : ""));
       focus(last.variant === row?.variant ? "[data-main]" : "[data-exercise]");
     });
   }
@@ -246,7 +247,7 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
       positions.find(p => p.state === "pending" && p.positionId !== id);
     const change: Edit = action === "postpone" ? { type: action, id } : { type: "state", id, state: action };
     proceed(to ? [change, select(to)] : [change], () => {
-      ready(`Serie ${row.ordinal} ${action === "postpone" ? "pospuesta" : action === "removed" ? "quitada" : "omitida"}`);
+      ready(`${positionLabel(row)} ${action === "postpone" ? "pospuesta" : action === "removed" ? "quitada" : "omitida"}`);
       if (action !== "postpone") focus("[data-recover]", id);
       else focus("[data-exercise]");
     });
@@ -294,10 +295,9 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
   }
 
   const action = !row ? "Añadir ejercicio" : available ?
-    `Registrar serie ${row.ordinal}${row.unit === "seconds" ? " · " + (fieldText(row, "seconds") || "—") + " s" : ""}` :
+    `Registrar ${positionLabel(row, true)}${row.unit === "seconds" ? " · " + (fieldText(row, "seconds") || "—") + " s" : ""}` :
     following ? `Siguiente: ${exerciseName(following).toLocaleLowerCase("es")}` : "Terminar sesión";
   const other = !!last && last.variant !== row?.variant;
-  const registered = positions.filter(p => p.done).length;
   const recover = positions.filter(p => p.state === "skipped" || p.state === "removed");
   const modalTitle = typeof layer === "object" && layer ? layer.edit.done ? "Corregir serie" : "Editar propuesta" :
     layer && ({ options: "Opciones", guide: title, discard: "¿Descartar sesión?", add: "Añadir ejercicio",
@@ -315,7 +315,7 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
         <section className="ms-stack ms-review">
           <h2 ref={comparisonTitle} tabIndex={-1}>{sameSelection ? "Otra pantalla actualizó la sesión" : "Comparar versiones"}</h2>
           {!sameSelection && row && <>
-            <p>{exerciseName(row)} · Serie {row.ordinal}</p>
+            <p>{exerciseName(row)} · {positionLabel(row)}</p>
             <p>En esta pantalla · {comparisonText(row)}</p>
             <p>En el navegador · {selectedNow ? comparisonText(selectedNow) : "Sin esta serie"}</p>
           </>}
@@ -336,7 +336,7 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
             setPractice(null);
             editor.type({ adjustment: row.adjustment, selection });
             focus(selection.field ? `[data-field="${selection.field}"]` : "[data-main]");
-          }}>Conservar mi ajuste de la serie {row.ordinal}</button>}
+          }}>Conservar mi ajuste de la {positionLabel(row, true)}</button>}
         </section>
       )}
       <div hidden={comparing}>
@@ -350,14 +350,12 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
           </div>
           <h2 tabIndex={-1} data-exercise>{title}</h2>
           {row && <>
-            <p className="ms-count">Serie {row.ordinal} de {positions.length}
-              {row.kind === "warmup" ? " · Aproximación" : row.origin === "extra" ? " · Extra" : ""}
-              {" · "}{registered} {registered === 1 ? "hecha" : "hechas"}</p>
+            <p className="ms-count">{progressText(draft, row)}</p>
             <ol className="ms-strip" aria-label="Series del ejercicio">
               {group.map(p => <li key={p.positionId}>
                 <button type="button" data-position={p.positionId}
                   aria-current={p.positionId === row.positionId && available ? "step" : undefined}
-                  aria-label={`Serie ${p.ordinal} · ${p.done ? "Hecha" : p.state === "skipped" ? "Omitida" :
+                  aria-label={`${positionLabel(p)} · ${p.done ? "Hecha" : p.state === "skipped" ? "Omitida" :
                     p.state === "removed" ? "Quitada" : p.positionId === row.positionId ? "Actual" : "Pendiente"} · ${editText(p) || figuresText(p)}`}
                   onClick={() => p.done ? show({ edit: p }) : jump(p)}>
                   {p.done ? "✓ " : p.state === "skipped" || p.state === "removed" ? "× " : ""}{p.ordinal}
@@ -380,7 +378,7 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
                   }
                   editor.type({ adjustment, selection });
                 }} /> :
-                row.done ? <fieldset disabled aria-label={`Serie ${row.ordinal} hecha`}>
+                row.done ? <fieldset disabled aria-label={`${positionLabel(row)} hecha`}>
                   <MethodFields row={{ ...row, proposal: row.done, adjustment: { rir: numberText(row.done.rir) } }}
                     rir={showRir} busy onChange={() => {}} />
                 </fieldset> : <p>Sin series pendientes en este ejercicio</p>}
@@ -400,7 +398,7 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
             <button type="button" className="ms-options" onClick={() => show("options")}>Opciones</button>
           </div>
           {recover.map(p => <button type="button" key={p.positionId} data-position={p.positionId} data-recover
-            onClick={() => jump(p)}>Recuperar serie {p.ordinal} · {exerciseName(p)} · {p.state === "skipped" ? "Omitida" : "Quitada"}</button>)}
+            onClick={() => jump(p)}>Recuperar {positionLabel(p, true)} · {exerciseName(p)} · {p.state === "skipped" ? "Omitida" : "Quitada"}</button>)}
         </section>}
       </div>
       {layer && modalTitle && <Sheet key={modalTitle} title={modalTitle} bindBack={bindBack}
@@ -413,7 +411,7 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
         {layer === "guide" && <MethodGuide row={row} />}
         {layer === "switch" && positions.map(p =>
           <button type="button" key={p.positionId} onClick={() => p.done ? show({ edit: p }) : jump(p)}>
-            {exerciseName(p)} · Serie {p.ordinal} · {p.done ? "Hecha" : p.state === "skipped" || p.state === "removed" ?
+            {exerciseName(p)} · {positionLabel(p)} · {p.done ? "Hecha" : p.state === "skipped" || p.state === "removed" ?
               "Recuperar" : editText(p) || figuresText(p)}
           </button>)}
         {layer === "progress" && previous && <Progression row={row} previous={previous} onSave={proposal =>
@@ -441,7 +439,7 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
             }
             apply([layer.edit.done ? { type: "correct", id, adjustment, rirVisible: advanced || layer.edit.done.rir !== null }
               : { type: "propose", id, proposal }], () => {
-              ready(`Serie ${layer.edit.ordinal} actualizada`);
+              ready(`${positionLabel(layer.edit)} actualizada`);
               setRetry(false);
             });
           }} />}
@@ -458,13 +456,13 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
           <button type="button" onClick={() => show("add")}>Añadir ejercicio</button>
           {available && <>
             {canAdapt && <button type="button" onClick={() => show("progress")}>Ajustar la propuesta</button>}
-            <button type="button" onClick={() => changeState("postpone")}>Posponer serie {row.ordinal}</button>
+            <button type="button" onClick={() => changeState("postpone")}>Posponer {positionLabel(row, true)}</button>
             {row.adjustment ? <button type="button" onClick={() =>
               apply([{ type: "adjust", id: row.positionId, adjustment: null }], () => ready("Ajustes retirados"))}>
-              Descartar ajustes de la serie {row.ordinal}</button> :
-              <button type="button" onClick={() => show("replace")}>Sustituir serie {row.ordinal}</button>}
-            <button type="button" onClick={() => changeState("skipped")}>Omitir serie {row.ordinal}</button>
-            <button type="button" onClick={() => changeState("removed")}>Quitar serie {row.ordinal}</button>
+              Descartar ajustes de la {positionLabel(row, true)}</button> :
+              <button type="button" onClick={() => show("replace")}>Sustituir {positionLabel(row, true)}</button>}
+            <button type="button" onClick={() => changeState("skipped")}>Omitir {positionLabel(row, true)}</button>
+            <button type="button" onClick={() => changeState("removed")}>Quitar {positionLabel(row, true)}</button>
           </>}
           {row && <PreviousMark row={row} />}
           <button type="button" className="ms-primary" data-intent="review" onClick={startReview}>Terminar sesión</button>

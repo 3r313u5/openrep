@@ -1,6 +1,6 @@
 import type { LoadMode, PositionAdjustment, SessionPosition, SetFigures } from "../../lib/method/contracts.ts";
 import type { MethodState, Operation } from "../../lib/method-client/types.ts";
-import { previewSet, type MethodDraft } from "../../lib/method/session.ts";
+import { previewSet, reviewClosure, type MethodDraft } from "../../lib/method/session.ts";
 import { exerciseById } from "../../lib/training-exercises.ts";
 
 export type Field = keyof SetFigures;
@@ -14,6 +14,34 @@ export const loadLabels: Record<LoadMode, string> = {
 export const exerciseName = (p: SessionPosition) => exerciseById(p.variant)!.name;
 export const numberText = (n?: number | null) => n == null ? "" : String(n).replace(".", ",");
 export const series = (n: number) => n === 1 ? "1 serie" : `${n} series`;
+
+export function positionLabel(row: SessionPosition, lower = false) {
+  const kind = row.kind === "warmup" ? "Aproximación" : "Serie";
+  return `${lower ? kind.toLowerCase() : kind} ${row.ordinal}`;
+}
+
+// El borrador comparte la revisión de Dominio con el cierre. La lista inicial ya excluye las aproximaciones.
+export function reviewWork(draft: MethodDraft) {
+  const review = reviewClosure(draft);
+  const work = review.done.filter(p => p.kind === "work");
+  const planned = draft.start.plannedAtStart?.length;
+  const extra = work.filter(p => p.origin === "extra").length;
+  return { ...review, work, extra, planned, covered: work.length - extra };
+}
+
+export function progressText(draft: MethodDraft, row: SessionPosition) {
+  const { work, planned, covered, extra } = reviewWork(draft);
+  const warmup = row.kind === "warmup";
+  if (!planned) {
+    return `${warmup ? "Aproximación" : "Trabajo"} · ${series(work.length)} ${work.length === 1 ? "hecha" : "hechas"}`;
+  }
+  if (planned === draft.positions.length) {
+    return `Serie ${row.ordinal} de ${planned} · ${covered} ${covered === 1 ? "hecha" : "hechas"}`;
+  }
+  const kind = warmup ? "Aproximación" : row.origin === "extra" ? "Extra" : "Trabajo";
+  const extras = extra ? ` · ${extra} ${extra === 1 ? "extra" : "extras"}` : "";
+  return `${kind} · ${covered} de ${series(planned)} ${planned === 1 ? "hecha" : "hechas"}${extras}`;
+}
 
 // El objetivo de RIR nunca rellena el campo de la persona.
 export function fieldText(row: SessionPosition, field: Field) {
@@ -76,6 +104,14 @@ export function lastRegistered(draft: MethodDraft) {
 
 export function findClosure(state: MethodState, opId: string) {
   return [...state.pending, ...state.summaries].find(op => op.kind === "POST /closures" && op.opId === opId);
+}
+
+export function pendingClosure(state: MethodState, opId: string) {
+  if (!opId || !state.readable || state.status !== "ready") return;
+  const op = state.pending.find(item => item.opId === opId && item.kind === "POST /closures");
+  if (!op?.frozen || op.frozen.start.sessionId !== op.resourceId || op.resourceId === state.active?.draft.start.sessionId ||
+    op.state === "confirmed" || op.state === "local") return;
+  return op;
 }
 
 export function effective(op: Operation) {

@@ -6,7 +6,7 @@ import { validSlot, withinLimits } from "@/lib/method/validation";
 import { proposeNextSet } from "@/lib/method/progression";
 import { type MethodDraft } from "@/lib/method/session";
 import { MethodFields } from "./MethodFields";
-import { exerciseName, figuresText, loadLabels, numberText, validateFields, type Field } from "./method-session";
+import { exerciseName, figuresText, loadLabels, numberText, positionLabel, validateFields, type Field } from "./method-session";
 
 export function SlotEditor({ draft, replace, profile, busy, onSave }: {
   draft: MethodDraft; replace?: SessionPosition; profile: MethodProfile | null; busy: boolean;
@@ -55,7 +55,7 @@ export function SlotEditor({ draft, replace, profile, busy, onSave }: {
 
   return (
     <div className="ms-stack" ref={form}>
-      {replace && <p>Solo cambia la serie {replace.ordinal} de {exerciseName(replace)}.</p>}
+      {replace && <p>Solo cambia la {positionLabel(replace, true)} de {exerciseName(replace)}.</p>}
       <label>Ejercicio
         <select name="variant" value={variant} onChange={event => {
           const next = exerciseById(event.target.value);
@@ -121,7 +121,7 @@ export function EditFigures({ row, busy, advanced, onSave, observed, onKeep }: {
   }
   return (
     <div className="ms-stack" ref={fields}>
-      <p>{exerciseName(row)} · Serie {row.ordinal}</p>
+      <p>{exerciseName(row)} · {positionLabel(row)}</p>
       {observed ? <>
         <h3 ref={compare} tabIndex={-1}>Comparar versiones</h3>
         <p>En el navegador · {figuresText(observed)}</p>
@@ -151,7 +151,7 @@ export function Progression({ row, previous, onSave }: {
   }) : null;
   return (
     <div className="ms-stack">
-      <p>Serie {previous.ordinal} · {figuresText(previous)}</p>
+      <p>{positionLabel(previous)} · {figuresText(previous)}</p>
       <label>Paso disponible en kg · {loadLabels[row.loadMode]}
         <input inputMode="decimal" value={step} onChange={e => setStep(e.target.value)} />
       </label>
