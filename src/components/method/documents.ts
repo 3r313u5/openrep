@@ -5,7 +5,7 @@ import { acceptDraft, answered, restoreVersion, type PersonalTiming } from "@/li
 import { applyPlanReview, buildPlanReview } from "@/lib/method/review";
 import { asDraft, firstPlan, restrictions, sameData, validAgenda } from "./model";
 import type { Comparison } from "./Review";
-import { changed, Problem, type Visit } from "./ui";
+import { AgendaProblem, changed, Problem, type Visit } from "./ui";
 
 export type Documents = {
   current: CurrentPlan;
@@ -22,7 +22,7 @@ export async function loadDocuments({ records, read, check, readPlan, revision }
     readPlan(), read(records.interview()), read(records.profile()),
   ]);
   check();
-  if (!validAgenda(current)) throw new Problem("No se ha podido comprobar la agenda. Vuelve a leer.");
+  if (!validAgenda(current)) throw new AgendaProblem();
   const drafts = new Map<string, ResourceRead<PlanDraft>>();
   const ids = current.data ? [current.data.plan.planId] : Object.values(firstPlan);
   await Promise.all(ids.map(async id => {
@@ -43,7 +43,7 @@ export async function loadDocuments({ records, read, check, readPlan, revision }
       cursor = page.nextCursor ?? undefined;
     } while (cursor);
   }
-  if (revision() !== agendaRevision) throw changed();
+  if (revision() !== agendaRevision) throw new AgendaProblem({ ok: false, reason: "stale" });
   return { current, profile, interview, drafts, references, agendaRevision };
 }
 
@@ -113,9 +113,11 @@ function checkContent(docs: Documents, draft: PlanDraft, timing: PersonalTiming)
   const answers = restrictions(docs.interview.data?.answers ?? {}, docs.profile.data);
   const conflict = scheduleConflict(normalizePlanSchedule(draft, docs.current.data));
   if (conflict) throw new Problem(conflict + " Corrige el día antes de continuar.");
-  if (!acceptDraft(draft, docs.current.data ?? 0, new Date().toISOString(), { answers, timing })) {
+  const expected = acceptDraft(draft, docs.current.data ?? 0, new Date().toISOString(), { answers, timing });
+  if (!expected) {
     throw new Problem("Revisa el tiempo, el material y las series de trabajo de la rutina.");
   }
+  return expected;
 }
 
 // Solo identifica el fallo de la orden, nunca el guardado previo ni la lectura posterior.
@@ -123,7 +125,7 @@ export class ActivationFailure extends Problem {}
 
 export async function accept(v: Visit, docs: Documents, draft: PlanDraft, timing: PersonalTiming, renew?: true) {
   if (renew && !draft.baseVersion) throw changed();
-  checkContent(docs, draft, timing);
+  const expected = checkContent(docs, draft, timing);
   const saved = await verifyBase(v, docs, draft);
   v.check(true);
   if (!sameData(saved.data, draft) || !saved.rev) throw changed();
@@ -140,7 +142,7 @@ export async function accept(v: Visit, docs: Documents, draft: PlanDraft, timing
   const current = await v.readPlan();
   v.check();
   if (current.rev !== docs.current.rev + 1 || !validAgenda(current) || current.data?.plan.planId !== draft.planId ||
-    current.data.plan.version !== draft.baseVersion + 1) throw changed();
+    !sameData(asDraft(current.data), asDraft(expected))) throw changed();
   return { ...docs, current, agendaRevision: v.revision() };
 }
 

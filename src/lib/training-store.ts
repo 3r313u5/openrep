@@ -28,6 +28,8 @@ export interface TrainingState {
   offline: boolean;
   pending: boolean;
   conflict: boolean;
+  /** Se ha leído el servidor sin superponer las ediciones suspendidas. */
+  readOnly?: boolean;
 }
 
 export const INITIAL_STATE: TrainingState = Object.freeze({
@@ -48,11 +50,11 @@ export interface TrainingStore {
   getSnapshot(): TrainingState;
   getServerSnapshot(): TrainingState;
   /** Sustituye una semana y, si no hay bloqueo, la guarda. */
-  setWeek(weekKey: string, week: WeekData): Promise<boolean>;
+  setWeek(weekKey: string, week: WeekData, visiting?: () => boolean): Promise<boolean>;
   /** La persona acepta sustituir los datos dañados por lo que hay en pantalla. */
   confirmOverwrite(): Promise<void>;
   /** Vuelve a leer el repositorio (por ejemplo, tras un fallo de conexión). */
-  reload(): Promise<void>;
+  reload(visiting?: () => boolean): Promise<void>;
   refresh(): Promise<void>;
 }
 
@@ -68,7 +70,7 @@ export async function exclusive<T>(resource: string, operation: () => Promise<T>
 }
 
 type Edit = { base?: WeekData; value: WeekData };
-type Access = { scope: string; current: () => boolean };
+type Access = { scope: string; current: () => boolean; editable?: () => boolean; verifyEdit?: () => Promise<boolean> };
 const suspended = new Map<string, Map<string, Edit>>();
 const same = (left?: WeekData, right?: WeekData) =>
   JSON.stringify(left && normalizeWeek(left)) === JSON.stringify(right && normalizeWeek(right));
@@ -92,6 +94,7 @@ export function createTrainingStore(
   };
 
   const current = () => !access || access.current();
+  const editable = () => current() && (access?.editable?.() ?? true);
   const remember = () => {
     if (!access) return;
     if (dirty.size) suspended.set(access.scope, dirty);
@@ -102,9 +105,9 @@ export function createTrainingStore(
   });
 
   // Una cola por visita. Una petición en vuelo nunca retira ediciones de la siguiente visita.
-  function enqueue(save: boolean, overwrite = false) {
+  function enqueue(save: boolean, overwrite = false, visiting?: () => boolean) {
     const visit = generation;
-    const valid = () => visit === generation && current();
+    const valid = () => visit === generation && current() && (!save || (editable() && (!visiting || visiting())));
     async function run() {
       if (!valid()) return;
       const before = watchLocalStorage && access ? window.localStorage.getItem(STORAGE_KEY) : null;
@@ -112,6 +115,12 @@ export function createTrainingStore(
       if (!valid()) return;
       if (loaded.unavailable || (loaded.empty && loaded.warning)) {
         emit({ ...state, ready: state.ready || watchLocalStorage, warning: loaded.warning, offline: true, save: dirty.size ? "failed" : state.save });
+        return;
+      }
+      if (!editable()) {
+        // Nunca proyectar una edición suspendida del modo anterior como lectura de cuenta.
+        emit({ ...state, ready: true, weeks: loaded.weeks, offline: false, conflict: false, readOnly: true,
+          warning: loaded.warning, blocked: loaded.corrupt, save: dirty.size ? "failed" : "idle" });
         return;
       }
 
@@ -130,7 +139,7 @@ export function createTrainingStore(
       original = before;
       const weeks = withDirty(loaded.weeks);
       const next: TrainingState = {
-        ...state, ready: true, weeks, warning: loaded.warning, blocked: loaded.corrupt,
+        ...state, ready: true, weeks, warning: loaded.warning, blocked: loaded.corrupt, readOnly: false,
         firstVisit: loaded.empty && !dirty.size, migrated: loaded.migrated, offline: false, conflict: false,
       };
       if ((!save && access) || (!dirty.size && !overwrite) || (loaded.corrupt && !overwrite)) {
@@ -138,7 +147,9 @@ export function createTrainingStore(
         return;
       }
       const sent = new Map(dirty);
-      const result = await repository.save(weeks, { dirtyWeeks: [...sent.keys()], overwrite });
+      if (!valid()) return;
+      const options = { dirtyWeeks: [...sent.keys()], overwrite, current: valid };
+      const result = await repository.save(weeks, options);
       if (!valid()) return;
       if (result.ok) {
         for (const [key, edit] of sent) {
@@ -169,7 +180,7 @@ export function createTrainingStore(
     if (watchLocalStorage && (key === STORAGE_KEY || key === null)) void enqueue(false);
   };
   const onOnline = () => {
-    if (!state.conflict && (state.offline || dirty.size)) void enqueue(dirty.size > 0);
+    if (!state.conflict && (state.offline || dirty.size)) void enqueue(watchLocalStorage && dirty.size > 0);
   };
   return {
     subscribe(listener) {
@@ -191,17 +202,26 @@ export function createTrainingStore(
     },
     getSnapshot: () => state,
     getServerSnapshot: () => INITIAL_STATE,
-    async setWeek(key, value) {
-      if (!state.ready || (access && state.offline) || state.conflict || !current() || !listeners.size) return false;
+    async setWeek(key, value, visiting) {
+      const before = state;
+      const visit = generation;
+      const valid = () => visit === generation && editable() && (!visiting || visiting()) && listeners.size > 0;
+      if (!state.ready || (access && state.offline) || state.conflict || !valid()) return false;
+      if (access?.verifyEdit && (!await access.verifyEdit() || !valid() || state !== before)) return false;
       const prior = dirty.get(key);
       dirty.set(key, { base: prior ? prior.base : state.weeks[key], value });
       remember();
       emit({ ...state, weeks: { ...state.weeks, [key]: value }, firstVisit: false, save: "idle" });
-      if (!state.blocked) await enqueue(true);
-      return current() && !dirty.has(key);
+      if (!state.blocked) await enqueue(true, false, visiting);
+      return valid() && !dirty.has(key);
     },
     confirmOverwrite: () => state.ready && state.blocked ? enqueue(true, true) : Promise.resolve(),
     refresh: () => enqueue(false),
-    reload: () => enqueue(dirty.size > 0 && !state.conflict),
+    async reload(visiting) {
+      if (!editable() || !dirty.size || state.conflict) return enqueue(false);
+      const visit = generation;
+      if (access?.verifyEdit && (!await access.verifyEdit() || visit !== generation)) return;
+      return enqueue(true, false, visiting);
+    },
   };
 }

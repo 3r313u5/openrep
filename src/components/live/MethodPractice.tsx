@@ -57,8 +57,8 @@ export function usePractice(active: ActiveSession) {
   };
 }
 
-export function PracticePrompt({ row, onShow, onAnswer }: {
-  row: SessionPosition; onShow: () => void; onAnswer: (choice: Choice) => void;
+export function PracticePrompt({ row, label, onShow, onAnswer }: {
+  row: SessionPosition; label: string; onShow: () => void; onAnswer: (choice: Choice) => void;
 }) {
   const presented = useRef(false);
   useLayoutEffect(() => {
@@ -67,11 +67,18 @@ export function PracticePrompt({ row, onShow, onAnswer }: {
       onShow();
     }
   }, [onShow]);
+  return <PracticeLayout row={row} label={label} onAnswer={onAnswer} />;
+}
+
+// Sin onAnswer solo reserva el tamaño que necesita la pregunta con esta letra y este ancho.
+export function PracticeLayout({ row, label, onAnswer }: {
+  row: SessionPosition; label: string; onAnswer?: (choice: Choice) => void;
+}) {
   return (
-    <div className="ms-practice">
-      <p>{exerciseName(row)} · Serie {row.ordinal} · ¿Cuántas repeticiones más podrías haber hecho?</p>
+    <div className="ms-practice" inert={!onAnswer}>
+      <p>{exerciseName(row)} · {label} · ¿Cuántas repeticiones más podrías haber hecho?</p>
       {([0, 1, 2, 3, 4, "unknown", "skipped"] as const).map(value =>
-        <button type="button" key={value} onClick={() => onAnswer(value)}>
+        <button type="button" key={value} disabled={!onAnswer} onClick={() => onAnswer?.(value)}>
           {value === "unknown" ? "No lo sé" : value === "skipped" ? "Omitir" : value === 4 ? "4 o más" : value}
         </button>)}
     </div>

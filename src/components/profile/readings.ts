@@ -1,4 +1,5 @@
-import type { LoadMode, SessionPointer, SessionRead, SetFigures, StrengthReference, Measure } from "../../lib/method/contracts.ts";
+import type { EffectiveSession, LoadMode, SessionPointer, SessionPosition, SessionRead, SessionTotals, SetFigures, StrengthReference, Measure } from "../../lib/method/contracts.ts";
+import { sessionPositionLabel } from "../live/position-labels.ts";
 import type { CurrentPlan, MethodRecords, MethodState, Operation, Page, Task } from "../../lib/method-client/types.ts";
 import { latestSessions } from "../../lib/method/history.ts";
 import { sessionTotals, volumeDisplay, type MuscleMap } from "../../lib/method/metrics.ts";
@@ -27,10 +28,34 @@ export function figuresText(f: SetFigures) {
   const reps = f.reps === null ? "" : number(f.reps) + (kg ? "" : " repeticiones");
   return [kg, reps].filter(Boolean).join(" × ") || "Sin datos";
 }
-export function seriesText(t: ReturnType<typeof sessionTotals>) {
+export function seriesText(t: SessionTotals, work = false) {
   const count = t.compliance ? t.compliance.done + " de " + t.compliance.planned : String(t.workSets);
-  return count + (!t.compliance && t.workSets === 1 ? " serie" : " series") +
+  return count + ((t.compliance?.planned ?? t.workSets) === 1 ? " serie" : " series") + (work ? " de trabajo" : "") +
     (t.workSeconds ? " · " + number(t.workSeconds) + " s de trabajo" : "");
+}
+
+export function positionName(session: EffectiveSession, row: SessionPosition) {
+  const label = session.provenance === "method" && sessionPositionLabel(session.closure.positions, row.positionId);
+  return label || (row.kind === "warmup" ? "Aproximación" : "Serie");
+}
+
+export function breakdown(session: EffectiveSession, totals: SessionTotals) {
+  const warmups = session.closure.positions.filter(row => row.kind === "warmup");
+  const done = warmups.filter(row => row.done).length;
+  const lines = [seriesText(totals, !!warmups.length)];
+  if (warmups.length) lines.push(done + (done === 1 ? " aproximación hecha" : " aproximaciones hechas"));
+  if (totals.compliance && totals.extras) lines.push(totals.extras + (totals.extras === 1 ? " serie extra" : " series extra"));
+  const onlyWarmups = done > 0 && !totals.workSets;
+  // El modo persistido describe solo trabajo. Una aproximación también es una ejecución.
+  if (!totals.workSets && !done) lines.push("Cierre vacío");
+  return {lines, onlyWarmups};
+}
+
+export function completionText({compliance}: SessionTotals) {
+  if (!compliance?.planned) return "";
+  const {done, planned} = compliance;
+  const rounded = Math.round(done / planned * 100);
+  return done < planned && rounded === 100 ? "Más del 99 %" : rounded + " %";
 }
 export function totalText(t: ReturnType<typeof sessionTotals>) {
   return t.workSets && t.tonnageKg !== null ? number(t.tonnageKg) + " kg" : null;
@@ -103,6 +128,10 @@ export class Observed {
   private entries = new Map<string, number>();
   private deleted = new Set<string>();
 
+  voided(sessionId: string) {
+    return this.sessions.get(sessionId)?.state === "voided";
+  }
+
   observe({sessionId, rev, state}: SessionPointer) {
     const old = this.sessions.get(sessionId);
     if (!old || rev >= old.rev) this.sessions.set(sessionId, {
@@ -127,10 +156,14 @@ export class Observed {
   }
 
   document(key: string, rev: number, deleted: boolean) {
-    if (deleted && rev > 0) this.deleted.add(key);
     if (!Number.isSafeInteger(rev) || rev <= 0 || rev < (this.entries.get(key) ?? 0) ||
       (!deleted && this.deleted.has(key))) throw new Error();
+    if (deleted) this.deleted.add(key);
     this.entries.set(key, rev);
+  }
+
+  removed(key: string) {
+    return this.deleted.has(key);
   }
 
   async detail(records: MethodRecords, measure: boolean, id: string, valid: () => boolean) {

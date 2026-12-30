@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import type { SessionPosition } from "@/lib/method/contracts";
 import { elapsedSeconds, restSeconds, type MethodDraft } from "@/lib/method/session";
 import { formatClock } from "./rest-clock";
-import { exerciseName } from "./method-session";
+import { exerciseName, positionLabel } from "./method-session";
 import { useClock } from "./use-clock";
 
 export function MethodRest({ draft, last, other, open, onUndo, onExtend, onFinish }: {
@@ -33,8 +33,8 @@ export function MethodRest({ draft, last, other, open, onUndo, onExtend, onFinis
       </span>}
       {timed && <button type="button" data-extend onClick={onExtend}>+15 s</button>}
       {last && <button type="button" className="ms-undo" onClick={onUndo}
-        aria-label={`Deshacer serie ${last.ordinal} · ${exerciseName(last)}`}>
-        Deshacer serie {last.ordinal}
+        aria-label={`Deshacer ${positionLabel(draft.positions, last, true)} · ${exerciseName(last)}`}>
+        Deshacer {positionLabel(draft.positions, last, true)}
         {other && <span>{exerciseName(last)}</span>}
       </button>}
     </div>

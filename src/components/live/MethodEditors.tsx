@@ -6,7 +6,7 @@ import { validSlot, withinLimits } from "@/lib/method/validation";
 import { proposeNextSet } from "@/lib/method/progression";
 import { type MethodDraft } from "@/lib/method/session";
 import { MethodFields } from "./MethodFields";
-import { exerciseName, figuresText, loadLabels, numberText, validateFields, type Field } from "./method-session";
+import { exerciseName, figuresText, loadLabels, numberText, positionLabel, showEffort, validateFields, type Field } from "./method-session";
 
 export function SlotEditor({ draft, replace, profile, busy, onSave }: {
   draft: MethodDraft; replace?: SessionPosition; profile: MethodProfile | null; busy: boolean;
@@ -55,7 +55,7 @@ export function SlotEditor({ draft, replace, profile, busy, onSave }: {
 
   return (
     <div className="ms-stack" ref={form}>
-      {replace && <p>Solo cambia la serie {replace.ordinal} de {exerciseName(replace)}.</p>}
+      {replace && <p>Solo cambia la {positionLabel(draft.positions, replace, true)} de {exerciseName(replace)}.</p>}
       <label>Ejercicio
         <select name="variant" value={variant} onChange={event => {
           const next = exerciseById(event.target.value);
@@ -92,9 +92,9 @@ export function SlotEditor({ draft, replace, profile, busy, onSave }: {
   );
 }
 
-export function EditFigures({ row, busy, advanced, onSave, observed, onKeep }: {
-  row: SessionPosition; busy: boolean; advanced: boolean;
-  observed?: SessionPosition; onKeep: () => void;
+export function EditFigures({ row, label, busy, advanced, onSave, observed, onKeep, onNotice }: {
+  row: SessionPosition; label: string; busy: boolean; advanced: boolean;
+  observed?: SessionPosition; onKeep: () => void; onNotice: (text: string) => void;
   onSave: (values: SetFigures, edit: PositionAdjustment) => void;
 }) {
   const fields = useRef<HTMLDivElement>(null);
@@ -108,7 +108,7 @@ export function EditFigures({ row, busy, advanced, onSave, observed, onKeep }: {
       ...(row.done ? { rir: numberText(row.done.rir) } : {}) };
   });
   const [edit, setEdit] = useState(original);
-  const visible = Boolean(row.done && (advanced || row.done.rir !== null));
+  const visible = !!row.done && showEffort(row, advanced);
   function save() {
     const result = validateFields(row, visible, edit);
     if (!result.values) {
@@ -121,7 +121,7 @@ export function EditFigures({ row, busy, advanced, onSave, observed, onKeep }: {
   }
   return (
     <div className="ms-stack" ref={fields}>
-      <p>{exerciseName(row)} · Serie {row.ordinal}</p>
+      <p>{exerciseName(row)} · {label}</p>
       {observed ? <>
         <h3 ref={compare} tabIndex={-1}>Comparar versiones</h3>
         <p>En el navegador · {figuresText(observed)}</p>
@@ -129,7 +129,12 @@ export function EditFigures({ row, busy, advanced, onSave, observed, onKeep }: {
       </> : row.done ? <p>Se conservan la hora de registro y el descanso.</p> :
         <p>Propuesta · {figuresText(row)}</p>}
       <MethodFields row={{ ...row, adjustment: edit }} rir={visible} busy={busy} error={error}
-        onChange={value => { if (value !== edit) { setEdit(value ?? {}); setError(null); } }} />
+        onChange={(value, _, cleared) => {
+          if (value === edit) return;
+          setEdit(value ?? {});
+          setError(null);
+          onNotice(cleared ? "RIR sin dato" : "");
+        }} />
       {observed ? <>
         <button type="button" data-intent="keep" onClick={onKeep}>Conservar valores del navegador</button>
         {row.done && observed.done && row.unit === observed.unit && row.variant === observed.variant &&
@@ -139,8 +144,8 @@ export function EditFigures({ row, busy, advanced, onSave, observed, onKeep }: {
   );
 }
 
-export function Progression({ row, previous, onSave }: {
-  row: SessionPosition; previous: SessionPosition; onSave: (values: SetFigures) => void;
+export function Progression({ positions, row, previous, onSave }: {
+  positions: MethodDraft["positions"]; row: SessionPosition; previous: SessionPosition; onSave: (values: SetFigures) => void;
 }) {
   const [step, setStep] = useState("");
   const [technique, setTechnique] = useState(false);
@@ -151,14 +156,14 @@ export function Progression({ row, previous, onSave }: {
   }) : null;
   return (
     <div className="ms-stack">
-      <p>Serie {previous.ordinal} · {figuresText(previous)}</p>
+      <p>{exerciseName(previous)} · {positionLabel(positions, previous)} · {figuresText(previous)}</p>
       <label>Paso disponible en kg · {loadLabels[row.loadMode]}
         <input inputMode="decimal" value={step} onChange={e => setStep(e.target.value)} />
       </label>
       <label><input type="checkbox" checked={technique} onChange={e => setTechnique(e.target.checked)} /> Mantuve la técnica</label>
       {proposal ? <>
         <p>{proposal.message}</p><p>{figuresText(row, proposal.values)}</p>
-        <button type="button" className="ms-primary" onClick={() => onSave(proposal.values)}>Usar en la serie {row.ordinal}</button>
+        <button type="button" className="ms-primary" onClick={() => onSave(proposal.values)}>Usar en la {positionLabel(positions, row, true)}</button>
       </> : step && technique && <p>No hay un ajuste compatible con estos datos.</p>}
     </div>
   );

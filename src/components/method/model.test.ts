@@ -4,7 +4,7 @@ import type { Interview, PlanDay, PlanSlot } from "../../lib/method/contracts.ts
 import { acceptDraft, blankDay, copyDay, editDay, editSlot, manualPlan } from "../../lib/method/plan.ts";
 import { applyPlanReview, buildPlanReview } from "../../lib/method/review.ts";
 import type { CurrentPlan } from "../../lib/method-client/types.ts";
-import { asDraft, budgetText, changeIntent, groups, homeAgenda, moveBlock, priorSteps, restrictions, sameData, validAgenda } from "./model.ts";
+import { asDraft, budgetText, changeCaption, changeIntent, formatDate, groups, homeAgenda, moveBlock, positionName, priorSteps, restrictions, sameData, setCounts, validAgenda } from "./model.ts";
 
 const time = { declaredMinutes: 60, changingRoomMinutes: 15 };
 const at = "2027-01-01T10:00:00Z";
@@ -121,9 +121,55 @@ test("Hoy · las mismas sugerencias distinguen frecuencia uno y repetición sin 
     };
     const saturday = homeAgenda(read, "2027-01-02");
     assert.equal(saturday.repeat, frequency === null);
+    assert.equal(saturday.repeated, false);
     assert.equal(saturday.due?.occurrence.occurrenceId, frequency === null ? "siguiente" : undefined);
     assert.equal(homeAgenda(read, "2027-01-09").due?.occurrence.occurrenceId, "siguiente");
     assert.equal(homeAgenda(read, "2027-01-29").review, true);
     assert.equal(asDraft(data).weeklyFrequency, frequency);
+    for (const status of ["incomplete", "completed", "voided"] as const) {
+      const after: CurrentPlan = {
+        ...read, occurrences: [...read.occurrences, { occurrenceId: "anterior", dayId: day.dayId,
+          plan: data.plan, date: "2027-01-01" }],
+        agenda: { ...read.agenda!, states: [{ occurrenceId: "anterior", status }, ...read.agenda!.states] },
+      };
+      assert.ok(validAgenda(after));
+      const result = homeAgenda(after, "2027-01-02");
+      assert.equal(result.repeated, status === "completed" && frequency === null);
+      assert.equal(result.due?.occurrence.occurrenceId, frequency === null ? "siguiente" : undefined);
+      const pending: CurrentPlan = { ...after, reservations: [{ occurrenceId: "anterior", phase: "pending" }] };
+      assert.equal(homeAgenda(pending, "2027-01-02").repeated, false);
+    }
   }
+});
+
+test("Plan · trabajo y aproximaciones conservan su unidad incluso sin objetivo de repeticiones", () => {
+  const work = slot("press_banca", 1);
+  const warmup = { ...work, kind: "warmup" as const };
+  assert.equal(setCounts([]), "Sin series");
+  assert.equal(setCounts([{ ...work, target: { ...work.target, reps: null } }]), "1 serie de trabajo");
+  assert.equal(setCounts([warmup, work]), "1 serie de trabajo · 1 aproximación");
+  assert.equal(setCounts(Array.from({ length: 4 }, () => [warmup, work, work]).flat()),
+    "8 series de trabajo · 4 aproximaciones");
+});
+
+test("Comparación · una serie conserva la etiqueta del día completo de cada lado", () => {
+  const approximation = { ...slot("press_banca", 1), kind: "warmup" as const };
+  const work = slot("press_banca", 2);
+  const day = { ...blankDay("a", "Torso"), slots: [approximation, work] };
+  const base = acceptDraft(editDay(manualPlan("plan"), day), 0, at)!;
+  const changed = { ...work, ordinal: 3, target: { ...work.target, weightKg: 25 } };
+  const next = { ...day, slots: [approximation, { ...work, slotId: "nueva" }, changed] };
+  const review = buildPlanReview(base, { ...asDraft(base), days: [next] }, 2, "p");
+  const change = Object.values(review.changes).find(c => c.kind === "slots" && c.before.length)!;
+  assert.equal(changeCaption(change, base), "Ajustar la serie 1 de Press de banca en Torso");
+  assert.equal(positionName(day, approximation), "Aproximación 1");
+  assert.equal(positionName(day, work), "Serie 1");
+  assert.equal(positionName(next, changed), "Serie 2");
+  assert.equal(positionName(day, { ...work, slotId: "sin-id" }), "Serie");
+});
+
+test("Hoy · el cierre pendiente conserva día, mes y año civiles", () => {
+  assert.equal(formatDate("2026-12-31", true), "31 de diciembre de 2026");
+  assert.equal(formatDate("2027-01-01", true), "1 de enero de 2027");
+  assert.equal(formatDate("2027-01-01"), "1 de enero");
 });

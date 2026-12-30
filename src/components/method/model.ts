@@ -1,3 +1,4 @@
+import { planPositionLabel } from "../live/position-labels.ts";
 import type { CurrentPlan, Operation } from "../../lib/method-client/types.ts";
 import type {
   Interview, InterviewAnswers, InterviewStep, MethodProfile, Occurrence, PlanDay, PlanDraft, PlanSlot, PlanVersion,
@@ -48,8 +49,23 @@ export function budgetText(budget?: TimeBudget | null) {
   return budget.declaredMinutes + " min · " + budget.changingRoomMinutes + " de vestuario · " + useful + " útiles";
 }
 
-export function formatDate(date: string) {
-  return new Date(date + "T12:00:00Z").toLocaleDateString("es-ES", { day: "numeric", month: "long", timeZone: "UTC" });
+export function formatDate(date: string, withYear = false) {
+  return new Date(date + "T12:00:00Z").toLocaleDateString("es-ES", {
+    day: "numeric", month: "long", year: withYear ? "numeric" : undefined, timeZone: "UTC",
+  });
+}
+
+export function positionName(day: PlanDay, slot: PlanSlot) {
+  return planPositionLabel(day.slots, slot.slotId) ?? (slot.kind === "warmup" ? "Aproximación" : "Serie");
+}
+
+export function setCounts(slots: readonly PlanSlot[]) {
+  const work = slots.filter(slot => slot.kind === "work").length;
+  const warmup = slots.length - work;
+  return [
+    work && (work === 1 ? "1 serie de trabajo" : work + " series de trabajo"),
+    warmup && (warmup === 1 ? "1 aproximación" : warmup + " aproximaciones"),
+  ].filter(Boolean).join(" · ") || "Sin series";
 }
 
 export function validAgenda({ rev, data, occurrences, agenda }: CurrentPlan) {
@@ -71,7 +87,7 @@ export function agenda(current: CurrentPlan) {
     const status = hold === "pending" ? "Por confirmar" : hold === "conflict" ? "En conflicto" :
       hold === "active" ? "En curso" : state === "voided" ? "Anulada" : state === "completed" ? "Sesión guardada" :
         state === "available" ? null : "Por recuperar";
-    return { occurrence, day, status, flexible: day.weekday == null };
+    return { occurrence, day, status, flexible: day.weekday == null, completed: !hold && state === "completed" };
   });
 }
 
@@ -84,7 +100,9 @@ export function homeAgenda(current: CurrentPlan, today: string) {
   const next = available.find(row => row !== due);
   const elapsed = current.agenda ? (Date.parse(today) - Date.parse(current.agenda.anchorDate)) / 604800000 : 0;
   const review = !!current.data && (!available.length || elapsed >= RULES["review.blockWeeks"].value);
-  return { entries, available, repeat, due, next, review };
+  const repeated = repeat && entries.some(row => row.completed &&
+    row.occurrence.plan.planId === current.data?.plan.planId);
+  return { entries, available, repeat, repeated, due, next, review };
 }
 
 export function sameOccurrence(a: Occurrence, b: Occurrence) {
@@ -95,7 +113,7 @@ export function sameOccurrence(a: Occurrence, b: Occurrence) {
 export const exerciseName = (id: PlanSlot["variant"]) => exerciseById(id)!.name;
 
 // La petición describe el cambio elegido. Las reglas generales no acreditan una causa personal.
-export function changeIntent(change: PlanChange) {
+export function changeIntent(change: PlanChange, before?: PlanDay) {
   switch (change.kind) {
     case "time": return "reservar " + budgetText(change.after);
     case "name": return "cambiar el nombre de «" + change.before + "» a «" + change.after + "»";
@@ -104,14 +122,29 @@ export function changeIntent(change: PlanChange) {
     case "slots": {
       const [old] = change.before;
       const [next] = change.after;
-      const series = (slots: PlanSlot[]) => slots.length + (slots.length === 1 ? " serie de " : " series de ") +
-        exerciseName(slots[0].variant);
+      const series = (slots: PlanSlot[]) => {
+        const count = slots.some(s => s.kind === "warmup") ? setCounts(slots) :
+          slots.length + (slots.length === 1 ? " serie" : " series");
+        return count + " de " + exerciseName(slots[0].variant);
+      };
       if (!old) return "añadir " + series(change.after);
       if (!next) return "quitar " + series(change.before);
-      if (old.variant === next.variant) return "ajustar la serie " + old.ordinal + " de " + exerciseName(old.variant);
+      if (old.variant === next.variant) {
+        const name = before ? positionName(before, old) : old.kind === "warmup" ? "Aproximación" : "Serie";
+        return "ajustar la " + name.toLowerCase() + " de " + exerciseName(old.variant);
+      }
       return "cambiar " + exerciseName(old.variant) + " por " + exerciseName(next.variant);
     }
   }
+}
+
+export function changeCaption(change: PlanChange, base: PlanVersion) {
+  if (change.kind !== "slots" || !change.before[0] || change.before[0].variant !== change.after[0]?.variant) {
+    return change.summary;
+  }
+  const day = base.days.find(d => d.dayId === change.dayId);
+  const intent = changeIntent(change, day);
+  return intent.charAt(0).toUpperCase() + intent.slice(1) + (day ? " en " + day.name : "");
 }
 
 export function groups(day: PlanDay) {

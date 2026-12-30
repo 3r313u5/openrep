@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { CurrentPlanRead, PlanVersion } from "../method/contracts.ts";
-import { requireCalendar } from "./schedule.ts";
+import { requireCalendar, sameCalendar } from "./schedule.ts";
 
 function current(): CurrentPlanRead {
   const data: PlanVersion = {
@@ -37,4 +37,22 @@ test("sin plan se exige la respuesta vacía completa sin una baja ficticia", () 
   requireCalendar(empty);
   assert.throws(() => requireCalendar({ ...empty, deleted: true }));
   assert.throws(() => requireCalendar({ rev: 0, data: null, occurrences: [] }));
+});
+
+test("una lectura concurrente solo equivale al mismo plan con las mismas citas, fechas y estados", () => {
+  const doc = current();
+  assert.ok(doc.data);
+  const shuffled = { ...doc, occurrences: [...doc.occurrences].reverse(),
+    agenda: { ...doc.agenda, states: structuredClone([...doc.agenda.states]).reverse() } };
+  assert.equal(sameCalendar(doc, shuffled), true);
+  assert.equal(sameCalendar(undefined, shuffled), false);
+  assert.equal(sameCalendar(doc, { ...shuffled, rev: 2 }), false);
+  shuffled.agenda.states[0].status = "voided";
+  assert.equal(sameCalendar(doc, shuffled), false);
+  const changed = structuredClone(doc);
+  changed.data.days[0].name = "Otra";
+  assert.equal(sameCalendar(doc, changed), false);
+  const moved = structuredClone(doc);
+  moved.occurrences[0].date = "2027-01-03";
+  assert.equal(sameCalendar(doc, moved), false);
 });

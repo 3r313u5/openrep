@@ -78,7 +78,11 @@ test("el resumen semanal pagina por fecha civil sin sumar bajas ni convertir una
       return { ok: true, value: query.cursor ? { items: [removed], nextCursor: null } : { items: [first], nextCursor: "p2" } };
     },
   }, "2026-12-28", () => true);
-  assert.deepEqual(value, { counts: {}, sessions: 0 });
+  assert.deepEqual(value, { counts: {}, sessions: 0, workSets: 0 });
+  const live = await accountWeek({
+    history: async () => ({ ok: true, value: { items: [first], nextCursor: null } }),
+  }, "2026-12-28", () => true);
+  assert.equal(live?.workSets, 1);
   assert.equal(await accountWeek({ history: async () => ({ ok: false, reason: "unavailable" }) },
     "2026-12-28", () => true), undefined);
 });

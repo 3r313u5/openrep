@@ -11,7 +11,7 @@ type Props = {
   rir: boolean;
   busy: boolean;
   error?: { field: Field; message: string } | null;
-  onChange: (adjustment: PositionAdjustment | null, selection: Selection) => void;
+  onChange: (adjustment: PositionAdjustment | null, selection: Selection, clearedRir?: boolean) => void;
 };
 
 const steps = {
@@ -56,14 +56,18 @@ export function MethodFields({ row, rir, busy, onChange, error }: Props) {
     }
     return (
       <div className="ms-field" key={key}>
-        <label htmlFor={id + key}>{label}
-          {key === "rir" && <span> · Objetivo {numberText(row.target?.rir) || "sin dato"}</span>}
-        </label>
+        <div className="ms-field-title">
+          <label htmlFor={id + key}>{label}</label>
+          {key === "rir" && <span id={id + "target"}>
+            {row.target?.rir == null ? "Sin objetivo" : `Objetivo ${numberText(row.target.rir)}`}
+          </span>}
+        </div>
         <div className="ms-control">
           <button type="button" aria-label={`Restar ${numberText(steps[key])} a ${label}`} onClick={() => step(-1)}>−</button>
           <input id={id + key} data-field={key} type="text" inputMode={key === "reps" || key === "seconds" ? "numeric" : "decimal"}
             enterKeyHint="done" autoComplete="off" value={value} placeholder="Sin dato" readOnly={busy}
-            aria-invalid={invalid || undefined} aria-describedby={invalid ? id + "error" : undefined}
+            aria-invalid={invalid || undefined}
+            aria-describedby={[key === "rir" && id + "target", invalid && id + "error"].filter(Boolean).join(" ") || undefined}
             onChange={({ currentTarget: input }) => change(input.value, input.selectionStart ?? 0, input.selectionEnd ?? 0)}
             onKeyDown={event => {
               if (event.key === "Enter") {
@@ -72,7 +76,12 @@ export function MethodFields({ row, rir, busy, onChange, error }: Props) {
               }
             }} />
           <button type="button" aria-label={`Sumar ${numberText(steps[key])} a ${label}`} onClick={() => step(1)}>+</button>
-          {key === "rir" && <button type="button" onClick={() => change("")}>Sin dato</button>}
+          {key === "rir" && <button type="button" data-clear-rir aria-disabled={busy || !value}
+            onClick={event => {
+              if (!value || busy) return;
+              event.currentTarget.focus({ preventScroll: true });
+              onChange({ ...row.adjustment, rir: "" }, { positionId: row.positionId }, true);
+            }}>Borrar RIR</button>}
         </div>
         {invalid && <p className="ms-error" id={id + "error"}>{error.message}</p>}
       </div>
@@ -97,9 +106,9 @@ export function useBack(bind: Back | undefined, close: () => void, enabled = tru
   }, [bind, enabled]);
 }
 
-export function Sheet({ title, children, bindBack, onClose, focusCancel, busy, error }: {
+export function Sheet({ title, children, bindBack, onClose, focusCancel, busy, error, notice }: {
   title: string; children: ReactNode; bindBack?: Back; onClose: () => void;
-  focusCancel?: boolean; busy?: boolean; error?: string;
+  focusCancel?: boolean; busy?: boolean; error?: string; notice?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -122,7 +131,7 @@ export function Sheet({ title, children, bindBack, onClose, focusCancel, busy, e
       <h2 id={titleId} tabIndex={-1}>{title}</h2>
       <button type="button" data-conserve onClick={close}>{focusCancel ? "Conservar sesión" : "Volver"}</button>
       {children}
-      <p className="ms-error" role="status">{error}</p>
+      <p className={error ? "ms-error" : "ms-note"} role="status">{error || notice}</p>
     </dialog>
   );
 }

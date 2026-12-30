@@ -6,7 +6,7 @@ export type Detail = { kind: "pending" | "summary"; opId: string; rev: number };
 /** No basta un id de la visita anterior, un recibo, o una lectura que todavía esté incompleta. */
 export function closureDetail(state: Pick<MethodState, "status" | "active" | "readable" | "pending" | "summaries">,
   kind: Detail["kind"], opId: string): Detail | undefined {
-  if (state.status !== "ready" || !state.readable || state.active) return;
+  if (state.status !== "ready" || !state.readable || (state.active && kind === "summary")) return;
   const matches = (item: Operation) => item.opId === opId && item.kind === "POST /closures";
   const pending = state.pending.find(matches);
   const op = kind === "pending" ? pending : state.summaries.find(matches);

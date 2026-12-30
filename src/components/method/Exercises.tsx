@@ -8,16 +8,16 @@ import { canGroupManually } from "@/lib/method/progression";
 import { RULES } from "@/lib/method/rules";
 import { validDay, validSlot } from "@/lib/method/validation";
 import { ExerciseChoices, toggle } from "./Interview";
-import { exerciseName } from "./model";
+import { exerciseName, positionName } from "./model";
 import { Action, decimal, focusField, numberOf } from "./ui";
 import s from "./Method.module.css";
 
-export function slotText(slot: PlanSlot) {
+export function slotText(slot: PlanSlot, day?: PlanDay) {
   const { weightKg, rir, restSec, seconds, reps } = slot.target;
   const weight = weightKg === null ? "" : decimal(weightKg) + " kg" +
     (slot.loadMode === "per_side" ? " por lado" : slot.loadMode === "unknown" ? " sin convención" : "") + " × ";
   const repetitions = reps === null ? "Repeticiones libres" : reps === 1 ? "1 rep" : reps + " reps";
-  return (slot.kind === "warmup" ? "Aproximación · " : "") +
+  return (day ? positionName(day, slot) + " · " : slot.kind === "warmup" ? "Aproximación · " : "") +
     (slot.unit === "seconds" ? seconds + " s" : weight + repetitions) +
     (rir !== null ? " · RIR objetivo " + decimal(rir) : "") +
     (restSec === null ? " · Descanso abierto" : " · Descanso " + restSec + " s");
@@ -124,7 +124,7 @@ export function ExerciseForm({ day, edit, advanced, answers, update, cancel }: P
     </div>}
     <p role="status" className={s.danger}>{error}</p>
     <Action onClick={cancel}>Cancelar</Action>
-    <Action primary type="submit">{edit.replace ? "Sustituir ejercicio" : first ? "Aplicar a la serie" : "Añadir al día"}</Action>
+    <Action primary type="submit">{edit.replace ? "Sustituir ejercicio" : first ? first.kind === "warmup" ? "Aplicar a la aproximación" : "Aplicar a la serie" : "Añadir al día"}</Action>
   </form>;
 }
 
@@ -154,7 +154,7 @@ export function GroupForm({ day, update, cancel }: Pick<Props, "day" | "update" 
     <p>Se colocarán juntas, en el orden del día. Solo se guardan el orden y los descansos.</p>
     {day.slots.filter(row => row.kind === "work").map(row => <label key={row.slotId} className={s.choice}>
       <input type="checkbox" checked={selected.includes(row.slotId)} onChange={() => setSelected(toggle(selected, row.slotId))}/>
-      <span>{row.ordinal} · {exerciseName(row.variant)} · {slotText(row)}</span></label>)}
+      <span>{positionName(day, row)} · {exerciseName(row.variant)} · {slotText(row)}</span></label>)}
     <label>Entre series (s)<input name="between" inputMode="numeric"/></label>
     <label>Descanso final actual (s)<input name="after" inputMode="numeric"/></label>
     <p role="status">{error}</p>

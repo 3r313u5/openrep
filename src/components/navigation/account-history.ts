@@ -43,5 +43,5 @@ export async function accountWeek(records: Pick<MethodRecords, "history">, from:
   const counts = exerciseLogFromSessions(completed.map(c => ({
     id: c.start.sessionId, sets: workPositions(c).map(p => ({ exerciseId: p.variant })),
   })));
-  return { counts, sessions: completed.length };
+  return { counts, sessions: completed.length, workSets: completed.reduce((n, c) => n + workPositions(c).length, 0) };
 }

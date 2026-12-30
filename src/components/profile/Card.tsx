@@ -2,7 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMethod } from "@/components/navigation/MethodContext";
 import { HEAD, SILHOUETTE_HALF, ZONES } from "@/components/body-map-paths";
 import { actualMap, sessionTimes, sessionTotals, volumeDisplay, type MuscleMap } from "@/lib/method/metrics";
-import { number, seriesText, totalText, type Completed } from "./readings";
+import { breakdown, number, totalText, type Completed } from "./readings";
 import { Status, Title, useAction, useBack, type Back } from "./controls";
 import css from "./profile.module.css";
 
@@ -72,14 +72,14 @@ export function Card({read, count, name, selected, set, close, bindBack}: Back &
   const action = useAction();
   const avatar = useMemo(() => selected.includes("Avatar muscular") ? actualMap([read]) : null, [read,selected]);
   const options = [
-    ["Series", seriesText(totals) + (totals.compliance && totals.extras ? " · " + totals.extras + " extra" : "")],
+    ["Series", breakdown(read.data, totals).lines.join("\n")],
     ["Duración", number(Math.round(sessionTimes(read.data).totalSec)) + " s de sesión"],
     ["Carga", kg && kg + " · " + totals.tonnageCoverage.counted + " de " + totals.workSets + " series"],
     ["Constancia", count === undefined ? null : number(count) + (count === 1 ? " día de entreno" : " días de entreno")],
     ["Sesión", name],
     ["Avatar muscular", totals.workSets ? "Volumen muscular" : null],
   ] as const;
-  const lines = options.flatMap(([label, text]) => selected.includes(label) && text ? [text] : []);
+  const lines = options.flatMap(([label, text]) => selected.includes(label) && text ? text.split("\n") : []);
   const description = lines.join("\n");
   useBack(bindBack, close);
   useLayoutEffect(() => {

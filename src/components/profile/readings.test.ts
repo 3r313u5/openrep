@@ -4,9 +4,10 @@ import { effectiveSession, projectV1 } from "../../lib/method/history.ts";
 import { actualMap, exerciseHistory, muscleMap, sessionTotals } from "../../lib/method/metrics.ts";
 import { acceptDraft, blankDay, editSlot, manualPlan } from "../../lib/method/plan.ts";
 import { materializeAgenda } from "../../lib/method/agenda.ts";
+import { closeSession, registerSet, startSession } from "../../lib/method/session.ts";
 import { REFERENCE_CASES as rc } from "../../lib/method/reference-cases.fixtures.ts";
 import type { MethodState, Operation } from "../../lib/method-client/types.ts";
-import { agendaRows, first, leadingMuscle, muscleReading, Observed, pageAt, seriesText, summaryOperation, totalText } from "./readings.ts";
+import { agendaRows, breakdown, completionText, first, leadingMuscle, muscleReading, Observed, pageAt, positionName, seriesText, summaryOperation, totalText } from "./readings.ts";
 
 const partial = rc.partialClosure.input;
 const sessionId = partial.start.sessionId;
@@ -41,6 +42,40 @@ test("P8 · T-ISO, T-CERO y RC-19. Cero, tiempo y ausencia de tonelaje se muestr
     assert.equal(totalText(totals), expected);
     if (totals.workSeconds) assert.match(seriesText(totals), /60 s de trabajo/);
   }
+});
+
+test("P8 · Una aproximación es una ejecución aunque el cierre no tenga trabajo", () => {
+  const startedAt = "2026-12-29T12:00:00Z";
+  let day = blankDay("dia", "Día 1", null);
+  for (let ordinal = 1; ordinal <= 9; ordinal++) day = editSlot(day, {
+    slotId:"s" + ordinal, ordinal, kind:ordinal === 1 ? "warmup" : "work",
+    variant:"press_banca", unit:"reps", loadMode:"total",
+    target:{weightKg:ordinal === 1 ? 20 : 60, reps:10, rir:null, seconds:null, restSec:90},
+  });
+  const plan = acceptDraft({...manualPlan("plan", 0, null), days:[day]}, 0, startedAt)!;
+  const initial = startSession({sessionId, startedAt, plan, dayId:"dia"});
+  const warm = registerSet(initial, "s1", startedAt, false);
+  const read = (draft: typeof initial) => {
+    const closure = closeSession(draft, {closedAt:startedAt, confirmEmpty:true});
+    const session = {closure, provenance:"method"} as const;
+    const totals = sessionTotals(session);
+    return {session, totals, ...breakdown(session, totals)};
+  };
+  assert.ok(read(initial).lines.includes("Cierre vacío"));
+  const only = read(warm);
+  assert.deepEqual(only.lines, ["0 de 8 series de trabajo", "1 aproximación hecha"]);
+  assert.equal(only.onlyWarmups, true);
+  assert.equal(totalText(only.totals), null);
+  const mixed = read(registerSet(warm, "s2", startedAt, false));
+  assert.deepEqual(mixed.lines, ["1 de 8 series de trabajo", "1 aproximación hecha"]);
+  assert.equal(mixed.onlyWarmups, false);
+  assert.equal(totalText(mixed.totals), "600 kg");
+  assert.equal(completionText(mixed.totals), "13 %");
+  assert.equal(completionText({...mixed.totals, compliance:{done:200, planned:201}}), "Más del 99 %");
+  const [first, second] = mixed.session.closure.positions;
+  assert.equal(positionName(mixed.session, first), "Aproximación 1");
+  assert.equal(positionName(mixed.session, second), "Serie 1");
+  assert.equal(positionName({...mixed.session, provenance:"legacy"}, second), "Serie");
 });
 
 test("P8 · T-REG. Unidades, valores nulos y escala fija del mapa", () => {
@@ -78,7 +113,13 @@ test("P8 · El resumen solo acepta la operación vigente y el detalle del mismo 
 test("P8 · Una baja de medida impide recuperar el contenido de una página anterior", () => {
   const seen = new Observed();
   const stale = {measureId:"old", type:"arm", unit:"cm", measuredOn:"2026-03-03", origin:"manual", value:30} as const;
-  seen.document("m:old", 2, true);
+  seen.document("m:old", 2, false);
+  assert.throws(() => seen.document("m:old", 1, true));
+  assert.equal(seen.removed("m:old"), false);
+  assert.deepEqual(seen.live([stale], true), [stale]);
+  seen.document("m:old", 3, true);
+  assert.equal(seen.removed("m:old"), true);
+  assert.equal(seen.removed("r:old"), false);
   assert.throws(() => seen.document("m:old", 1, false));
   assert.deepEqual(seen.live([stale], true), []);
 });

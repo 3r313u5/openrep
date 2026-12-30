@@ -67,6 +67,12 @@ export class Problem extends Error {
   constructor(message: string, readonly failure?: Failure) { super(message); }
 }
 
+export class PendingVersion extends Problem {}
+
+export class AgendaProblem extends Problem {
+  constructor(failure?: Failure) { super("No se ha podido cargar tu agenda", failure); }
+}
+
 export const changed = () => new Problem("Tu rutina ha cambiado desde esta propuesta",
   { ok: false, reason: "conflict", code: "revision_conflict" });
 
@@ -111,7 +117,7 @@ export function useTask(view: "Plan" | "Hoy") {
       const result = await task;
       check();
       if (!result.ok) {
-        if (result.reason === "stale") throw new Problem("Ha cambiado la información. Vuelve a leerla.");
+        if (result.reason === "stale") throw new Problem("Ha cambiado la información. Vuelve a leerla.", result);
         if (result.code === "revision_conflict") throw changed();
         throw new Problem(result.code === "occurrence_conflict" ? "Esta cita ya está reservada. Vuelve a leer la agenda." :
           result.reason === "invalid" ? "Revisa los valores antes de continuar." :
@@ -122,14 +128,19 @@ export function useTask(view: "Plan" | "Hoy") {
     const revision = () => client.getSnapshot().agendaRevision;
     async function readPlan() {
       const expected = revision();
-      const plan = await read(records!.currentPlan());
+      const plan = await records!.currentPlan();
       check();
-      if (expected !== revision()) throw new Problem("Ha cambiado tu agenda. Vuelve a leerla.");
-      return plan;
+      if (expected !== revision()) throw new AgendaProblem({ ok: false, reason: "stale" });
+      if (!plan.ok) throw new AgendaProblem(plan);
+      return plan.value;
     }
     async function save(task: () => Task<Operation>) {
       check(true);
       const op = await read(task());
+      if (op.kind === "POST /plans/{planId}/versions" &&
+        (op.state === "acknowledged" || op.state === "uncertain" || op.state === "queued")) {
+        throw new PendingVersion("Comprueba el estado de la versión en Plan.");
+      }
       if (op.state !== "local" && op.state !== "confirmed") {
         throw new Problem("Falta confirmar el cambio. Vuelve a leer antes de continuar.", op.failure);
       }

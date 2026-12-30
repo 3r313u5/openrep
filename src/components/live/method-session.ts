@@ -1,7 +1,8 @@
 import type { LoadMode, PositionAdjustment, SessionPosition, SetFigures } from "../../lib/method/contracts.ts";
 import type { MethodState, Operation } from "../../lib/method-client/types.ts";
-import { previewSet, type MethodDraft } from "../../lib/method/session.ts";
+import { previewSet, reviewClosure, type MethodDraft } from "../../lib/method/session.ts";
 import { exerciseById } from "../../lib/training-exercises.ts";
+import { sessionPositionLabel } from "./position-labels.ts";
 
 export type Field = keyof SetFigures;
 export type Back = (close: () => void) => () => void;
@@ -14,10 +15,44 @@ export const loadLabels: Record<LoadMode, string> = {
 export const exerciseName = (p: SessionPosition) => exerciseById(p.variant)!.name;
 export const numberText = (n?: number | null) => n == null ? "" : String(n).replace(".", ",");
 export const series = (n: number) => n === 1 ? "1 serie" : `${n} series`;
+export const approximations = (n: number) => n === 1 ? "1 aproximación" : `${n} aproximaciones`;
+
+export function positionLabel(positions: MethodDraft["positions"], row: SessionPosition, lower = false) {
+  const text = sessionPositionLabel(positions, row.positionId) ?? (row.kind === "warmup" ? "Aproximación" : "Serie");
+  return lower ? text.toLocaleLowerCase("es") : text;
+}
+
+// El borrador comparte la revisión de Dominio con el cierre. La lista inicial ya excluye las aproximaciones.
+export function reviewWork(draft: MethodDraft) {
+  const review = reviewClosure(draft);
+  const work = review.done.filter(p => p.kind === "work");
+  const planned = draft.start.plannedAtStart?.length;
+  const extra = work.filter(p => p.origin === "extra").length;
+  return { ...review, work, extra, planned, covered: work.length - extra };
+}
+
+export function progressText(draft: MethodDraft, row: SessionPosition) {
+  const { work, planned, covered, extra } = reviewWork(draft);
+  const warmup = row.kind === "warmup";
+  if (!planned) {
+    return `${warmup ? "Aproximación" : "Trabajo"} · ${series(work.length)} ${work.length === 1 ? "hecha" : "hechas"}`;
+  }
+  if (planned === draft.positions.length) {
+    return `${positionLabel(draft.positions, row)} de ${planned} · ${covered} ${covered === 1 ? "hecha" : "hechas"}`;
+  }
+  const kind = warmup ? "Aproximación" : row.origin === "extra" ? "Extra" : "Trabajo";
+  const extras = extra ? ` · ${extra} ${extra === 1 ? "extra" : "extras"}` : "";
+  return `${kind} · ${covered} de ${series(planned)} ${planned === 1 ? "hecha" : "hechas"}${extras}`;
+}
 
 // El objetivo de RIR nunca rellena el campo de la persona.
 export function fieldText(row: SessionPosition, field: Field) {
   return row.adjustment?.[field] ?? numberText(field === "rir" ? null : row.proposal?.[field]);
+}
+
+export function showEffort(row: SessionPosition, advanced: boolean) {
+  return (advanced && (row.unit === "reps" || row.target?.rir != null)) ||
+    !!row.adjustment?.rir || row.done?.rirSource === "visible";
 }
 
 export function figuresText(p: SessionPosition, values = p.done ?? p.proposal) {
@@ -26,24 +61,33 @@ export function figuresText(p: SessionPosition, values = p.done ?? p.proposal) {
   const weight = weightKg === null ? "" : `${numberText(weightKg)} kg${{
     per_side: " por lado", total: " en total", bodyweight: " de lastre", unknown: " (modalidad sin dato)",
   }[p.loadMode]}`;
-  const effort = rir === null ? "" : `RIR ${numberText(rir)} ${p.done ? "informado" : "objetivo"}`;
+  const effort = rir === null ? "" : !p.done ? `Objetivo RIR ${numberText(rir)}` :
+    p.done.rirSource === "bulk_target" ? `Objetivo RIR ${numberText(rir)} · confirmado en bloque` :
+    p.done.rirSource === "visible" ? `RIR percibido ${numberText(rir)}` : `RIR ${numberText(rir)}`;
   return [weight, p.unit === "seconds" ? `${seconds} s` : `${reps ?? "Sin dato de"} repeticiones`, effort]
     .filter(Boolean).join(" · ");
 }
 
 export function editText(p: SessionPosition) {
-  const labels = { weightKg: loadLabels[p.loadMode], reps: "Repeticiones", seconds: "Segundos", rir: "RIR" };
+  const labels = { weightKg: loadLabels[p.loadMode], reps: "Repeticiones", seconds: "Segundos", rir: "RIR percibido" };
   return (Object.keys(p.adjustment ?? {}) as Field[])
     .map(field => `${labels[field]} ${p.adjustment?.[field] || "sin dato"}`).join(" · ");
 }
 
-export function comparisonText(row: SessionPosition) {
+export function recordedText(row: SessionPosition) {
   const { perceived } = row;
-  const description = editText(row) || figuresText(row);
+  const target = row.target?.rir;
+  const objective = target != null && row.done?.source === "tap" ? ` · Objetivo RIR ${numberText(target)}` : "";
+  const empty = objective && row.done?.rir == null ? " · RIR percibido sin dato" : "";
+  const description = figuresText(row) + objective + empty;
   if (!perceived) return description;
   const response = perceived.answer === "skipped" ? "Omitida" : perceived.answer === "unknown" ? "No lo sé" :
     perceived.answer === "at_least" ? "4 o más" : numberText(perceived.rir);
   return `${description} · Práctica · ${response}`;
+}
+
+export function comparisonText(row: SessionPosition) {
+  return editText(row) || recordedText(row);
 }
 
 export function validateFields(row: SessionPosition, visible: boolean, adjustment: PositionAdjustment | null = row.adjustment) {
@@ -76,6 +120,14 @@ export function lastRegistered(draft: MethodDraft) {
 
 export function findClosure(state: MethodState, opId: string) {
   return [...state.pending, ...state.summaries].find(op => op.kind === "POST /closures" && op.opId === opId);
+}
+
+export function pendingClosure(state: MethodState, opId: string) {
+  if (!opId || !state.readable || state.status !== "ready") return;
+  const op = state.pending.find(item => item.opId === opId && item.kind === "POST /closures");
+  if (!op?.frozen || op.frozen.start.sessionId !== op.resourceId || op.resourceId === state.active?.draft.start.sessionId ||
+    op.state === "confirmed" || op.state === "local") return;
+  return op;
 }
 
 export function effective(op: Operation) {

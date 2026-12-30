@@ -76,6 +76,33 @@ test("un puntero no acredita series y la recuperación de la misma revisión se 
   assert.equal(await rows().get("counter", "activity"), 1);
 });
 
+test("una contradicción repetida no publica hasta cotejar todo el detalle con su fila", async () => {
+  const { rows, writes } = store();
+  const completed = read(1);
+  const missing = { sessionId, rev: 1, state: "incomplete", data: null } as const;
+  await observeSession(rows(), completed);
+  await observeSession(rows(), missing);
+  const after = writes.length;
+  const sequence = (await rows().get("pointer", sessionId))?.sequence;
+  assert.equal(await observeSession(rows(), completed), "disputed");
+  await observeSession(rows(), missing);
+  const other = read(1);
+  if (other.data) other.data.closure.closedAt = "2027-01-01T10:11:00Z";
+  for (const row of [other, { ...completed, sessionId: "otra" }, missing]) {
+    assert.equal(await observeSession(rows(), completed, false, row), "disputed");
+  }
+  assert.equal(writes.length, after);
+  assert.equal(await rows().get("counter", "activity"), 2);
+  assert.equal(await observeSession(rows(), completed, false, read(1)), true);
+  assert.notEqual((await rows().get("pointer", sessionId))?.sequence, sequence);
+  assert.equal(await rows().get("counter", "activity"), 3);
+  await observeSession(rows(), missing);
+  await observeSession(rows(), read(2));
+  assert.equal((await rows().get("pointer", sessionId))?.state, "completed");
+  await observeSession(rows(), { ...missing, rev: 3, state: "voided" });
+  assert.equal(await observeSession(rows(), completed, false, completed), false);
+});
+
 test("descubrir la página siguiente no altera el corte, una revisión posterior sí", async () => {
   const { rows } = store();
   const discovery = rows();

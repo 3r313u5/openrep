@@ -2,6 +2,7 @@
 
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useMethod } from "@/components/navigation/MethodContext";
+import type { Operation } from "@/lib/method-client/types";
 import type { Interview, InterviewStep, PlanDraft } from "@/lib/method/contracts";
 import { normalizePlanSchedule, scheduleConflict } from "@/lib/method/agenda";
 import { BlockActions } from "./BlockActions";
@@ -14,7 +15,7 @@ import { Question } from "./Interview";
 import { Editor } from "./Editor";
 import { Contents, Preview } from "./Preview";
 import { Review, type Comparison } from "./Review";
-import { AccessNotice, Action, type BindBack, Problem, Sheet, useBack, useTask } from "./ui";
+import { AccessNotice, Action, AgendaProblem, type BindBack, PendingVersion, Problem, Sheet, useBack, useTask } from "./ui";
 import s from "./Method.module.css";
 
 type Page = "plan" | "question" | "answers" | "preview" | "edit" | "review" | "failed" | "conflict";
@@ -64,6 +65,8 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
   const [fromEditor, setFromEditor] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const changedPage = useRef(false);
+  const pendingVersions = state.pending.filter(op => op.kind === "POST /plans/{planId}/versions" &&
+    (op.state === "uncertain" || op.state === "acknowledged"));
   const { writable } = state;
   const current = docs?.current.data;
   const writing = !!busy && busy !== "read";
@@ -85,7 +88,12 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
     (title ?? root.current)?.focus();
   });
   function failure(e: Problem) {
-    if (e.failure?.reason === "conflict") {
+    if (e instanceof PendingVersion) {
+      // La orden ya salió. Leer el puntero deja accesible su consulta sin volver a activar el borrador.
+      visit("plan");
+      returnTo.current = "plan";
+      setReload(n => n + 1);
+    } else if (e.failure?.reason === "conflict") {
       visit("conflict", e.message === "Tu rutina ha cambiado desde esta propuesta" ? "" : e.message);
     } else {
       setMessage("");
@@ -132,7 +140,11 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
     if (!enabled) return;
     cancel();
     void run("read", async v => {
-      const value = await loadDocuments(v);
+      const value = await loadDocuments(v).catch(error => {
+        v.check();
+        if (error instanceof AgendaProblem && error.failure?.reason === "stale") return loadDocuments(v);
+        throw error;
+      });
       v.check();
       const session = value.interview.data ?? empty;
       setDocs(value);
@@ -140,7 +152,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
       setInterview(session);
       const restorePage = returnTo.current;
       returnTo.current = null;
-      if (!writable || restorePage === "plan") return visit("plan");
+      if (!writable || restorePage === "plan" || pendingVersions.length) return visit("plan");
       if (restorePage === "review") return showReview(value);
       if (target === "plan-entrevista") {
         if (session.step === "done") showRecommendation(value);
@@ -164,7 +176,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
     void run("read", async v => {
       const current = await v.readPlan();
       v.check();
-      if (!validAgenda(current)) throw new Problem("No se ha podido comprobar la agenda.");
+      if (!validAgenda(current)) throw new AgendaProblem();
       if (current.rev !== docs.current.rev || !sameData(current.data, docs.current.data)) {
         const updated = await loadDocuments(v);
         v.check();
@@ -173,11 +185,30 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
       } else {
         setDocs({ ...docs, current, agendaRevision: v.revision() });
       }
-    }, setProblem);
+    }, error => {
+      if (error.failure?.reason === "stale" && state.agendaRevision !== client.getSnapshot().agendaRevision) return;
+      setProblem(error);
+    });
   });
   useEffect(() => {
     if (enabled && page === "plan" && outdated && !problem && !busy) reloadAgenda();
   }, [enabled, page, outdated, busy, problem]);
+
+  function checkVersion(op: Operation) {
+    void run(op.opId, async v => {
+      const current = client.getSnapshot().pending.find(row => row.opId === op.opId && row.rev === op.rev);
+      if (!current || !client.operations) return;
+      const result = await v.read(client.operations.check({ opId: current.opId, rev: current.rev }));
+      v.check();
+      if (result.opId !== op.opId || result.resourceId !== op.resourceId) return;
+      const updated = await loadDocuments(v);
+      v.check();
+      setDocs(updated);
+      setInterview(updated.interview.data ?? empty);
+      setProblem(undefined);
+      setMessage(result.state === "confirmed" ? "Versión comprobada." : "Aún no se ha podido confirmar la solicitud.");
+    }, failure);
+  }
 
   function previous(value = interview) {
     cancel();
@@ -204,11 +235,14 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
   const anchor = target === "plan-entrevista" || target === "plan-manual" || target === "plan-revision" ? target : undefined;
   if (!docs) return <section id={anchor} tabIndex={-1} className={s.surface}>
     {problem ? <><p role="status">{problem.message}</p>
-      <Action onClick={() => setReload(n => n + 1)}>Volver a leer</Action></> : <p>Consultando tu rutina…</p>}
+      <Action primary={problem instanceof AgendaProblem} waiting={busy === "read" && "Consultando…"}
+        onClick={() => setReload(n => n + 1)}>{problem instanceof AgendaProblem ? "Reintentar" : "Volver a leer"}</Action></> :
+      <p>Consultando tu rutina…</p>}
   </section>;
   const source = docs;
   const availability = restrictions(source.interview.data?.answers ?? {}, source.profile.data);
-  const advanced = (answered(availability, "level") ?? source.profile.data?.level) === "advanced";
+  const advanced = (source.profile.data?.level ?? answered(availability, "level")) === "advanced";
+  const detailed = source.profile.data?.detail === "detailed";
   const stored = Array.from(source.drafts.keys()).flatMap(id => {
     const row = savedDraft(source, id);
     return row && (!current || !sameData(row, asDraft(current))) ? [row] : [];
@@ -298,10 +332,10 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
     }, failure);
   }
 
-  function apply() {
+  function apply(rejectAll = false) {
     if (!comparison) return;
     setProblem(undefined);
-    const shown = comparison;
+    const shown = rejectAll ? { ...comparison, selected: [] } : comparison;
     if (!shown.proposalRev) {
       void run("compare", async v => {
         const proposed = await propose(v, source, shown);
@@ -311,7 +345,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
       }, failure);
       return;
     }
-    void run("decide", async v => {
+    void run(rejectAll ? "reject" : "decide", async v => {
       const result = await decide(v, source, shown, timing);
       v.check();
       setDocs(result);
@@ -350,7 +384,8 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
     {problem && !activationFailed && <div className={s.alert}><p role="alert">{problem.message}
       {(page === "question" || (displayed && !sameData(source.drafts.get(displayed.planId)?.data, displayed))) &&
         " Si sales ahora, podrías perder los cambios sin guardar."}</p>
-      <Action onClick={() => setReload(n => n + 1)}>Volver a leer</Action></div>}
+      <Action primary={problem instanceof AgendaProblem} onClick={() => setReload(n => n + 1)}>
+        {problem instanceof AgendaProblem ? "Reintentar" : "Volver a leer"}</Action></div>}
   </>;
   return <section id={anchor} tabIndex={-1} className={s.surface} ref={root}>
     <div className={s.stack} onClickCapture={e => {
@@ -368,6 +403,12 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
       {!writable && <p>Solo consulta. Tus cambios no se aplicarán.</p>}
       {page === "plan" && <>
         {state.active && <Action primary onClick={() => go("Sesión")}>Reanudar sesión</Action>}
+        {pendingVersions.map(op => <div key={op.opId} className={s.panel}>
+          <p>{op.state === "acknowledged" ? "Solicitud recibida. Falta comprobar la versión." :
+            "Falta confirmar la solicitud de cambio de rutina."}</p>
+          {client.operations && <Action waiting={busy === op.opId && "Comprobando…"}
+            onClick={() => checkVersion(op)}>Comprobar ahora</Action>}
+        </div>)}
         {hasChanges && writable && <div className={s.panel}>
           <h2 tabIndex={-1}>Tienes cambios sin aplicar</h2>
           {uncommitted && draft && <Action onClick={() => edit(draft, origin)}>Continuar edición</Action>}
@@ -379,8 +420,14 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
           {outdated ? <p>Consultando tu agenda…</p> : next ? <p>Próxima cita · {next.day.name} · {next.flexible && "Fecha sugerida · "}
             {formatDate(next.occurrence.date)}</p> : <p>No quedan citas disponibles en esta tanda.</p>}
           {!outdated && entries.filter(row => row.status && row.status !== "Sesión guardada" && row.status !== "Anulada")
-            .map(row => <p key={row.occurrence.occurrenceId}>{row.day.name} · {formatDate(row.occurrence.date)} · {row.status}</p>)}
-          <Contents plan={current} timing={timing}
+            .map(({ occurrence, day, status }) => {
+              const pending = state.pending.find(op => op.kind === "POST /closures" &&
+                op.frozen?.start.occurrenceId === occurrence.occurrenceId);
+              const date = pending?.frozen?.start.habitDate;
+              return <p key={occurrence.occurrenceId}>{day.name} · {date ? formatDate(date, true) :
+                formatDate(occurrence.date)} · {status}</p>;
+            })}
+          <Contents plan={current} timing={timing} detailed={detailed}
             action={<Action primary={!state.active} onClick={() => go("Hoy")}>Volver a Hoy</Action>}/>
           {writable && <div className={s.row}>
             <Action aria-disabled={outdated} onClick={() => edit(savedDraft(source, current.plan.planId) ?? asDraft(current))}>Editar</Action>
@@ -418,7 +465,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
       {page === "edit" && draft && <Editor draft={draft} dayId={dayId} select={select} update={setDraft}
         answers={availability} advanced={advanced} timing={timing} setTiming={updateTiming}
         notice={notice} save={() => saveDraft(false)} preview={() => visit("preview")} back={back} bindBack={bindBack} saving={busy === "save"}/>}
-      {page === "preview" && displayed && <Preview draft={displayed} notice={notice} action={choice => {
+      {page === "preview" && displayed && <Preview draft={displayed} detailed={detailed} notice={notice} action={choice => {
         if (choice === "edit") edit(displayed, origin);
         if (choice === "save" || choice === "use") saveDraft(choice === "use");
         if (choice === "manual") edit(manual(source));
@@ -429,7 +476,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
         activationFailed={activationFailed} recommendation={rec} references={source.references} issues={issues}/>}
       {page === "review" && current && <Review comparison={comparison} timing={timing} activationFailed={activationFailed} change={selected => {
         if (!writing && comparison) setComparison({ ...comparison, selected });
-      }} apply={apply} useWhole={useWhole} busy={busy} back={back} edit={() => edit(comparison?.draft ?? asDraft(current))}/>}
+      }} apply={() => apply()} reject={() => apply(true)} useWhole={useWhole} busy={busy} back={back} edit={() => edit(comparison?.draft ?? asDraft(current))}/>}
       {page === "conflict" && <>
         <h2 tabIndex={-1}>Tu rutina ha cambiado desde esta propuesta</h2>
         <p>Revisa la versión vigente y el borrador antes de decidir. No se ha aplicado una parte por separado.</p>
