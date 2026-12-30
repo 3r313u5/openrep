@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { Component, createRef, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useMethod } from "@/components/navigation/MethodContext";
 import type { ActiveSession, CurrentPlan, Operation } from "@/lib/method-client/types";
 import type { Occurrence, SessionStart } from "@/lib/method/contracts";
@@ -81,6 +81,59 @@ function AgendaSpace({ waiting, children }: { waiting: "agenda" | "habit" | fals
     return () => observer.disconnect();
   }, [waiting]);
   return <div ref={block} className={waiting === "habit" ? `${s.stack} ${s.readingHabit}` : s.stack}>{children}</div>;
+}
+
+function closureOverflow(button: HTMLElement) {
+  const box = button.getBoundingClientRect();
+  const style = getComputedStyle(button);
+  const ring = style.outlineStyle === "none" ? 0 : parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+  const bar = button.closest(".workspace")?.querySelector(":scope > .primary-nav");
+  const bottom = bar && getComputedStyle(bar).position === "fixed"
+    ? Math.min(window.innerHeight, bar.getBoundingClientRect().top) : window.innerHeight;
+  if (box.height + 2 * ring > bottom || box.left < ring || box.right + ring > window.innerWidth) return null;
+  return box.top < ring ? Math.floor(box.top - ring) : Math.max(0, Math.ceil(box.bottom + ring - bottom));
+}
+
+type ContentProps = { waiting: boolean; resultKey?: string; children: React.ReactNode };
+
+// Medir justo antes de que React sustituya la espera y después del anclaje natural del navegador.
+class HomeContent extends Component<ContentProps> {
+  private focused?: { button: HTMLElement; scrollY: number };
+  private result = createRef<HTMLSpanElement>();
+  private announced?: string;
+
+  getSnapshotBeforeUpdate(previous: ContentProps) {
+    const focus = this.focused;
+    if (!previous.waiting || this.props.waiting || !focus || focus.button !== document.activeElement ||
+      focus.scrollY !== window.scrollY || !document.hasFocus() || document.querySelector("dialog[open]")) return null;
+    return closureOverflow(focus.button) === 0 ? focus.button : null;
+  }
+
+  componentDidUpdate(previous: ContentProps, _state: unknown, button: HTMLElement | null) {
+    const { waiting, resultKey } = this.props;
+    const result = this.result.current!;
+    if (!resultKey && result.textContent) result.textContent = "";
+    if (!waiting && !resultKey) this.announced = undefined;
+    if (!previous.waiting || waiting || !document.hasFocus() ||
+      document.visibilityState !== "visible" || document.querySelector("dialog[open]")) return;
+    if (resultKey && resultKey !== this.announced) {
+      result.textContent = "Agenda actualizada";
+      this.announced = resultKey;
+    }
+    if (button && document.activeElement === button) {
+      const top = closureOverflow(button);
+      if (top) window.scrollBy({ top, behavior: "instant" });
+    }
+  }
+
+  render() {
+    return <div className={s.stack} onFocusCapture={({ target }) => {
+      this.focused = target.closest("[data-pending-closure]") ? { button: target, scrollY: window.scrollY } : undefined;
+    }}>
+      {this.props.children}
+      <span className="sr-only" role="status" ref={this.result}/>
+    </div>;
+  }
 }
 
 function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
@@ -201,6 +254,11 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
   const first = showDay && groups(today.day).flat().find(slot => slot.kind === "work");
   const goal = showDay && routineGoal(plan);
   const canStart = writable && !active && separate && data && !issue;
+  const waiting = (!data || outdated) && !issue;
+  // Al recuperar un registro, actividad y agenda pueden invalidarse por separado para el mismo resultado.
+  const resultKey = habitReady && !outdated && !issue && !active && !other && !message && !checking
+    ? JSON.stringify([data.plan.rev, data.activityRevision, data.today, data.dates.length, next?.occurrence.occurrenceId])
+    : undefined;
 
   function start(occurrence?: Occurrence) {
     if (!canStart || !data || outdated || client.getSnapshot().agendaRevision !== data.agendaRevision) return;
@@ -306,7 +364,7 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
       {habitReady && !outdated && <p className={s.accent}>{formatDate(data.today)} · {data.dates.length} {data.dates.length === 1 ?
         "día de entreno" : "días de entreno"}</p>}
       {!closuresFirst && heading}
-      {(!data || outdated) && !issue && <p className={s.reading}>Consultando tu agenda…</p>}
+      {waiting && <p className={s.reading}>Consultando tu agenda…</p>}
       {issue && <div className={s.alert}><h3 tabIndex={-1} ref={issueRef}>
         <span role={issue.notify ? "alert" : undefined}>{issue.problem.message}</span>
       </h3>
@@ -343,7 +401,7 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
   );
 
   return <section ref={surface} className={s.surface}>
-    <div className={s.stack}>
+    <HomeContent waiting={waiting} resultKey={resultKey}>
       {closuresFirst ? <>{heading}{resume}</> : agendaContent}
       {!other && pending.slice(0, limit).map(op => {
         const start = op.frozen?.start;
@@ -391,7 +449,7 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
         {available.length > limit && <Action onClick={() => setLimit(limit + 4)}>Ver más citas</Action>}
         {free}<Action onClick={back}>Atrás</Action></>}
       {messageNode}
-    </div>
+    </HomeContent>
     {discard && active && discard.rev === active.rev && <Sheet title="Descartar sesión" bindBack={bindBack}
       close={() => { cancel(); setDiscard(undefined); }}>
       <p>Se perderán las series de esta sesión. El día no contará.</p>
