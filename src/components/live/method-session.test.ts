@@ -3,8 +3,8 @@ import test from "node:test";
 import type { MethodState, Operation } from "../../lib/method-client/types.ts";
 import { addPosition, adjustPosition, closeSession, postponePosition, registerSet, setPositionState,
   startSession, undoSet } from "../../lib/method/session.ts";
-import { closureDestination, endsPracticeExercise, fieldText, lastRegistered, mayRetry, practiceVariant,
-  validateFields } from "./method-session.ts";
+import { closureDestination, endsPracticeExercise, fieldText, lastRegistered, mayRetry, pendingClosure, practiceVariant,
+  progressText, reviewWork, validateFields } from "./method-session.ts";
 
 const time = "2026-12-29T18:00:00Z";
 const id = "bbbbbbbb-1111-4000-8000-000000000000";
@@ -54,6 +54,40 @@ const state: MethodState = {
   status: "ready", guest: false, writable: true, readable: true, active: null, summaries: [], pending: [operation],
   preferences: { practice: false, achievements: true, challenges: true },
 };
+
+test("una aproximación no adelanta el trabajo previsto y una libre no tiene denominador", () => {
+  const target = { reps: 8, seconds: null, weightKg: 60, rir: null, restSec: 90 };
+  const initial = startSession({ sessionId: id, startedAt: time, dayId: "a", plan: {
+    origin: "manual", plan: { planId: "plan", version: 1 }, parentVersion: 0, acceptedAt: time, profileRev: null,
+    rulesVersion: "reglas@2", catalogVersion: "catalogo@1", reasons: [],
+    days: [{ dayId: "a", name: "Día A", slots: Array.from({ length: 12 }, (_, i) => ({
+      slotId: "p" + i, ordinal: i + 1, kind: i % 3 ? "work" : "warmup", variant: "press_banca",
+      unit: "reps", loadMode: "total", target,
+    })) }],
+  } });
+  const warm = registerSet(initial, "p0", time, false);
+  assert.equal(progressText(initial, initial.positions[0]), "Aproximación · 0 de 8 series hechas");
+  assert.equal(progressText(warm, warm.positions[1]), "Trabajo · 0 de 8 series hechas");
+  assert.equal(reviewWork(undoSet(warm, "p0")).covered, 0);
+  const partial = setPositionState(registerSet(warm, "p1", time, false), "p2", "skipped");
+  assert.equal(progressText(partial, partial.positions[3]), "Aproximación · 1 de 8 series hechas");
+  const free = registerSet(sample(), "s0", time, true);
+  assert.equal(progressText(free, free.positions[1]), "Trabajo · 1 serie hecha");
+});
+
+test("elegir un cierre por su ID con otra sesión activa solo permite consultar la copia correspondiente", () => {
+  const frozen = closeSession(sample(), { closedAt: time, confirm: ["s1"] });
+  const other = startSession({ sessionId: "active", startedAt: time });
+  const active = { rev: 1, draft: other, openRestAfter: null, selection: null };
+  const selected = { ...operation, frozen };
+  const current = { ...state, active, pending: [{ ...operation, opId: "different" }, selected] };
+  assert.equal(pendingClosure(current, "one"), selected);
+  assert.equal(mayRetry(current, selected), false);
+  assert.equal(pendingClosure(current, "unknown"), undefined);
+  assert.equal(pendingClosure({ ...current, readable: false }, "one"), undefined);
+  assert.equal(pendingClosure({ ...current, pending: [{ ...selected, resourceId: "foreign" }] }, "one"), undefined);
+  assert.equal(pendingClosure({ ...current, pending: [], summaries: [selected] }, "one"), undefined);
+});
 
 test("el acuse sin lectura efectiva nunca es un resumen y el reintento exige permiso sobre la misma revisión", () => {
   assert.equal(mayRetry(state, operation), true);
