@@ -92,6 +92,7 @@ export function History({bindBack, timeline = false}: Back & {timeline?: boolean
   const {go} = useMethod();
   const [filter, setFilter] = useState<Filter>({});
   const [expanded, expand] = useState(false);
+  const [filterFocus, keepFilter] = useState(false);
   const filterId = useId();
   const filtered = !!(filter.from || filter.to || filter.variantId);
   const [variant, setVariant] = useState<VariantId | "">("");
@@ -106,13 +107,28 @@ export function History({bindBack, timeline = false}: Back & {timeline?: boolean
   const title = useRef<HTMLHeadingElement>(null);
   const preserve = useReadingFocus();
   const restore = useRef<{index: number; top: number} | null>(null);
+  const previous = useRef<{at: Position; filter: Filter; ids: string[]}>(null);
+  const lostFocus = useRef<string[] | null>(null);
   const enabled = !timeline || !!filter.variantId;
   const history = useRead(useCallback(async ({records, valid, state, seen}: Scope) => {
     const page = await pageAt(cursor => records.history({...filter,cursor}), at, valid);
     if (!valid()) throw new Error();
     const rows = seen.effective(page.items, state).filter(row => row.state !== "voided");
+    const prior = previous.current;
+    if (prior?.at === at && prior.filter === filter) {
+      const missing = prior.ids.filter(id => !rows.some(row => row.sessionId === id));
+      // Una página puede omitir las bajas o desplazar una fila a otra página.
+      // Solo un estado efectivo de la misma sesión permite anunciar la baja.
+      const id = missing.find(id => seen.voided(id)) ?? missing[0];
+      if (id && !seen.voided(id)) {
+        const detail = await records.session(id);
+        if (!valid()) throw new Error();
+        if (detail.ok && detail.value.sessionId === id) seen.effective([detail.value], state);
+      }
+      if (id && seen.voided(id)) setNotice("Sesión anulada");
+    }
     return {page, rows};
-  }, [at, filter]), enabled && !selected);
+  }, [at, filter]), enabled && !selected, "activity", !!lookup.busy);
   const refs = useRead(useCallback(async ({records, valid, seen}: Scope) => {
     const items = await collect(cursor => records.references(cursor), valid);
     if (!valid()) throw new Error();
@@ -126,10 +142,34 @@ export function History({bindBack, timeline = false}: Back & {timeline?: boolean
   }, [history.data, refs.data, filter.variantId, timeline]);
   const query = history.failed || !timeline ? history : refs;
 
+  // Al desmontar la página se guardan solo identidades, sin valores ni ID en el DOM.
+  const capture = useCallback((region: HTMLDivElement | null) => {
+    if (!region || !data) return;
+    if (timeline) return preserve(region);
+    const ids = data.rows.map(row => row.sessionId);
+    previous.current = {at, filter, ids};
+    return () => {
+      const buttons = Array.from(region.querySelectorAll("li button"));
+      const index = buttons.findIndex(button => button === document.activeElement);
+      if (index >= 0 && !restore.current)
+        lostFocus.current = [...ids.slice(index), ...ids.slice(0, index).reverse()];
+    };
+  }, [at, data, filter, preserve, timeline]);
+
   useLayoutEffect(() => {
-    if (selected || !restore.current || (!data && !query.failed)) return;
+    if (selected || (!data && !query.failed)) return;
+    const order = lostFocus.current;
+    lostFocus.current = null;
+    if (order && document.activeElement === document.body) {
+      const buttons = list.current?.querySelectorAll<HTMLButtonElement>("li button");
+      const id = order.find(id => data?.rows.some(row => row.sessionId === id));
+      const index = data?.rows.findIndex(row => row.sessionId === id) ?? -1;
+      (buttons?.[index] ?? title.current)?.focus();
+    }
+    if (!restore.current) return;
     const {index, top} = restore.current;
     restore.current = null;
+    if (document.activeElement !== document.body) return;
     const buttons = list.current?.querySelectorAll<HTMLButtonElement>("li button");
     const target = buttons?.[Math.min(index, buttons.length - 1)] ?? title.current;
     target?.focus({preventScroll:true});
@@ -137,6 +177,7 @@ export function History({bindBack, timeline = false}: Back & {timeline?: boolean
   }, [data, selected, query.failed]);
 
   function open(row: Location, button: HTMLButtonElement) {
+    previous.current = null;
     restore.current = {index:Array.from(list.current!.querySelectorAll("li button")).indexOf(button), top:button.getBoundingClientRect().top};
     setNotice("");
     select({sessionId:row.sessionId, positionId:row.positionId});
@@ -170,9 +211,10 @@ export function History({bindBack, timeline = false}: Back & {timeline?: boolean
       <Status>{notice || (data?.page.restarted ? "Se ha actualizado la lista" : "")}</Status>
       {!timeline && !selected && <SessionChanges lookup={lookup} rows={data?.rows} restore={() => title.current?.focus()}
         onVoided={() => setNotice("Sesión anulada")} retry={history.failed ? history.retry : undefined}/>}
-      {!timeline && (filtered || expanded || !!data?.rows.length || (data && data.page.cursors.length > 1)) &&
+      {!timeline && (filtered || expanded || filterFocus || !!data?.rows.length || (data && data.page.cursors.length > 1)) &&
         <div className={css.row}>
           <button type="button" aria-controls={filterId} aria-expanded={expanded}
+            onFocus={() => keepFilter(true)} onBlur={() => keepFilter(false)}
             onClick={() => {setError(""); setVariant(filter.variantId ?? ""); expand(!expanded);}}>Filtrar</button>
           {filtered && <button type="button" onClick={() => {setVariant(""); update({});}}>Quitar filtros</button>}
         </div>}
@@ -183,16 +225,16 @@ export function History({bindBack, timeline = false}: Back & {timeline?: boolean
       <form id={filterId} className={css.panel} hidden={!timeline && !expanded}
         onSubmit={event => {event.preventDefault(); apply(event.currentTarget);}}>
         {(timeline || expanded) && <>
-        <VariantField all={!timeline} variant={variant} change={setVariant}/>
-        <div className={css.row}>
-          <label>Desde<input name="from" type="date" defaultValue={filter.from}/></label>
-          <label>Hasta<input name="to" type="date" defaultValue={filter.to}/></label>
-        </div>
-        {error && <p role="alert" className={css.error}>{error}</p>}
-        <button type="submit">{timeline ? "Ver evolución" : "Filtrar historial"}</button>
+          <VariantField all={!timeline} variant={variant} change={setVariant}/>
+          <div className={css.row}>
+            <label>Desde<input name="from" type="date" defaultValue={filter.from}/></label>
+            <label>Hasta<input name="to" type="date" defaultValue={filter.to}/></label>
+          </div>
+          {error && <p role="alert" className={css.error}>{error}</p>}
+          <button type="submit">{timeline ? "Ver evolución" : "Filtrar historial"}</button>
         </>}
       </form>
-      {enabled && !selected && (!data ? <Reading {...query}/> : <div className={css.stack} ref={preserve}>
+      {enabled && !selected && (!data ? <Reading {...query}/> : <div className={css.stack} ref={capture}>
         {timeline && filter.variantId && <p>{exerciseById(filter.variantId)?.name}</p>}
         <div ref={list} className={css.stack}>
           {timeline && data.groups.length > 0 && <>
