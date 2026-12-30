@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --test --experimental-strip-types src/lib/*.test.ts src/lib/server/*.test.ts src/lib/method/*.test.ts src/lib/method-client/*.test.ts",
+    "test": "node --test --experimental-strip-types \"src/**/*.test.ts\"",
     "test:integration": "node --experimental-strip-types tests/integration/data.mjs"
   },
   "dependencies": {

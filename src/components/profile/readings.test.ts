@@ -4,7 +4,7 @@ import { effectiveSession, projectV1 } from "../../lib/method/history.ts";
 import { actualMap, exerciseHistory, muscleMap, sessionTotals } from "../../lib/method/metrics.ts";
 import { acceptDraft, blankDay, editSlot, manualPlan } from "../../lib/method/plan.ts";
 import { materializeAgenda } from "../../lib/method/agenda.ts";
-import { REFERENCE_CASES as rc } from "../../lib/method/reference-cases.test.ts";
+import { REFERENCE_CASES as rc } from "../../lib/method/reference-cases.fixtures.ts";
 import type { MethodState, Operation } from "../../lib/method-client/types.ts";
 import { agendaRows, first, leadingMuscle, muscleReading, Observed, pageAt, seriesText, summaryOperation, totalText } from "./readings.ts";
 
