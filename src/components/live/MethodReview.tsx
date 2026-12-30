@@ -1,13 +1,13 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { ActiveSession, Close } from "@/lib/method-client/types";
 import type { SessionPosition } from "@/lib/method/contracts";
-import { editText, exerciseName, figuresText, positionLabel, reviewWork, series, type Back } from "./method-session";
+import { approximations, editText, exerciseName, figuresText, positionLabel, recordedText, reviewWork, series, type Back } from "./method-session";
 import { useBack } from "./MethodFields";
 
-export function MethodReview({ active, bindBack, onContinue, onClose, onEdit, onDiscard, busy, saving, error, retry }: {
+export function MethodReview({ active, bindBack, onContinue, onClose, onEdit, onDiscard, busy, saving, error, notice, retry }: {
   active: ActiveSession; bindBack?: Back; onContinue: (row?: SessionPosition) => void;
   onClose: (reviewed: ActiveSession, choice: Close) => void; onEdit: (row: SessionPosition) => void;
-  onDiscard: () => void; busy: boolean; saving: boolean; error: string; retry: boolean;
+  onDiscard: () => void; busy: boolean; saving: boolean; error: string; notice: string; retry: boolean;
 }) {
   const title = useRef<HTMLHeadingElement>(null);
   const [exclude, setExclude] = useState<string[]>([]);
@@ -20,7 +20,8 @@ export function MethodReview({ active, bindBack, onContinue, onClose, onEdit, on
   const complete = planned !== undefined && covered === planned && !!planned;
   const eligible = pending.filter(p => p.kind === "work");
   const ids = eligible.filter(p => checked?.includes(p.positionId)).map(p => p.positionId);
-  const empty = !work.length && !ids.length;
+  const noWork = !work.length && !ids.length;
+  const empty = !done.length && !ids.length;
   const bulk = checked !== null;
 
   useBack(bindBack, () => { if (!busy) onContinue(); });
@@ -33,20 +34,20 @@ export function MethodReview({ active, bindBack, onContinue, onClose, onEdit, on
     onClose(active, {
       ...(ids.length ? { confirm: ids } : {}),
       ...(exclude.length ? { excludeEdits: exclude } : {}),
-      ...(empty ? { confirmEmpty: true } : {}),
+      ...(noWork ? { confirmEmpty: true } : {}),
       endReason: reason.trim() || null,
     });
   }
 
   const action = saving ? "Guardando sesión" : retry ? "Reintentar" :
-    unreviewed ? `Volver a la ${positionLabel(unreviewed, true)}` : ids.length ? `Añadir ${ids.length} y guardar` :
-    empty ? (warmups ? "Cerrar sin series de trabajo" : "Cerrar sin series") :
+    unreviewed ? `Volver a la ${positionLabel(draft.positions, unreviewed, true)}` : ids.length ? `Añadir ${ids.length} y guardar` :
+    empty ? "Cerrar sin series" : noWork ? `Guardar ${approximations(warmups)}` :
     complete || planned === undefined ? "Guardar sesión" : `Guardar ${series(work.length)}`;
 
   return (
     <section className="ms-stack ms-review">
       <h2 tabIndex={-1} ref={title} aria-describedby={retry ? "ms-close-error" : undefined}>
-        {retry ? "Error de guardado" : unreviewed ? `La ${positionLabel(unreviewed, true)} tiene valores sin registrar` :
+        {retry ? "Error de guardado" : unreviewed ? `La ${positionLabel(draft.positions, unreviewed, true)} tiene valores sin registrar` :
           bulk ? "Revisa las series pendientes" : "Revisar sesión"}
       </h2>
       {unreviewed ? <>
@@ -57,18 +58,19 @@ export function MethodReview({ active, bindBack, onContinue, onClose, onEdit, on
           : <p>{planned === undefined ? "Sesión libre · Sin plan previsto" : "Sin objetivo de trabajo"} · {series(work.length)} de trabajo</p>}
         {!!planned && extra > 0 && <p>Extras · {series(extra)}</p>}
         {warmups > 0 && <p>Aproximaciones · {warmups}</p>}
-        {empty && <p>Hoy contará como día de entreno, con 0 series{warmups ? " de trabajo" : ""}</p>}
+        {noWork && <p>{empty ? "Hoy contará como día de entreno, con 0 series" :
+          "Cuenta como día de entreno. Las aproximaciones no suman volumen de trabajo."}</p>}
         {done.map(row => (
           <button type="button" key={row.positionId} className="ms-row" onClick={() => onEdit(row)}>
-            <strong>{exerciseName(row)} · {positionLabel(row)}</strong>
-            <span>{figuresText(row)}</span>
-            <span>Corregir</span>
+            <strong>{exerciseName(row)} · {positionLabel(draft.positions, row)}</strong>
+            <span>{recordedText(row)}</span>
+            <span>Corregir {positionLabel(draft.positions, row, true)}</span>
           </button>
         ))}
         {[...skipped, ...removed].map(row => <p key={row.positionId}>
-          {exerciseName(row)} · {positionLabel(row)} · {row.state === "skipped" ? "Omitida" : "Quitada"}
+          {exerciseName(row)} · {positionLabel(draft.positions, row)} · {row.state === "skipped" ? "Omitida" : "Quitada"}
         </p>)}
-        {edited.map(row => <p key={row.positionId}>{positionLabel(row)} · Ajustes excluidos · {editText(row)}</p>)}
+        {edited.map(row => <p key={row.positionId}>{exerciseName(row)} · {positionLabel(draft.positions, row)} · Ajustes excluidos · {editText(row)}</p>)}
         {eligible.length > 0 && !bulk && <button type="button" onClick={() => setChecked(eligible.map(p => p.positionId))}>
           {eligible.length === 1 ? "También hice la pendiente" : `También hice las ${eligible.length} pendientes`}
         </button>}
@@ -81,9 +83,10 @@ export function MethodReview({ active, bindBack, onContinue, onClose, onEdit, on
                 <input type="checkbox" checked={ids.includes(row.positionId)}
                   onChange={event => setChecked(event.target.checked ? [...ids, row.positionId] :
                     ids.filter(id => id !== row.positionId))} />
-                {exerciseName(row)} · Serie {row.ordinal} · {figuresText(row)}
+                {exerciseName(row)} · {positionLabel(draft.positions, row)} · {figuresText(row)}
               </label>
-              <button type="button" onClick={() => onEdit(row)}>Editar serie {row.ordinal}</button>
+              <button type="button" aria-label={`Editar ${positionLabel(draft.positions, row, true)} · ${exerciseName(row)}`}
+                onClick={() => onEdit(row)}>Editar {positionLabel(draft.positions, row, true)}</button>
             </div>
           ))}
           <button type="button" onClick={() => setChecked(null)}>Volver a lo registrado</button>
@@ -93,7 +96,7 @@ export function MethodReview({ active, bindBack, onContinue, onClose, onEdit, on
         {empty && <button type="button" className="ms-danger" onClick={onDiscard}>Descartar sesión</button>}
       </>}
       <button type="button" onClick={() => onContinue()}>Seguir entrenando</button>
-      <p className="ms-error" role="status" id="ms-close-error">{error}</p>
+      <p className={error ? "ms-error" : "ms-note"} role="status" id="ms-close-error">{error || notice}</p>
       <button type="button" className="ms-primary" data-intent="close" aria-disabled={busy} onClick={save}>{action}</button>
     </section>
   );
