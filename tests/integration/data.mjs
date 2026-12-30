@@ -5,6 +5,7 @@ import { launch } from "./runtime.mjs";
 import { roundTrip } from "./return.mjs";
 import { dispute, documents, recover, retire } from "./conflicts.mjs";
 import { closureCollision, profileCollision } from "./collisions.mjs";
+import { planInputs } from "./plan-inputs.mjs";
 
 const closures = p => new URL("/api/v2/closures", p.url()).href;
 const close = (p, doc) => p.evaluate(async plan => read(session.close(await work(plan), {})), doc);
@@ -279,6 +280,7 @@ async function review(control, expected, t) {
     }
   }
   for (const inconsistent of [false, true]) await profileCollision(await runtime.account(t), inconsistent);
+  for (const kind of ["proposal", "proposal-changed", "draft"]) await planInputs(await runtime.account(t), kind);
 }
 
 const cases = { "RC-06": correction, "RC-13": uncertain, "RC-14": identities, "RC-16": outOfOrder,
