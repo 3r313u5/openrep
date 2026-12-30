@@ -3,7 +3,7 @@ import type { CurrentPlan, MethodRecords, MethodState, Operation, Page, Task } f
 import { latestSessions } from "../../lib/method/history.ts";
 import { sessionTotals, volumeDisplay, type MuscleMap } from "../../lib/method/metrics.ts";
 import { habitDateAt, validateCurrentPlanRead, validateOperationData, validateSessionRead } from "../../lib/method/validation.ts";
-import type { MuscleId } from "../../lib/training-model.ts";
+import { MUSCLES, type MuscleId } from "../../lib/training-model.ts";
 
 export type Completed = Extract<SessionRead, {state: "completed"}>;
 export type Entry = Measure | StrengthReference;
@@ -51,19 +51,37 @@ export function agendaRows({reservations, ...read}: CurrentPlan) {
   }).sort((a, b) => a.date.localeCompare(b.date));
 }
 
-export function muscleReading(id: MuscleId, actual: MuscleMap, plan: MuscleMap) {
-  const planned = plan.twelfths[id];
-  // Solo hay cero acreditado cuando había una previsión concreta y no se hizo trabajo.
-  const done = actual.physicalSets === 0 && planned !== null ? 0 : actual.twelfths[id];
-  const made = volumeDisplay(done);
-  const target = volumeDisplay(planned);
-  const known = (value: number | null, map: MuscleMap, label: string) =>
-    value === null ? (map.physicalSets ? "Sin clasificar" : "Sin datos") : number(value) + " " + label;
+// Solo hay cero acreditado cuando había una previsión concreta y no se hizo trabajo.
+function performedVolume(id: MuscleId, map?: MuscleMap, target?: MuscleMap) {
+  return map?.physicalSets === 0 && target?.twelfths[id] != null ? 0 : map?.twelfths[id] ?? null;
+}
+
+export function leadingMuscle(map: MuscleMap, target?: MuscleMap) {
+  let best = -1;
+  let selected = MUSCLES[0].id;
+  for (const {id} of MUSCLES) {
+    const value = performedVolume(id, map, target) ?? -1;
+    if (value > best) {
+      best = value;
+      selected = id;
+    }
+  }
+  return selected;
+}
+
+export function muscleReading(id: MuscleId, actual: MuscleMap | undefined, plan: MuscleMap | undefined,
+  period: "same" | "week" | "routine") {
+  const made = volumeDisplay(performedVolume(id, actual, plan));
+  const target = volumeDisplay(plan?.twelfths[id] ?? null);
+  const known = (value: number | null, map: MuscleMap | undefined, label: string) =>
+    value === null ? (map?.physicalSets ? "Sin clasificar" : "Sin datos") : number(value) + " " + label;
   const actualText = known(made.sets, actual, made.sets === 1 ? "hecha" : "hechas");
   const plannedText = known(target.sets, plan, target.sets === 1 ? "prevista" : "previstas");
-  const text = made.sets !== null && target.sets !== null
+  const forecast = period === "routine" ? " en la rutina" : " por semana";
+  const text = period === "same" && made.sets !== null && target.sets !== null
     ? actualText + " de " + plannedText
-    : "Realizada · " + actualText + " · Planificada · " + plannedText;
+    : actualText === plannedText ? actualText
+    : [actual && actualText + " en 7 días", plan && plannedText + forecast].filter(Boolean).join(" · ");
   return { made, target, text };
 }
 

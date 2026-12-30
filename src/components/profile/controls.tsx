@@ -64,17 +64,24 @@ export type Scope = {
 };
 
 type Load<T> = (scope: Scope) => Promise<T>;
-export function useRead<T>(load: Load<T>, enabled = true, source: "activity" | "agenda" | "document" = "activity") {
+type Source = "activity" | "agenda" | "calendar" | "visit" | "document";
+export function useRead<T>(load: Load<T>, enabled = true, source: Source = "activity", defer = false) {
   const {client, state, view, target} = useMethod();
   const seen = useObserved();
   const [attempt, retry] = useState(0);
   // Las medidas y referencias se verifican en el detalle. Sus páginas no traen revisiones.
-  const revision = source === "document" ? state : state.activityRevision;
-  const agenda = source === "agenda" ? state.agendaRevision : undefined;
+  const activity = source === "activity" || source === "agenda";
+  const revision = source === "document" ? state : activity ? state.activityRevision : undefined;
+  const agenda = source === "agenda" || source === "calendar" ? state.agendaRevision : undefined;
   const scope = useMemo(() => ({client, revision, agenda, view, target, attempt, load, enabled}),
     [client, revision, agenda, view, target, attempt, load, enabled]);
   const [result, set] = useState<{scope: typeof scope; data?: T}>();
+  const current = result?.scope === scope ? result : undefined;
+  const settled = !!current;
   useEffect(() => {
+    // Historial y la portada comparten el lector paginado de P4. Al volver,
+    // una lectura vigente no se repite y una revisión nueva sí se consulta.
+    if (defer || settled) return;
     const records = client.records;
     const state = client.getSnapshot();
     if (!enabled || !records || !state.readable || state.status !== "ready") return;
@@ -83,8 +90,9 @@ export function useRead<T>(load: Load<T>, enabled = true, source: "activity" | "
       if (!active || !client.current()) return false;
       const current = client.getSnapshot();
       return current.status === "ready" && current.readable &&
-        (source === "document" ? current : current.activityRevision) === revision &&
-        (source !== "agenda" || current.agendaRevision === agenda);
+        (source !== "document" || current === revision) &&
+        (!activity || current.activityRevision === revision) &&
+        (agenda === undefined || current.agendaRevision === agenda);
     };
     if (valid()) load({records, state, seen, valid}).then(data => {
       if (valid()) set({scope, data});
@@ -92,8 +100,7 @@ export function useRead<T>(load: Load<T>, enabled = true, source: "activity" | "
       if (valid()) set({scope});
     });
     return () => { active = false; };
-  }, [scope, load, client, revision, agenda, seen, enabled, source]);
-  const current = result?.scope === scope ? result : undefined;
+  }, [scope, load, client, revision, activity, agenda, seen, enabled, source, defer, settled]);
   return { data: current?.data, failed: !!current && current.data === undefined,
     retry: useCallback(() => retry(n => n + 1), []) };
 }
