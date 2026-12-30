@@ -1,8 +1,8 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMethod } from "@/components/navigation/MethodContext";
 import { Silhouette } from "@/components/BodyMap";
 import { MIRROR, VIEW_BOX, ZONES } from "@/components/body-map-paths";
-import { MUSCLES, weekFromInput, type MuscleId } from "@/lib/training-model";
+import { INTENSITY_LEVELS, MUSCLES, weekFromInput, type MuscleId } from "@/lib/training-model";
 import { exerciseById } from "@/lib/training-exercises";
 import { plannedMap, trainingWindows, volumeDisplay, type MuscleMap } from "@/lib/method/metrics";
 import { reviewReasons, type ReviewSignals } from "@/lib/method/progression";
@@ -124,6 +124,7 @@ export function Volume({data, bindBack, empty, detailed, recover}: Back & {
   const heading = useRef<HTMLHeadingElement>(null);
   const activeMode = useRef<HTMLButtonElement>(null);
   const focusReading = useRef(false);
+  const hatch = useId();
   const {history, schedule, windows, target, plan, incomplete, end} = data;
   const actual = windows?.lastSeven;
   const performed = mode === "Realizada";
@@ -137,6 +138,18 @@ export function Volume({data, bindBack, empty, detailed, recover}: Back & {
   if (!choice && map && (map.physicalSets || schedule.data || schedule.failed)) select(selected);
   const index = muscles.findIndex(m => m.id === selected);
   const read = (id: MuscleId) => muscleReading(id, actual, target, period);
+  function tone(id: MuscleId) {
+    const reading = read(id);
+    const {intensity} = performed ? reading.made : reading.target;
+    return intensity === "unset" && map?.physicalSets ? "unclassified" : intensity;
+  }
+  const paint = (level: ReturnType<typeof tone>) => ({
+    "data-level":level, fill:level === "unclassified" ? "url(#" + hatch + ")" : undefined,
+  });
+  const sample = (level: ReturnType<typeof tone>) => <svg aria-hidden="true" className={css.sample}>
+    <rect width="100%" height="100%" {...paint(level)}/>
+  </svg>;
+  const currentTone = tone(selected);
   const label = (id: MuscleId) => muscles.find(m => m.id === id)!.label + " · " + read(id).text;
   const problem = performed ? history.failed : schedule.failed;
   const missing = !performed && schedule.data && !plan;
@@ -169,12 +182,16 @@ export function Volume({data, bindBack, empty, detailed, recover}: Back & {
       {(["front","back"] as const).map(view =>
         <figure key={view}>
           <svg viewBox={VIEW_BOX}>
+            {view === "front" && <defs>
+              <pattern id={hatch} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                <rect width="6" height="6" fill="var(--zone-unset-bg)"/>
+                <rect width="2" height="6" fill="var(--zone-unset-line)"/>
+              </pattern>
+            </defs>}
             <Silhouette className={css.shape}/>
             {ZONES[view].map(zone => {
-              const reading = read(zone.id);
-              const shown = performed ? reading.made : reading.target;
               return <g key={zone.id} className={css.zone} data-selected={!!map && zone.id === selected}
-                data-level={shown.intensity} onClick={() => {if (map) pick(zone.id);}}>
+                {...paint(tone(zone.id))} onClick={() => {if (map) pick(zone.id);}}>
                 {map && <title>{label(zone.id)}</title>}
                 <path d={zone.d}/>
                 {zone.mirror && <path d={zone.d} transform={MIRROR}/>}
@@ -206,12 +223,17 @@ export function Volume({data, bindBack, empty, detailed, recover}: Back & {
         <p>{empty ? "Aún no hay sesiones guardadas" : "Sin series de trabajo en estos 7 días"}</p>
         {empty && <button type="button" onClick={() => go("Hoy")}>Ir a Hoy</button>}
       </div>}
-    <div className={css.scale}>
-      <span>0</span><i/><i/><i/><i/><i/><span>{RULES["volume.weeklySets"].value.max}+ series</span>
+    <div className={css.scale} aria-hidden="true">
+      {INTENSITY_LEVELS.map(level => <span key={level} data-current={currentTone === level}>{sample(level)}</span>)}
+      <span>{RULES["volume.weeklySets"].value.max}+ series</span>
     </div>
+    {typeof currentTone === "number" && <p>Nivel de volumen {currentTone} de {INTENSITY_LEVELS.length}</p>}
     <p className={css.muted}>El color indica volumen, no recuperación</p>
-    <p className={css.muted}>0 significa que no hay aporte de trabajo. «Sin clasificar» indica que no podemos atribuir
-      el volumen a ese músculo. «Sin datos» indica que falta una referencia para mostrar la cifra.</p>
+    <ul className={css.key}>
+      <li>{sample("zero")}<span>0 series · Sin aporte de trabajo</span></li>
+      <li>{sample("unclassified")}<span>Sin clasificar · No podemos atribuir el volumen a este músculo</span></li>
+      <li>{sample("unset")}<span>Sin datos · Falta una referencia para mostrar la cifra</span></li>
+    </ul>
     {detailed && map && map.twelfths[selected] !== null && <section className={css.panel}>
       <h3>Aporte a {muscles[index].label} · {periodLabel}</h3>
       <p className={css.muted}>Series equivalentes por ejercicio</p>

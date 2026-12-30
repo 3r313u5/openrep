@@ -35,15 +35,27 @@ export function seriesText(t: SessionTotals, work = false) {
 }
 
 export function positionName(session: EffectiveSession, row: SessionPosition) {
-  const label = session.provenance === "method" && sessionPositionLabel(session.closure.positions, row.positionId);
+  const {positions, start} = session.closure;
+  const label = session.provenance === "method" && start && sessionPositionLabel(positions, row.positionId, start);
   return label || (row.kind === "warmup" ? "Aproximación" : "Serie");
+}
+
+export function sessionWhen(read: SessionRead) {
+  if (read.state !== "completed") return;
+  const {habitDate, startedAt, startZone} = read.data.closure.start;
+  if (read.data.provenance !== "method") return dateLabel(habitDate);
+  return dateLabel(habitDate) + " a las " + new Date(startedAt).toLocaleTimeString("es-ES", {timeZone:startZone});
+}
+
+export function removalNotice(when?: string) {
+  return when ? "Sesión anulada · " + when : "Sesión anulada. Se ha retirado del historial.";
 }
 
 export function breakdown(session: EffectiveSession, totals: SessionTotals) {
   const warmups = session.closure.positions.filter(row => row.kind === "warmup");
   const done = warmups.filter(row => row.done).length;
   const lines = [seriesText(totals, !!warmups.length)];
-  if (warmups.length) lines.push(done + (done === 1 ? " aproximación hecha" : " aproximaciones hechas"));
+  if (done) lines.push(done + (done === 1 ? " aproximación hecha" : " aproximaciones hechas"));
   if (totals.compliance && totals.extras) lines.push(totals.extras + (totals.extras === 1 ? " serie extra" : " series extra"));
   const onlyWarmups = done > 0 && !totals.workSets;
   // El modo persistido describe solo trabajo. Una aproximación también es una ejecución.

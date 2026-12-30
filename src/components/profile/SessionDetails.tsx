@@ -5,7 +5,7 @@ import type { EffectiveSession, SessionPosition, SessionRead, SetCorrection, Set
 import { applyCorrection } from "@/lib/method/history";
 import { sessionTimes, sessionTotals } from "@/lib/method/metrics";
 import { exerciseById } from "@/lib/training-exercises";
-import { breakdown, completionText, confirmed, dateLabel, figuresText, modes, number, positionName, seriesText, totalText, value, type Completed } from "./readings";
+import { breakdown, completionText, confirmed, dateLabel, figuresText, modes, number, positionName, removalNotice, seriesText, sessionWhen, totalText, value, type Completed } from "./readings";
 import { historyError, Reading, Sheet, Status, Title, useAction, useBack, useObserved, useRead, useReadingFocus, type Back, type Scope } from "./controls";
 import { FigureError, FiguresFields, readFigures } from "./Fields";
 import { blocksEdit, SessionChanges, type SessionCheck } from "./SessionChanges";
@@ -21,11 +21,11 @@ export function Totals({session}: {session: EffectiveSession}) {
   const totals = sessionTotals(session);
   const kg = totalText(totals);
   const {compliance, tonnageCoverage} = totals;
-  const {lines, onlyWarmups} = breakdown(session, totals);
+  const {lines} = breakdown(session, totals);
   const times = sessionTimes(session);
   return <div className={css.stack}>
     <p className={css.value}><Series lines={lines}/></p>
-    {onlyWarmups && <p>Cuenta como día de entreno</p>}
+    {!totals.workSets && <p>El {dateLabel(session.closure.start.habitDate, false)} cuenta como día de entreno.</p>}
     {!compliance && <p>Sin plan previsto</p>}
     {!compliance && session.closure.mode === "partial" && <p>Cierre parcial</p>}
     {compliance && totals.workSets > 0 &&
@@ -87,10 +87,10 @@ function ChangeSession({bindBack, editing: {read, row, advanced = false}, close,
     if (button) return () => { fromSubmit.current = document.activeElement === button; };
   }, []);
   useLayoutEffect(() => {
-    if (outdated && fromSubmit.current && client.current() && document.activeElement === document.body)
+    if ((outdated || writing) && fromSubmit.current && client.current() && document.activeElement === document.body)
       reread.current?.focus();
     fromSubmit.current = false;
-  }, [client, outdated]);
+  }, [client, outdated, writing]);
   const date = read.data.closure.start.habitDate;
   const other = useRead(useCallback(async ({records, valid, state, seen}: Scope) => {
     const page = await value(records.history({from:date, to:date}));
@@ -104,7 +104,7 @@ function ChangeSession({bindBack, editing: {read, row, advanced = false}, close,
     // A texto ampliado, la consecuencia del día puede llegar después del foco inicial.
     const sheet = reread.current?.closest("dialog");
     const button = document.activeElement;
-    if (row || !client.current() || !sheet || !(button instanceof HTMLButtonElement) || !sheet.contains(button)) return;
+    if (!client.current() || !sheet || !(button instanceof HTMLButtonElement) || !sheet.contains(button)) return;
     const bounds = sheet.getBoundingClientRect();
     const box = button.getBoundingClientRect();
     if (box.top < bounds.top + 6 || box.bottom > bounds.bottom - 6)
@@ -138,11 +138,13 @@ function ChangeSession({bindBack, editing: {read, row, advanced = false}, close,
       }
     } else if (row) return;
     void action.run(async valid => {
+      if (form && form.contains(document.activeElement) && document.activeElement instanceof HTMLInputElement)
+        form.querySelector<HTMLButtonElement>("button[type=submit]")?.focus();
       setWriting(true);
       const result = await (correction ? records.correct(correction, rev) : records.voidSession(sessionId, rev));
       if (!valid()) return;
       if (!result.ok && result.reason === "stale") {
-        setWriting(false);
+        action.setError("La sesión ha cambiado. Vuelve a leerla antes de editar.");
         return;
       }
       if (!result.ok && !correction) {
@@ -158,6 +160,7 @@ function ChangeSession({bindBack, editing: {read, row, advanced = false}, close,
       if (!result.ok || result.value.resourceId !== sessionId || !confirmed(result.value)) {
         action.setError(result.ok && result.value.state === "rejected" ? "Se ha rechazado el cambio. Revisa la sesión." :
           result.ok && result.value.state === "conflict" ? "El cambio está en conflicto. Revisa la sesión." :
+          result.ok && correction ? "No se ha podido confirmar el recibo. Puedes consultarlo en Historial." :
           "No se ha podido confirmar el cambio. Vuelve a leer la sesión antes de editar.");
         return;
       }
@@ -168,16 +171,17 @@ function ChangeSession({bindBack, editing: {read, row, advanced = false}, close,
       if (!valid() || snapshot.activityRevision !== client.getSnapshot().activityRevision || fresh.sessionId !== sessionId) return;
       const [now] = seen.effective([fresh], snapshot);
       if (now.state === "voided" && fresh.state === "voided" && fresh.rev > rev) {
-        changed({text:"Sesión anulada"});
+        changed({text:removalNotice(sessionWhen(read))});
         return;
       }
       const updated = now.data?.closure.positions.find(p => p.positionId === row?.positionId);
-      if (!correction || now.state !== "completed" || !updated?.done || updated.done.rev <= correction.baseSetRev)
+      if (!row || !correction || now.state !== "completed" || !updated?.done || updated.done.rev <= correction.baseSetRev)
         throw new Error();
       const totals = sessionTotals(now.data);
       const kg = totalText(totals);
-      changed({id:correction.positionId, text:updated.kind === "warmup" ? "Aproximación corregida" : "Serie corregida. " +
-        (kg ? "Total, " + kg : seriesText(totals))});
+      const label = positionName(read.data, row);
+      changed({id:correction.positionId, text:label + " corregida" +
+        (updated.kind === "warmup" ? "" : ". " + (kg ? "Total, " + kg : seriesText(totals)))});
     }, "No se ha podido comprobar el registro. Vuelve a leer la sesión.");
   }
 
@@ -199,8 +203,11 @@ function ChangeSession({bindBack, editing: {read, row, advanced = false}, close,
       action.error || (failed ? "No se ha podido comprobar la revisión actual." :
         "La sesión ha cambiado. Comprueba el registro antes de continuar.");
     return <Sheet title={title} bindBack={bindBack} onClose={cancel}>
-      <p role="status">{asking ? <>Se quitará del historial.{other.data &&
-        " Es la única del " + dateLabel(date, false) + ", así que ese día dejará de contar"}</> : message}</p>
+      {asking && <p>{sessionWhen(read)}</p>}
+      <p role="status">{asking ? <>Se quitará del historial.
+        {read.data.provenance === "method" && read.data.closure.start.origin.kind === "routine" &&
+          " La cita no se volverá a abrir."}
+        {other.data && " Es la única del " + dateLabel(date, false) + ", así que ese día dejará de contar."}</> : message}</p>
       <button ref={reread} type="button" data-initial onClick={cancel}>
         {asking ? "Conservar sesión" : action.busy ? "Cerrar" : "Ver estado de la sesión"}
       </button>
@@ -211,19 +218,23 @@ function ChangeSession({bindBack, editing: {read, row, advanced = false}, close,
     </Sheet>;
   }
   return <Sheet title={"Corregir " + positionName(read.data, row).toLowerCase()} bindBack={bindBack} onClose={cancel}>
-    {conflict && <p role="status">La sesión ha cambiado. Comprueba el registro antes de continuar.</p>}
-    {failed && <p role="status">No se ha podido comprobar la revisión actual.</p>}
+    {!writing && conflict && <p role="status">La sesión ha cambiado. Comprueba el registro antes de continuar.</p>}
+    {!writing && failed && <p role="status">No se ha podido comprobar la revisión actual.</p>}
     <form className={css.stack} onInput={() => setValidation(undefined)}
       onSubmit={event => {event.preventDefault(); save(event.currentTarget);}}>
-      {!conflict && !failed && <PositionText session={read.data} position={row} advanced={advanced}/>}
-      <FiguresFields unit={row.unit} initial={row.done ? {...row.done, rir:perceived} : undefined}
-        validation={validation} editRir={editRir} onClear={() => {setValidation(undefined); action.setError("");}}/>
-      <button type="button" onClick={cancel}>Cancelar</button>
-      {action.error && <p className={css.error} role="alert">{action.error}</p>}
-      {state.writable && !outdated && <button ref={captureSubmit} className={css.primary} aria-disabled={action.busy || !latest} type="submit">
+      <fieldset className={css.stack} disabled={writing} hidden={writing}>
+        {!conflict && !failed && <PositionText session={read.data} position={row} advanced={advanced}/>}
+        <FiguresFields unit={row.unit} initial={row.done ? {...row.done, rir:perceived} : undefined}
+          validation={validation} editRir={editRir} onClear={() => {setValidation(undefined); action.setError("");}}/>
+      </fieldset>
+      {(writing || action.error) && <p className={action.error ? css.error : undefined} role={action.error ? "alert" : "status"}>
+        {action.error}{writing && " Cerrar esta hoja no cancela la solicitud."}
+      </p>}
+      <button ref={writing ? reread : undefined} type="button" onClick={cancel}>{writing ? "Cerrar" : "Cancelar"}</button>
+      {(state.writable || action.busy) && !outdated && <button ref={captureSubmit} className={css.primary} aria-disabled={action.busy || !latest} type="submit">
         {action.busy ? "Guardando…" : "Guardar corrección"}</button>}
     </form>
-    {outdated && <button ref={reread} type="button" onClick={cancel}>Volver a leer</button>}
+    {!writing && outdated && <button ref={reread} type="button" onClick={cancel}>Volver a leer</button>}
   </Sheet>;
 }
 
@@ -302,7 +313,7 @@ export function SessionDetails({sessionId, positionId, bindBack, back, lookup, r
   }, [client, edit, read, sessionId]);
   function close(result?: Update, reload = false) {
     if (result && !result.id) return back(result.text);
-    fromEditor.current = reload && (!!pending || !edit?.row);
+    fromEditor.current = reload;
     focus.current = fromEditor.current ? undefined : result?.id ?? edit?.row?.positionId;
     setWriting(false);
     setEdit(undefined);
@@ -314,17 +325,14 @@ export function SessionDetails({sessionId, positionId, bindBack, back, lookup, r
     <button type="button" onClick={() => back()}>Volver a la lista</button>
     <Status>{!edit && voided ? "Sesión anulada" :
       read?.state === "completed" && notice?.revision === state.activityRevision && notice.text}</Status>
-    {!edit && <SessionChanges lookup={lookup} rows={read && [read]} restore={() => detail.current?.querySelector("h2")?.focus()}
-      retry={query.failed ? query.retry : undefined}/>}
     {pending?.state === "conflict" && <p>Hay un conflicto con el cambio.{!voided && " Puedes consultar la sesión guardada."}</p>}
-    {pending?.state === "queued" && (!voided ? <p>Enviando el cambio…</p> :
-      pending.kind === "POST /sessions/{sessionId}/corrections" && <p>Corrección enviada sin recibo.</p>)}
+    {!edit && pending?.state === "queued" && <p>Esperando el recibo del cambio…</p>}
     {voided ? null : read?.state !== "completed" ?
       (read || (!edit && (query.failed || !notice))) &&
         <Recovery incomplete={read?.state === "incomplete"} failed={query.failed} retry={query.retry} recover={recover} capture={capture}
           secondary={lookup.changes.length > 0}/> :
       <section className={css.panel} ref={preserve}>
-        <h3>{dateLabel(read.data.closure.start.habitDate)} · {read.data.provenance === "legacy" ? "Sesión anterior" :
+        <h3>{sessionWhen(read)} · {read.data.provenance === "legacy" ? "Sesión anterior" :
           read.data.closure.start.origin.kind === "free" ? "Sesión libre" : "Rutina"}</h3>
         <Totals session={read.data}/>
         <ul className={css.list}>
@@ -341,6 +349,8 @@ export function SessionDetails({sessionId, positionId, bindBack, back, lookup, r
         {state.writable && !pending && <button type="button" className={css.danger}
           onClick={() => {setNotice(undefined); setEdit({read});}}>Anular sesión</button>}
       </section>}
+    {!edit && <SessionChanges lookup={lookup} rows={read && [read]} restore={() => detail.current?.querySelector("h2")?.focus()}
+      retry={query.failed ? query.retry : undefined}/>}
     {edit && <ChangeSession editing={edit} bindBack={bindBack} close={reload => close(undefined, reload)}
       latest={read} failed={query.failed} writing={writing} setWriting={setWriting} changed={close}/>}
   </div>;

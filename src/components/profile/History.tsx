@@ -5,7 +5,7 @@ import type { SessionRead, StrengthReference, VariantId } from "@/lib/method/con
 import { estimateReference, exerciseHistory, sessionTotals, type ExerciseHistory } from "@/lib/method/metrics";
 import { exerciseById } from "@/lib/training-exercises";
 import { weekFromInput } from "@/lib/training-model";
-import { breakdown, collect, dateLabel, figuresText, first, modes, number, pageAt, positionName, totalText, type Position } from "./readings";
+import { breakdown, collect, dateLabel, figuresText, first, modes, number, pageAt, positionName, removalNotice, sessionWhen, totalText, type Position } from "./readings";
 import { Pager, Reading, Status, useRead, useReadingFocus, type Back, type Scope } from "./controls";
 import { VariantField, invalid } from "./Fields";
 import { Series, SessionDetails } from "./SessionDetails";
@@ -68,32 +68,49 @@ function Trend({group, sessions, open, offset, set}: {
   </section>;
 }
 
-function ListRow({read, open, firstMissing}: {read: SessionRead; open: Open; firstMissing: boolean}) {
+function ListRow({id, read, open, firstMissing, removed}: {
+  id: string; read?: SessionRead; open: Open; firstMissing: boolean; removed: (id: string) => void;
+}) {
+  const capture = useCallback((button: HTMLButtonElement | null) => {
+    if (button) return () => { if (document.activeElement === button) removed(id); };
+  }, [id, removed]);
+  // Entre dos lecturas conservar el control, nunca las cifras del corte anterior.
+  if (!read) return <li className={css.stack}>
+    <div/>
+    <button ref={capture} type="button" aria-disabled="true" tabIndex={-1}>Consultando…</button>
+  </li>;
   if (read.state === "voided") return null;
   if (read.state !== "completed") return <li className={css.stack}>
     <p>Falta parte de este registro</p>
-    <button className={firstMissing ? css.primary : undefined} type="button" onClick={e => open(read,e.currentTarget,true)}>Recuperar</button>
+    <button ref={capture} className={firstMissing ? css.primary : undefined} type="button" onClick={e => open(read,e.currentTarget,true)}>Recuperar</button>
   </li>;
   const t = sessionTotals(read.data);
   const {start, positions} = read.data.closure;
   const kind = read.data.provenance === "legacy" ? "Sesión anterior" : start.origin.kind === "free" ? "Sesión libre" : "Rutina";
   return <li className={css.stack}>
     <div>
-      <h3>{kind} · {dateLabel(start.habitDate)}</h3>
+      <h3>{kind} · {sessionWhen(read)}</h3>
       <p><Series lines={breakdown(read.data, t).lines}/></p>
+      {!t.workSets && <p>Cuenta como día de entreno</p>}
       {totalText(t) && <p>{totalText(t)}</p>}
       {!t.compliance && <p>Sin plan previsto</p>}
       {positions.some(p => p.done && p.done.rev > 1) && <p className={css.muted}>Con correcciones</p>}
     </div>
-    <button type="button" onClick={e => open(read, e.currentTarget)}
-      aria-label={"Ver sesión del " + dateLabel(start.habitDate) + " a las " +
-        new Date(start.startedAt).toLocaleTimeString("es-ES", {timeZone:start.startZone})}>
+    <button ref={capture} type="button" onClick={e => open(read, e.currentTarget)}
+      aria-label={"Ver sesión del " + sessionWhen(read)}>
       Ver sesión
     </button>
   </li>;
 }
 
 type Filter = {from?: string; to?: string; variantId?: VariantId};
+type ReturnPoint = {index: number; order: string[]; top?: number};
+type Missing = {id: string; when?: string};
+
+function returnPoint(ids: string[], index: number, top?: number): ReturnPoint {
+  return {index, order:[...ids.slice(index), ...ids.slice(0, index).reverse()], top};
+}
+
 export function History({bindBack, timeline = false, advanced}: Back & {timeline?: boolean; advanced?: boolean}) {
   const {client, go} = useMethod();
   const [filter, setFilter] = useState<Filter>({});
@@ -108,34 +125,56 @@ export function History({bindBack, timeline = false, advanced}: Back & {timeline
   const [selected, select] = useState<Location>();
   const recovery = useRef<Task<SessionRead> | undefined>(undefined);
   const lookup = useSessionCheck(selected);
-  const hasChanges = !timeline && lookup.changes.length > 0;
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<{id: string; text: string}>();
+  const announceRemoval = useCallback((id: string, when?: string) => {
+    // La consulta de un recibo puede devolver una baja que ya anunció la lista.
+    setNotice(prior => prior?.id === id ? prior : {id, text:removalNotice(when)});
+  }, []);
   const list = useRef<HTMLDivElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const preserve = useReadingFocus();
-  const restore = useRef<{index: number; top: number} | null>(null);
-  const previous = useRef<{at: Position; filter: Filter; ids: string[]}>(null);
-  const lostFocus = useRef<string[] | null>(null);
+  const restore = useRef<ReturnPoint | null>(null);
+  const previous = useRef<{at: Position; filter: Filter; times: Map<string, string | undefined>; missing?: Missing}>(null);
+  const retry = useRef<HTMLButtonElement>(null);
+  const captureRetry = useCallback((button: HTMLButtonElement | null) => {
+    retry.current = button;
+    if (button) return () => {
+      retry.current = null;
+      if (document.activeElement === button) restore.current = returnPoint([], 0);
+    };
+  }, []);
   const enabled = !timeline || !!filter.variantId;
   const history = useRead(useCallback(async ({records, valid, state, seen}: Scope) => {
-    const page = await pageAt(cursor => records.history({...filter,cursor}), at, valid);
+    const page = await pageAt(async cursor => {
+      const read = await records.history({...filter,cursor});
+      // Si se cruzó la publicación de otra pestaña, consultar una vez el corte nuevo.
+      // Un fallo de transporte conserva el reintento manual.
+      return !read.ok && read.reason === "stale" && valid() ? records.history({...filter,cursor}) : read;
+    }, at, valid);
     if (!valid()) throw new Error();
     const rows = seen.effective(page.items, state).filter(row => row.state !== "voided");
     const prior = previous.current;
+    let unresolved: Missing | undefined;
     if (prior?.at === at && prior.filter === filter) {
-      const missing = prior.ids.filter(id => !rows.some(row => row.sessionId === id));
+      const candidates = [...prior.times.keys()];
+      if (prior.missing) candidates.push(prior.missing.id);
+      const missing = candidates.filter(id => !rows.some(row => row.sessionId === id));
       // Una página puede omitir las bajas o desplazar una fila a otra página.
       // Solo un estado efectivo de la misma sesión permite anunciar la baja.
       const id = missing.find(id => seen.voided(id)) ?? missing[0];
+      const when = id === prior.missing?.id ? prior.missing?.when : prior.times.get(id);
       if (id && !seen.voided(id)) {
         const detail = await records.session(id);
         if (!valid()) throw new Error();
         if (detail.ok && detail.value.sessionId === id) seen.effective([detail.value], state);
+        // Otra pestaña pudo cambiar el corte antes de que llegue la señal de actividad.
+        // Conservar la identidad para esa señal, sin reintentar en bucle ni asumir una baja.
+        if (!detail.ok && detail.reason === "stale") unresolved = {id, when};
       }
-      if (id && seen.voided(id)) setNotice("Sesión anulada");
+      if (id && seen.voided(id)) announceRemoval(id, when);
     }
-    return {page, rows};
-  }, [at, filter]), enabled && !selected, "activity", !!lookup.busy);
+    return {page, rows, unresolved};
+  }, [at, filter, announceRemoval]), enabled && !selected, "activity", !!lookup.busy);
   const refs = useRead(useCallback(async ({records, valid, seen}: Scope) => {
     const items = await collect(cursor => records.references(cursor), valid);
     if (!valid()) throw new Error();
@@ -148,53 +187,64 @@ export function History({bindBack, timeline = false, advanced}: Back & {timeline
     return {...history.data, groups};
   }, [history.data, refs.data, filter.variantId, timeline]);
   const query = history.failed || !timeline ? history : refs;
+  const [pageKeys, setPageKeys] = useState<{at: Position; filter: Filter; ids: string[]}>();
+  const ids = !timeline && data ? data.rows.map(row => row.sessionId) : undefined;
+  if (ids && (pageKeys?.at !== at || pageKeys.filter !== filter || pageKeys.ids.length !== ids.length ||
+    ids.some((id,i) => pageKeys.ids[i] !== id))) setPageKeys({at, filter, ids});
+  const updating = !data && !query.failed && !timeline && pageKeys?.at === at && pageKeys.filter === filter &&
+    pageKeys.ids.length > 0;
+  const rowIds = ids ?? (updating ? pageKeys.ids : data?.rows.filter(row => row.state === "incomplete").map(row => row.sessionId) ?? []);
 
-  // Al desmontar la página se guardan solo identidades, sin valores ni ID en el DOM.
+  // Conservar solo el orden y la fecha conocida de la página, sin poner ID en el DOM.
   const capture = useCallback((region: HTMLDivElement | null) => {
     if (!region || !data) return;
     if (timeline) return preserve(region);
-    const ids = data.rows.map(row => row.sessionId);
-    previous.current = {at, filter, ids};
-    return () => {
-      const buttons = Array.from(region.querySelectorAll("li button"));
-      const index = buttons.findIndex(button => button === document.activeElement);
-      if (index >= 0 && !restore.current)
-        lostFocus.current = [...ids.slice(index), ...ids.slice(0, index).reverse()];
-    };
+    const times = new Map(data.rows.map(row => [row.sessionId, sessionWhen(row)]));
+    previous.current = {at, filter, times, missing:data.unresolved};
   }, [at, data, filter, preserve, timeline]);
 
+  const removed = useCallback((id: string) => {
+    if (restore.current || !previous.current) return;
+    const ids = [...previous.current.times.keys()];
+    const index = ids.indexOf(id);
+    if (index >= 0) restore.current = returnPoint(ids, index);
+  }, []);
+
   useLayoutEffect(() => {
-    if (selected || (!data && !query.failed)) return;
-    const order = lostFocus.current;
-    lostFocus.current = null;
-    if (order && document.activeElement === document.body) {
-      const buttons = list.current?.querySelectorAll<HTMLButtonElement>("li button");
-      const id = order.find(id => data?.rows.some(row => row.sessionId === id));
-      const index = data?.rows.findIndex(row => row.sessionId === id) ?? -1;
-      (buttons?.[index] ?? title.current)?.focus();
+    if (selected || !client.current() || (!data && !query.failed)) return;
+    if (!restore.current) {
+      const current = document.activeElement;
+      if (current && list.current?.contains(current)) current.scrollIntoView({block:"nearest", behavior:"instant"});
+      return;
     }
-    if (!restore.current) return;
-    const {index, top} = restore.current;
+    const {index, order, top} = restore.current;
     restore.current = null;
     if (document.activeElement !== document.body) return;
     const buttons = list.current?.querySelectorAll<HTMLButtonElement>("li button");
-    const target = buttons?.[Math.min(index, buttons.length - 1)] ?? title.current;
+    // Si cambió toda la página, conservar la posición entre las filas nuevas.
+    // El título solo recibe el foco cuando no queda ninguna acción de fila.
+    const id = order.find(id => data?.rows.some(row => row.sessionId === id));
+    const match = id && data ? data.rows.findIndex(row => row.sessionId === id) : index;
+    const target = query.failed ? retry.current : buttons?.[Math.min(match, buttons.length - 1)] ?? title.current;
     target?.focus({preventScroll:true});
-    if (target) window.scrollBy({top:target.getBoundingClientRect().top - top, behavior:"instant"});
-  }, [data, selected, query.failed]);
+    if (target && top !== undefined && (timeline || id === order[0]))
+      window.scrollBy({top:target.getBoundingClientRect().top - top, behavior:"instant"});
+    target?.scrollIntoView({block:"nearest", behavior:"instant"});
+  }, [client, data, selected, query.failed, timeline]);
 
   function open(row: Location, button: HTMLButtonElement, recover?: true) {
     if (!client.current() || !client.records || !client.getSnapshot().readable || recovery.current) return;
     if (recover) recovery.current = client.records.session(row.sessionId, {recover:true});
+    const index = Array.from(list.current!.querySelectorAll("li button")).indexOf(button);
+    restore.current = returnPoint(timeline ? [] : [...(previous.current?.times.keys() ?? [])], index, button.getBoundingClientRect().top);
     previous.current = null;
-    restore.current = {index:Array.from(list.current!.querySelectorAll("li button")).indexOf(button), top:button.getBoundingClientRect().top};
-    setNotice("");
+    setNotice(undefined);
     select({sessionId:row.sessionId, positionId:row.positionId});
   }
 
   function update(next: Filter) {
     setError("");
-    setNotice("");
+    setNotice(undefined);
     setOffsets({});
     setFilter(next);
     move(first);
@@ -217,10 +267,8 @@ export function History({bindBack, timeline = false, advanced}: Back & {timeline
   return <>
     <div className={css.stack} hidden={!!selected}>
       <h3 ref={title} tabIndex={-1}>{timeline ? "Cronología" : "Sesiones guardadas"}</h3>
-      <Status>{notice || (data?.page.restarted ? "Se ha actualizado la lista" : "")}</Status>
-      {!timeline && !selected && <SessionChanges lookup={lookup} rows={data?.rows} restore={() => title.current?.focus()}
-        onVoided={() => setNotice("Sesión anulada")} retry={history.failed ? history.retry : undefined}/>}
-      {!timeline && (filtered || expanded || filterFocus || !!data?.rows.length || (data && data.page.cursors.length > 1)) &&
+      <Status>{notice?.text || (data?.page.restarted ? "Se ha actualizado la lista" : "")}</Status>
+      {!timeline && (filtered || expanded || filterFocus || updating || !!data?.rows.length || (data && data.page.cursors.length > 1)) &&
         <div className={css.row}>
           <button type="button" aria-controls={filterId} aria-expanded={expanded}
             onFocus={() => keepFilter(true)} onBlur={() => keepFilter(false)}
@@ -243,10 +291,11 @@ export function History({bindBack, timeline = false, advanced}: Back & {timeline
           <button type="submit">{timeline ? "Ver evolución" : "Filtrar historial"}</button>
         </>}
       </form>
-      {enabled && !selected && (!data ? <Reading {...query}/> : <div className={css.stack} ref={capture}>
+      {enabled && !selected && (!data && !updating ? <Reading {...query} retryRef={captureRetry} pending={notice ? "" : undefined}/> :
+        <div className={css.stack} ref={capture} aria-busy={updating}>
         {timeline && filter.variantId && <p>{exerciseById(filter.variantId)?.name}</p>}
         <div ref={list} className={css.stack}>
-          {timeline && data.groups.length > 0 && <>
+          {timeline && data && data.groups.length > 0 && <>
             <p className={css.muted}>Marcas de las sesiones de esta página y referencias del periodo, por unidad y modo de carga.</p>
             {data.groups.map(group => {
               const key = group.unit + group.loadMode;
@@ -254,19 +303,22 @@ export function History({bindBack, timeline = false, advanced}: Back & {timeline
                 set={index => setOffsets({...offsets, [key]:index})}/>;
             })}
           </>}
-          <ul className={css.list}>{data.rows.filter(row => !timeline || row.state === "incomplete").map(row =>
-            <ListRow key={row.sessionId} read={row} open={open}
-              firstMissing={!hasChanges && row === data.rows.find(item => item.state === "incomplete")}/>)}</ul>
-          {timeline && !data.groups.length && data.rows.length > 0 && data.rows.every(r => r.state === "completed") &&
+          <ul className={css.list}>{rowIds.map(id =>
+            <ListRow key={id} id={id} read={data?.rows.find(row => row.sessionId === id)} open={open} removed={removed}
+              firstMissing={id === data?.rows.find(item => item.state === "incomplete")?.sessionId}/>)}</ul>
+          {timeline && data && !data.groups.length && data.rows.length > 0 && data.rows.every(r => r.state === "completed") &&
             <p>Sin series de trabajo de esta variante en la página.</p>}
-          {!data.rows.length && !data.groups.length && (filter.variantId || filter.from || filter.to || data.page.cursors.length > 1
+          {data && !data.rows.length && !data.groups.length && (filter.variantId || filter.from || filter.to || data.page.cursors.length > 1
             ? <p>Sin registros en esta página con estos filtros.</p>
-            : <><p>Aún no hay sesiones guardadas</p><button className={hasChanges ? undefined : css.primary} type="button" onClick={() => go("Hoy")}>Ir a Hoy</button></>)}
+            : <><p>{notice ? "No quedan sesiones guardadas" : "Aún no hay sesiones guardadas"}</p>
+              <button className={css.primary} type="button" onClick={() => go("Hoy")}>Ir a Hoy</button></>)}
         </div>
-        <Pager page={data.page} move={next => {setNotice(""); setOffsets({}); move(next); title.current?.focus();}}/>
+        {data && <Pager page={data.page} move={next => {setNotice(undefined); setOffsets({}); move(next); title.current?.focus();}}/>}
       </div>)}
+      {!timeline && !selected && <SessionChanges lookup={lookup} rows={data?.rows} restore={() => title.current?.focus()}
+        onVoided={id => announceRemoval(id, previous.current?.times.get(id))} retry={history.failed ? history.retry : undefined}/>}
     </div>
     {selected && <SessionDetails {...selected} lookup={lookup} recoveryRef={recovery} bindBack={bindBack} advanced={advanced}
-      back={text => {recovery.current = undefined; setNotice(text ?? ""); select(undefined);}}/>}
+      back={text => {recovery.current = undefined; setNotice(text ? {id:selected.sessionId, text} : undefined); select(undefined);}}/>}
   </>;
 }
