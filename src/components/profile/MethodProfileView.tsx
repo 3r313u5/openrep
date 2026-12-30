@@ -5,6 +5,7 @@ import { useMethod } from "@/components/navigation/MethodContext";
 import { Reading, Title, Visit, useBack, useRead, type Back, type Scope } from "./controls";
 import { dateLabel, number, value } from "./readings";
 import { PreferencesPanel, Practice } from "./Practice";
+import { ProfileSettings } from "./ProfileSettings";
 import { History } from "./History";
 import { Records } from "./Records";
 import { Review, Volume, useVolume } from "./Volume";
@@ -41,9 +42,8 @@ function Settings({settings, bindBack, profile, close}: Props & {
       <section className={css.stack}>
         <Title>Ajustes</Title>
         <button type="button" onClick={close}>Volver al perfil</button>
-        {!profile.data ? <Reading {...profile} pending="Consultando tus ajustes" message="No se han podido consultar tus ajustes."/> :
-          data && <div className={css.panel}>
-            <p>{data.level === "beginner" ? "Principiante" : "Avanzado"} · {data.detail === "simple" ? "Vista sencilla" : "Vista detallada"}</p>
+        <ProfileSettings {...profile}/>
+        {data && (data.timeBudget || !!data.equipment?.length) && <div className={css.panel}>
             {data.timeBudget && <p>{data.timeBudget.declaredMinutes} min disponibles
               {data.timeBudget.changingRoomMinutes !== null && " · " + data.timeBudget.changingRoomMinutes + " min de vestuario"}</p>}
             {!!data.equipment?.length && <p>Material · {data.equipment.map(item => item.replaceAll("_"," ")).join(", ")}</p>}
@@ -100,7 +100,8 @@ function Profile({settings, bindBack}: Props) {
         <button type="button" onClick={e => open("Ajustes", e.currentTarget)}>Ajustes</button>
       </header>
       {state.status === "blocked" ? <Reading failed retry={() => void client.refresh()}/> : <>
-        <Volume data={volume} bindBack={bindBack} empty={empty} recover={button => open("Historial", button)}/>
+        <Volume data={volume} bindBack={bindBack} empty={empty} detailed={profile.data?.data?.detail === "detailed"}
+          recover={button => open("Historial", button)}/>
         <nav className={css.links} aria-label="Consultas">
           {sections.map(label => <button key={label} type="button" aria-label={label}
             aria-describedby={label === "Historial" ? "perfil-habito" : undefined}
