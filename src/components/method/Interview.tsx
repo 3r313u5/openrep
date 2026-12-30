@@ -214,7 +214,7 @@ export function Question({ step, interview, profile, references, addReference, p
           <ExerciseChoices choices={choices} selected={form[step]!} update={ids => set({ ...form, [step]: ids })}/>
         </>}
         {step === "references" && <>
-          <p>Opcional. Solo orienta el peso inicial. No suma series ni días de entrenamiento.</p>
+          <p>Opcional. Solo orienta el peso inicial. No suma series ni días de entreno.</p>
           {availableRefs.slice(0, referenceCount).map(ref => {
             const estimate = estimateReference(ref);
             return <Choice name={step} key={ref.referenceId} checked={form.references!.includes(ref.referenceId)}

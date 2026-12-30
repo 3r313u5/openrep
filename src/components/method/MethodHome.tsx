@@ -304,7 +304,7 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
   const agendaContent = (
     <AgendaSpace waiting={outdated ? "agenda" : !!data && !habitReady && "habit"}>
       {habitReady && !outdated && <p className={s.accent}>{formatDate(data.today)} · {data.dates.length} {data.dates.length === 1 ?
-        "día de entrenamiento" : "días de entrenamiento"}</p>}
+        "día de entreno" : "días de entreno"}</p>}
       {!closuresFirst && heading}
       {(!data || outdated) && !issue && <p className={s.reading}>Consultando tu agenda…</p>}
       {issue && <div className={s.alert}><h3 tabIndex={-1} ref={issueRef}>
@@ -336,7 +336,8 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
             Registro incompleto. Hay que recuperar esta sesión.</p>)}
         <Action onClick={() => go("Perfil", "perfil-historial")}>Ver historial</Action>
       </section>}
-      {!outdated && !other && next && <div className={s.panel}><p className={s.muted}>Próxima cita · {formatDate(next.occurrence.date)}</p>
+      {!outdated && !other && next && <div className={s.panel}>
+        <p className={s.muted}>{showDay && today.flexible ? "Después" : "Próxima cita"} · {formatDate(next.occurrence.date)}</p>
         <strong>{next.day.name}</strong>{next.flexible && <p>Fecha sugerida</p>}</div>}
     </AgendaSpace>
   );
