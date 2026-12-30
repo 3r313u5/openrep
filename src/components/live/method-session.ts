@@ -17,8 +17,8 @@ export const numberText = (n?: number | null) => n == null ? "" : String(n).repl
 export const series = (n: number) => n === 1 ? "1 serie" : `${n} series`;
 export const approximations = (n: number) => n === 1 ? "1 aproximación" : `${n} aproximaciones`;
 
-export function positionLabel(positions: MethodDraft["positions"], row: SessionPosition, lower = false) {
-  const text = sessionPositionLabel(positions, row.positionId) ?? (row.kind === "warmup" ? "Aproximación" : "Serie");
+export function positionLabel(session: Pick<MethodDraft, "start" | "positions">, row: SessionPosition, lower = false) {
+  const text = sessionPositionLabel(session.positions, row.positionId, session.start) ?? (row.kind === "warmup" ? "Aproximación" : "Serie");
   return lower ? text.toLocaleLowerCase("es") : text;
 }
 
@@ -38,7 +38,7 @@ export function progressText(draft: MethodDraft, row: SessionPosition) {
     return `${warmup ? "Aproximación" : "Trabajo"} · ${series(work.length)} ${work.length === 1 ? "hecha" : "hechas"}`;
   }
   if (planned === draft.positions.length) {
-    return `${positionLabel(draft.positions, row)} de ${planned} · ${covered} ${covered === 1 ? "hecha" : "hechas"}`;
+    return `${positionLabel(draft, row)} de ${planned} · ${covered} ${covered === 1 ? "hecha" : "hechas"}`;
   }
   const kind = warmup ? "Aproximación" : row.origin === "extra" ? "Extra" : "Trabajo";
   const extras = extra ? ` · ${extra} ${extra === 1 ? "extra" : "extras"}` : "";

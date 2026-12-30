@@ -40,14 +40,14 @@ export function MethodReview({ active, bindBack, onContinue, onClose, onEdit, on
   }
 
   const action = saving ? "Guardando sesión" : retry ? "Reintentar" :
-    unreviewed ? `Volver a la ${positionLabel(draft.positions, unreviewed, true)}` : ids.length ? `Añadir ${ids.length} y guardar` :
+    unreviewed ? `Volver a la ${positionLabel(draft, unreviewed, true)}` : ids.length ? `Añadir ${ids.length} y guardar` :
     empty ? "Cerrar sin series" : noWork ? `Guardar ${approximations(warmups)}` :
     complete || planned === undefined ? "Guardar sesión" : `Guardar ${series(work.length)}`;
 
   return (
     <section className="ms-stack ms-review">
       <h2 tabIndex={-1} ref={title} aria-describedby={retry ? "ms-close-error" : undefined}>
-        {retry ? "Error de guardado" : unreviewed ? `La ${positionLabel(draft.positions, unreviewed, true)} tiene valores sin registrar` :
+        {retry ? "Error de guardado" : unreviewed ? `La ${positionLabel(draft, unreviewed, true)} tiene valores sin registrar` :
           bulk ? "Revisa las series pendientes" : "Revisar sesión"}
       </h2>
       {unreviewed ? <>
@@ -62,15 +62,15 @@ export function MethodReview({ active, bindBack, onContinue, onClose, onEdit, on
           "Cuenta como día de entreno. Las aproximaciones no suman volumen de trabajo."}</p>}
         {done.map(row => (
           <button type="button" key={row.positionId} className="ms-row" onClick={() => onEdit(row)}>
-            <strong>{exerciseName(row)} · {positionLabel(draft.positions, row)}</strong>
+            <strong>{exerciseName(row)} · {positionLabel(draft, row)}</strong>
             <span>{recordedText(row)}</span>
-            <span>Corregir {positionLabel(draft.positions, row, true)}</span>
+            <span>Corregir {positionLabel(draft, row, true)}</span>
           </button>
         ))}
         {[...skipped, ...removed].map(row => <p key={row.positionId}>
-          {exerciseName(row)} · {positionLabel(draft.positions, row)} · {row.state === "skipped" ? "Omitida" : "Quitada"}
+          {exerciseName(row)} · {positionLabel(draft, row)} · {row.state === "skipped" ? "Omitida" : "Quitada"}
         </p>)}
-        {edited.map(row => <p key={row.positionId}>{exerciseName(row)} · {positionLabel(draft.positions, row)} · Ajustes excluidos · {editText(row)}</p>)}
+        {edited.map(row => <p key={row.positionId}>{exerciseName(row)} · {positionLabel(draft, row)} · Ajustes excluidos · {editText(row)}</p>)}
         {eligible.length > 0 && !bulk && <button type="button" onClick={() => setChecked(eligible.map(p => p.positionId))}>
           {eligible.length === 1 ? "También hice la pendiente" : `También hice las ${eligible.length} pendientes`}
         </button>}
@@ -83,10 +83,10 @@ export function MethodReview({ active, bindBack, onContinue, onClose, onEdit, on
                 <input type="checkbox" checked={ids.includes(row.positionId)}
                   onChange={event => setChecked(event.target.checked ? [...ids, row.positionId] :
                     ids.filter(id => id !== row.positionId))} />
-                {exerciseName(row)} · {positionLabel(draft.positions, row)} · {figuresText(row)}
+                {exerciseName(row)} · {positionLabel(draft, row)} · {figuresText(row)}
               </label>
-              <button type="button" aria-label={`Editar ${positionLabel(draft.positions, row, true)} · ${exerciseName(row)}`}
-                onClick={() => onEdit(row)}>Editar {positionLabel(draft.positions, row, true)}</button>
+              <button type="button" aria-label={`Editar ${positionLabel(draft, row, true)} · ${exerciseName(row)}`}
+                onClick={() => onEdit(row)}>Editar {positionLabel(draft, row, true)}</button>
             </div>
           ))}
           <button type="button" onClick={() => setChecked(null)}>Volver a lo registrado</button>

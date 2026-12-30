@@ -3,7 +3,7 @@ import test from "node:test";
 import type { MethodState, Operation } from "../../lib/method-client/types.ts";
 import { addPosition, adjustPosition, closeSession, postponePosition, registerSet, setPositionState,
   startSession, undoSet } from "../../lib/method/session.ts";
-import { closureDestination, endsPracticeExercise, fieldText, lastRegistered, mayRetry, pendingClosure, practiceVariant,
+import { closureDestination, endsPracticeExercise, fieldText, lastRegistered, mayRetry, pendingClosure, positionLabel, practiceVariant,
   progressText, recordedText, reviewWork, showEffort, validateFields } from "./method-session.ts";
 
 const time = "2026-12-29T18:00:00Z";
@@ -73,6 +73,15 @@ test("una aproximación no adelanta el trabajo previsto y una libre no tiene den
   assert.equal(progressText(partial, partial.positions[3]), "Aproximación · 1 de 8 series hechas");
   const free = registerSet(sample(), "s0", time, true);
   assert.equal(progressText(free, free.positions[1]), "Trabajo · 1 serie hecha");
+});
+
+test("la acción y el pendiente usan el inicio de la libre y conservan el tipo sin número en legado", () => {
+  const draft = registerSet(sample(), "s1", time, false);
+  const closure = closeSession(draft, { closedAt: time });
+  const row = closure.positions[1];
+  assert.equal(positionLabel(draft, row, true), "serie 2");
+  assert.equal(positionLabel(closure, row), "Serie 2");
+  assert.equal(positionLabel({ ...closure, start: { ...closure.start, rulesVersion: null } }, row), "Serie");
 });
 
 test("el esfuerzo visible distingue cero, falta de dato, práctica y objetivo confirmado en bloque", () => {
