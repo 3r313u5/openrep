@@ -1,31 +1,38 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useMethod } from "@/components/navigation/MethodContext";
+import type { Task } from "@/lib/method-client/types";
 import type { EffectiveSession, SessionPosition, SessionRead, SetCorrection, SetFigures } from "@/lib/method/contracts";
 import { applyCorrection } from "@/lib/method/history";
 import { sessionTimes, sessionTotals } from "@/lib/method/metrics";
 import { exerciseById } from "@/lib/training-exercises";
-import { confirmed, dateLabel, figuresText, modes, number, seriesText, totalText, value, type Completed } from "./readings";
+import { breakdown, completionText, confirmed, dateLabel, figuresText, modes, number, positionName, seriesText, totalText, value, type Completed } from "./readings";
 import { historyError, Reading, Sheet, Status, Title, useAction, useBack, useObserved, useRead, useReadingFocus, type Back, type Scope } from "./controls";
 import { FigureError, FiguresFields, readFigures } from "./Fields";
 import { blocksEdit, SessionChanges, type SessionCheck } from "./SessionChanges";
 import css from "./profile.module.css";
 
+export function Series({lines}: {lines: readonly string[]}) {
+  return <>{lines.map((line, i) => <span key={line} className={i ? css.muted : undefined}>
+    {i > 0 && <br/>}{line}
+  </span>)}</>;
+}
+
 export function Totals({session}: {session: EffectiveSession}) {
   const totals = sessionTotals(session);
   const kg = totalText(totals);
-  const {compliance, extras, tonnageCoverage} = totals;
+  const {compliance, tonnageCoverage} = totals;
+  const {lines, onlyWarmups} = breakdown(session, totals);
   const times = sessionTimes(session);
   return <div className={css.stack}>
-    <p className={css.value}>{seriesText(totals)}</p>
+    <p className={css.value}><Series lines={lines}/></p>
+    {onlyWarmups && <p>Cuenta como día de entreno</p>}
     {!compliance && <p>Sin plan previsto</p>}
-    {!compliance && session.closure.mode === "empty" && <p>Cierre vacío</p>}
     {!compliance && session.closure.mode === "partial" && <p>Cierre parcial</p>}
-    {compliance &&
+    {compliance && totals.workSets > 0 &&
       <p>{session.closure.mode === "complete" && compliance.planned > 0 && compliance.done === compliance.planned
-        ? "Plan completado" : session.closure.mode === "empty" ? "Cierre vacío" : "Cierre parcial"}
-        {compliance.planned > 0 && " · " + number(compliance.done / compliance.planned * 100) + " %"}
+        ? "Plan completado" : "Cierre parcial"}
+        {compliance.planned > 0 && " · " + completionText(totals)}
       </p>}
-    {!!extras && compliance && <p>{extras} {extras === 1 ? "serie extra" : "series extra"}</p>}
     {kg && <p>Total, {kg} · {tonnageCoverage.counted} de {tonnageCoverage.of} con carga comparable</p>}
     {!kg && totals.workSets > 0 && !totals.workSeconds && <p>Sin carga total comparable</p>}
     <p className={css.muted}>Duración · {number(Math.round(times.totalSec))} s
@@ -33,27 +40,33 @@ export function Totals({session}: {session: EffectiveSession}) {
   </div>;
 }
 
-export function PositionText({position}: {position: SessionPosition}) {
-  const {done, perceived, target, kind, ordinal, state, loadMode} = position;
+export function PositionText({session, position, advanced}: {
+  session: EffectiveSession; position: SessionPosition; advanced: boolean;
+}) {
+  const {done, perceived, target, state, loadMode} = position;
+  const bulk = done?.rirSource === "bulk_target";
+  const showGoal = advanced && session.provenance === "method" && position.unit === "reps";
   return <>
-    <p><strong>{exerciseById(position.variant)?.name} · {kind === "work" ? "Serie" : "Aproximación"} {ordinal}</strong></p>
+    <p><strong>{exerciseById(position.variant)?.name} · {positionName(session, position)}</strong></p>
     {done ? <>
       <p>{done.rev > 1 ? "Corregida" : "Hecha"} · {figuresText(done)} · {modes[loadMode]}</p>
-      <p className={css.muted}>{done.source === "plan" ? "Confirmada en bloque" : "Registro individual"}
-        {done.rir !== null && " · RIR " + number(done.rir) +
-          (done.rirSource === "legacy" ? " sin verificar" : done.rirSource === "bulk_target" ? " · objetivo confirmado" : " informado")}
-        {target?.rir != null && " · Objetivo de RIR " + number(target.rir)}
-        {perceived && " · Percepción " + ("rir" in perceived ? number(perceived.rir) +
-          (perceived.answer === "at_least" ? " o más" : "") : perceived.answer === "unknown" ? "No lo sé" : "omitida")}
+      <p className={css.muted}>{bulk && done.rir !== null ? "Objetivo RIR " + number(done.rir) + " · confirmado en bloque" :
+        done.source === "plan" ? "Confirmada en bloque" : "Registro individual"}
+        {showGoal && !bulk && (target?.rir == null ? " · Sin objetivo" : " · Objetivo " + number(target.rir))}
+        {done.rirSource === "legacy" && done.rir !== null && " · RIR sin verificar · " + number(done.rir)}
       </p>
+      {(showGoal || done.rirSource === "visible") && <p>RIR percibido · {done.rirSource === "visible" && done.rir !== null
+        ? number(done.rir) : "Sin dato"}</p>}
+      {perceived && <p>Respuesta al reto · {"rir" in perceived ? number(perceived.rir) +
+          (perceived.answer === "at_least" ? " o más" : "") : perceived.answer === "unknown" ? "No lo sé" : "omitida"}</p>}
     </> : <p>{state === "removed" ? "Quitada" : state === "skipped" ? "Omitida" : "Sin hacer"}</p>}
   </>;
 }
 
-type Editing = {read: Completed; row?: SessionPosition};
+type Editing = {read: Completed; row?: SessionPosition; advanced?: boolean};
 type Update = {id?: string; text: string};
 
-function ChangeSession({bindBack, editing: {read, row}, close, changed, latest, failed, writing, setWriting}: Back & {
+function ChangeSession({bindBack, editing: {read, row, advanced = false}, close, changed, latest, failed, writing, setWriting}: Back & {
   editing: Editing; close: (reload: boolean) => void; changed: (update: Update) => void;
   latest?: SessionRead; failed: boolean; writing: boolean; setWriting: (active: boolean) => void;
 }) {
@@ -62,6 +75,8 @@ function ChangeSession({bindBack, editing: {read, row}, close, changed, latest, 
   const action = useAction();
   const [validation, setValidation] = useState<FigureError>();
   const {sessionId, rev} = read;
+  const editRir = advanced && row?.unit === "reps" && read.data.provenance === "method";
+  const perceived = row?.done?.rirSource === "visible" ? row.done.rir : null;
   const annulment = row ? undefined : state.pending.find(op =>
     op.kind === "POST /sessions/{sessionId}/void" && blocksEdit(op, sessionId));
   const conflict = latest && (latest.state !== "completed" || latest.rev !== rev);
@@ -106,7 +121,9 @@ function ChangeSession({bindBack, editing: {read, row}, close, changed, latest, 
       try {
         const next = readFigures(form, row.unit);
         const keys = row.unit === "seconds" ? ["seconds", "rir"] as const : ["weightKg", "reps", "rir"] as const;
-        for (const key of keys) if (next[key] !== row.done[key]) changes[key] = next[key];
+        for (const key of keys) {
+          if (key === "rir" ? editRir && next.rir !== perceived : next[key] !== row.done[key]) changes[key] = next[key];
+        }
       } catch (error) {
         if (!(error instanceof FigureError)) throw error;
         action.setError("");
@@ -144,7 +161,7 @@ function ChangeSession({bindBack, editing: {read, row}, close, changed, latest, 
           "No se ha podido confirmar el cambio. Vuelve a leer la sesión antes de editar.");
         return;
       }
-      seen.observe({sessionId, rev:rev+1, state:correction ? "incomplete" : "voided"});
+      seen.observe({sessionId, rev:rev+1, state:"incomplete"});
       if (result.value.current) seen.observe(result.value.current);
       const snapshot = client.getSnapshot();
       const fresh = await value(records.session(sessionId));
@@ -159,7 +176,8 @@ function ChangeSession({bindBack, editing: {read, row}, close, changed, latest, 
         throw new Error();
       const totals = sessionTotals(now.data);
       const kg = totalText(totals);
-      changed({id:correction.positionId, text:"Serie corregida. " + (kg ? "Total, " + kg : seriesText(totals))});
+      changed({id:correction.positionId, text:updated.kind === "warmup" ? "Aproximación corregida" : "Serie corregida. " +
+        (kg ? "Total, " + kg : seriesText(totals))});
     }, "No se ha podido comprobar el registro. Vuelve a leer la sesión.");
   }
 
@@ -184,7 +202,7 @@ function ChangeSession({bindBack, editing: {read, row}, close, changed, latest, 
       <p role="status">{asking ? <>Se quitará del historial.{other.data &&
         " Es la única del " + dateLabel(date, false) + ", así que ese día dejará de contar"}</> : message}</p>
       <button ref={reread} type="button" data-initial onClick={cancel}>
-        {asking ? "Conservar sesión" : action.busy ? "Cerrar" : "Volver a leer"}
+        {asking ? "Conservar sesión" : action.busy ? "Cerrar" : "Ver estado de la sesión"}
       </button>
       {!outdated && (state.writable || action.busy) && <button ref={captureSubmit} className={css.danger} type="button"
         aria-disabled={action.busy || !latest} onClick={() => save()}>
@@ -192,13 +210,14 @@ function ChangeSession({bindBack, editing: {read, row}, close, changed, latest, 
       </button>}
     </Sheet>;
   }
-  return <Sheet title="Corregir una serie" bindBack={bindBack} onClose={cancel}>
+  return <Sheet title={"Corregir " + positionName(read.data, row).toLowerCase()} bindBack={bindBack} onClose={cancel}>
     {conflict && <p role="status">La sesión ha cambiado. Comprueba el registro antes de continuar.</p>}
     {failed && <p role="status">No se ha podido comprobar la revisión actual.</p>}
     <form className={css.stack} onInput={() => setValidation(undefined)}
       onSubmit={event => {event.preventDefault(); save(event.currentTarget);}}>
-      {!conflict && !failed && <PositionText position={row} />}
-      <FiguresFields unit={row.unit} initial={row.done ?? undefined} validation={validation}/>
+      {!conflict && !failed && <PositionText session={read.data} position={row} advanced={advanced}/>}
+      <FiguresFields unit={row.unit} initial={row.done ? {...row.done, rir:perceived} : undefined}
+        validation={validation} editRir={editRir} onClear={() => {setValidation(undefined); action.setError("");}}/>
       <button type="button" onClick={cancel}>Cancelar</button>
       {action.error && <p className={css.error} role="alert">{action.error}</p>}
       {state.writable && !outdated && <button ref={captureSubmit} className={css.primary} aria-disabled={action.busy || !latest} type="submit">
@@ -208,8 +227,8 @@ function ChangeSession({bindBack, editing: {read, row}, close, changed, latest, 
   </Sheet>;
 }
 
-function Recovery({incomplete, failed, retry, capture, secondary}: {
-  incomplete: boolean; failed: boolean; retry: () => void; secondary: boolean;
+function Recovery({incomplete, failed, retry, recover, capture, secondary}: {
+  incomplete: boolean; failed: boolean; retry: () => void; recover: () => void; secondary: boolean;
   capture: (node: HTMLButtonElement | null) => void | (() => void);
 }) {
   const [requested, mark] = useState(false);
@@ -218,14 +237,19 @@ function Recovery({incomplete, failed, retry, capture, secondary}: {
   return <div className={css.stack}>
     <p role="status">{failed ? historyError : waiting ? "Cargando tu historial" : "Falta parte de este registro"}</p>
     <button type="button" className={secondary ? undefined : css.primary} ref={capture} aria-disabled={waiting}
-      onClick={() => {if (!waiting) {mark(true); retry();}}}>Recuperar</button>
+      onClick={() => {if (!waiting) {mark(true); recover();}}}>Recuperar</button>
   </div>;
 }
 
-export function SessionDetails({sessionId, positionId, bindBack, back, lookup}: Back & {
+const readLevel = async ({records}: Scope) => (await value(records.profile())).data?.level === "advanced";
+
+export function SessionDetails({sessionId, positionId, bindBack, back, lookup, recoveryRef, advanced}: Back & {
   sessionId: string; positionId?: string; back: (notice?: string) => void; lookup: SessionCheck;
+  recoveryRef: RefObject<Task<SessionRead> | undefined>;
+  advanced?: boolean;
 }) {
   const {state, client} = useMethod();
+  const seen = useObserved();
   const [edit, setEdit] = useState<Editing>();
   const [writing, setWriting] = useState(false);
   const [notice, setNotice] = useState<{text: string; revision: number}>();
@@ -243,11 +267,23 @@ export function SessionDetails({sessionId, positionId, bindBack, back, lookup}: 
   // lectura del detalle mientras P4 pasa del recibo al estado efectivo.
   const checking = lookup.changes.some(op => op.opId === lookup.busy);
   const query = useRead(useCallback(async ({records, valid, seen, state}: Scope) => {
-    const detail = await value(records.session(sessionId));
+    // Consumir una sola vez la consulta iniciada por el botón, incluida la de la fila.
+    // Las invalidaciones posteriores vuelven siempre a la lectura ordinaria.
+    const request = recoveryRef.current;
+    recoveryRef.current = undefined;
+    const detail = await value(request ?? records.session(sessionId));
     if (!valid() || detail.sessionId !== sessionId) throw new Error();
     return seen.effective([detail], state)[0];
-  }, [sessionId]), !writing, "activity", checking);
+  }, [sessionId, recoveryRef]), !writing, "activity", checking);
+  function recover() {
+    if (recoveryRef.current || checking || !client.current() || !client.records || !client.getSnapshot().readable) return;
+    recoveryRef.current = client.records.session(sessionId, {recover:true});
+    query.retry();
+  }
   const read = query.data;
+  const level = useRead(readLevel, advanced === undefined && read?.state === "completed", "visit");
+  const showRir = advanced ?? level.data ?? false;
+  const voided = seen.voided(sessionId);
   const pending = state.pending.find(op => blocksEdit(op, sessionId));
   useLayoutEffect(() => {
     const fromRecovery = transfer.current;
@@ -276,14 +312,16 @@ export function SessionDetails({sessionId, positionId, bindBack, back, lookup}: 
   return <div ref={detail} className={css.stack}>
     <Title>Detalle de la sesión</Title>
     <button type="button" onClick={() => back()}>Volver a la lista</button>
+    <Status>{!edit && voided ? "Sesión anulada" :
+      read?.state === "completed" && notice?.revision === state.activityRevision && notice.text}</Status>
     {!edit && <SessionChanges lookup={lookup} rows={read && [read]} restore={() => detail.current?.querySelector("h2")?.focus()}
       retry={query.failed ? query.retry : undefined}/>}
-    {pending?.state === "conflict" && <p>Hay un conflicto con el cambio. Puedes consultar la sesión guardada.</p>}
-    {pending?.state === "queued" && <p>Enviando el cambio…</p>}
-    <Status>{read?.state === "completed" && notice?.revision === state.activityRevision && notice.text}</Status>
-    {read?.state === "voided" ? <p>Sesión anulada</p> : read?.state !== "completed" ?
+    {pending?.state === "conflict" && <p>Hay un conflicto con el cambio.{!voided && " Puedes consultar la sesión guardada."}</p>}
+    {pending?.state === "queued" && (!voided ? <p>Enviando el cambio…</p> :
+      pending.kind === "POST /sessions/{sessionId}/corrections" && <p>Corrección enviada sin recibo.</p>)}
+    {voided ? null : read?.state !== "completed" ?
       (read || (!edit && (query.failed || !notice))) &&
-        <Recovery incomplete={read?.state === "incomplete"} failed={query.failed} retry={query.retry} capture={capture}
+        <Recovery incomplete={read?.state === "incomplete"} failed={query.failed} retry={query.retry} recover={recover} capture={capture}
           secondary={lookup.changes.length > 0}/> :
       <section className={css.panel} ref={preserve}>
         <h3>{dateLabel(read.data.closure.start.habitDate)} · {read.data.provenance === "legacy" ? "Sesión anterior" :
@@ -291,11 +329,13 @@ export function SessionDetails({sessionId, positionId, bindBack, back, lookup}: 
         <Totals session={read.data}/>
         <ul className={css.list}>
           {read.data.closure.positions.map(row => <li key={row.positionId} className={css.stack}>
-            <PositionText position={row}/>
+            <PositionText session={read.data} position={row} advanced={showRir}/>
             {row.done && state.writable && !pending && <button type="button" ref={node => {
               if (node) buttons.current.set(row.positionId,node); else buttons.current.delete(row.positionId);
-            }} onClick={() => {setNotice(undefined); setEdit({read,row});}}
-              aria-label={"Corregir serie " + row.ordinal + " de " + exerciseById(row.variant)?.name}>Corregir serie</button>}
+            }} onClick={() => {setNotice(undefined); setEdit({read,row,advanced:showRir});}}
+              aria-label={"Corregir " + positionName(read.data, row).toLowerCase() + " de " + exerciseById(row.variant)?.name}>
+              Corregir {positionName(read.data, row).toLowerCase()}
+            </button>}
           </li>)}
         </ul>
         {state.writable && !pending && <button type="button" className={css.danger}

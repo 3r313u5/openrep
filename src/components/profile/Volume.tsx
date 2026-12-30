@@ -4,7 +4,7 @@ import { Silhouette } from "@/components/BodyMap";
 import { MIRROR, VIEW_BOX, ZONES } from "@/components/body-map-paths";
 import { MUSCLES, weekFromInput, type MuscleId } from "@/lib/training-model";
 import { exerciseById } from "@/lib/training-exercises";
-import { plannedMap, trainingWindows, volumeDisplay } from "@/lib/method/metrics";
+import { plannedMap, trainingWindows, volumeDisplay, type MuscleMap } from "@/lib/method/metrics";
 import { reviewReasons, type ReviewSignals } from "@/lib/method/progression";
 import { RULES } from "@/lib/method/rules";
 import { agendaRows, collect, dateLabel, leadingMuscle, muscleReading, number, today, value } from "./readings";
@@ -62,6 +62,13 @@ type VolumeData = ReturnType<typeof useVolume>;
 type Mode = "Realizada" | "Planificada";
 type SheetName = "Series por músculo" | "Cómo se cuenta";
 
+function Contributions({map, selected}: {map: MuscleMap; selected: MuscleId}) {
+  return Object.entries(map.byVariant).map(([variant, item]) => {
+    const sets = volumeDisplay(item.twelfths[selected]).sets;
+    return sets === null ? null : <p key={variant}>{exerciseById(variant)?.name} · {number(sets)}</p>;
+  });
+}
+
 function Explanation({data, mode, selected}: {data: VolumeData; mode: Mode; selected: MuscleId}) {
   const {end, setEnd, windows, plan, target, agenda, schedule, history} = data;
   const map = mode === "Realizada" ? windows?.lastSeven : target;
@@ -71,13 +78,10 @@ function Explanation({data, mode, selected}: {data: VolumeData; mode: Mode; sele
   return <>
     <p>Contamos series equivalentes. Una serie física puede trabajar varios músculos.
       Las aportaciones indirectas son parciales y el reparto es provisional.</p>
-    <p>Cada fecha de inicio cuenta una vez, aunque entrenes varias veces ese día.</p>
+    <p>Las aproximaciones no suman volumen. Cada fecha de inicio cuenta una vez, aunque entrenes varias veces ese día.</p>
     {map && <div>
       <h3>{muscles.find(m => m.id === selected)?.label} · {mode}</h3>
-      {Object.entries(map.byVariant).map(([variant, item]) => {
-        const sets = volumeDisplay(item.twelfths[selected]).sets;
-        return sets === null ? null : <p key={variant}>{exerciseById(variant)?.name} · {number(sets)}</p>;
-      })}
+      <Contributions map={map} selected={selected}/>
     </div>}
     <div className={css.row}>
       <button type="button" onClick={() => setEnd(shift(end, -7))}>Semana anterior</button>
@@ -109,8 +113,8 @@ function Explanation({data, mode, selected}: {data: VolumeData; mode: Mode; sele
   </>;
 }
 
-export function Volume({data, bindBack, empty, recover}: Back & {
-  data: VolumeData; empty: boolean; recover: (button: HTMLButtonElement) => void;
+export function Volume({data, bindBack, empty, detailed, recover}: Back & {
+  data: VolumeData; empty: boolean; detailed: boolean; recover: (button: HTMLButtonElement) => void;
 }) {
   const {go} = useMethod();
   const [sheet, show] = useState<SheetName>();
@@ -199,13 +203,20 @@ export function Volume({data, bindBack, empty, recover}: Back & {
       performed && incomplete ? <button type="button" onClick={e => recover(e.currentTarget)}>Recuperar</button> :
       missing ? <button type="button" onClick={() => go("Plan")}>Preparar rutina</button> :
       performed && actual && !actual.physicalSets && <div>
-        <p>{empty ? "Aún no hay sesiones guardadas" : "Sin series en estos 7 días"}</p>
+        <p>{empty ? "Aún no hay sesiones guardadas" : "Sin series de trabajo en estos 7 días"}</p>
         {empty && <button type="button" onClick={() => go("Hoy")}>Ir a Hoy</button>}
       </div>}
     <div className={css.scale}>
       <span>0</span><i/><i/><i/><i/><i/><span>{RULES["volume.weeklySets"].value.max}+ series</span>
     </div>
     <p className={css.muted}>El color indica volumen, no recuperación</p>
+    <p className={css.muted}>0 significa que no hay aporte de trabajo. «Sin clasificar» indica que no podemos atribuir
+      el volumen a ese músculo. «Sin datos» indica que falta una referencia para mostrar la cifra.</p>
+    {detailed && map && map.twelfths[selected] !== null && <section className={css.panel}>
+      <h3>Aporte a {muscles[index].label} · {periodLabel}</h3>
+      <p className={css.muted}>Series equivalentes por ejercicio</p>
+      <Contributions map={map} selected={selected}/>
+    </section>}
     <button type="button" aria-haspopup="dialog" onClick={() => {announce(undefined); show("Series por músculo");}}>
       Ver todos los músculos
     </button>

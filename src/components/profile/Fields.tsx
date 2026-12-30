@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { SetFigures, SetUnit, VariantId } from "@/lib/method/contracts";
 import { EXERCISES } from "@/lib/training-exercises";
 import { parseSetValues } from "@/lib/live-session";
@@ -29,11 +29,14 @@ export class FigureError extends Error {
   }
 }
 
-function FigureInput({name, label, value, validation}: {
+function FigureInput({name, label, value, validation, onClear}: {
   name: keyof SetFigures; label: string; value: string | number; validation?: FigureError;
+  onClear?: () => void;
 }) {
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
+  const [empty, setEmpty] = useState(value === "");
+  const [cleared, announce] = useState(false);
   const error = validation?.field === name ? validation : undefined;
   useLayoutEffect(() => {
     if (!error) return;
@@ -43,6 +46,7 @@ function FigureInput({name, label, value, validation}: {
   return <div>
     <label htmlFor={id}>{label}</label>
     <input ref={input} id={id} name={name} defaultValue={value}
+      onInput={onClear ? event => {setEmpty(!event.currentTarget.value); announce(false);} : undefined}
       inputMode={name === "reps" || name === "seconds" ? "numeric" : "decimal"}
       placeholder={name === "rir" ? "Sin dato" : undefined}
       aria-invalid={error ? true : undefined} aria-describedby={error ? id + "-error" : undefined}/>
@@ -50,19 +54,30 @@ function FigureInput({name, label, value, validation}: {
     {error && <p className={css.fieldError} id={id + "-error"} role={error.announce ? "alert" : undefined}>
       {error.message}
     </p>}
+    {onClear && <>
+      <button type="button" className={css.clearRir} aria-disabled={empty} onClick={() => {
+        if (empty || !input.current?.value) return;
+        input.current.value = "";
+        setEmpty(true);
+        onClear();
+        announce(true);
+      }}>Borrar RIR</button>
+      <p role="status">{cleared && "RIR sin dato"}</p>
+    </>}
   </div>;
 }
 
-export function FiguresFields({unit, initial, max = false, draft = {}, validation}: {
+export function FiguresFields({unit, initial, max = false, draft = {}, validation, editRir, onClear}: {
   unit: SetUnit; initial?: SetFigures; max?: boolean; draft?: Record<string, string>;
-  validation?: FigureError;
+  validation?: FigureError; editRir?: boolean; onClear?: () => void;
 }) {
   return <>
     {unit === "reps" && <FigureInput name="weightKg" label="Peso (kg)" validation={validation}
       value={draft.weightKg ?? initial?.weightKg?.toString().replace(".", ",") ?? ""}/>}
     {!max && <FigureInput name={unit} label={unit === "seconds" ? "Segundos" : "Repeticiones"}
       validation={validation} value={draft[unit] ?? initial?.[unit] ?? ""}/>}
-    {!max && <FigureInput name="rir" label="RIR informado (opcional)" validation={validation}
+    {!max && editRir !== false && <FigureInput name="rir" label={editRir ? "RIR percibido" : "RIR informado (opcional)"}
+      onClear={onClear} validation={validation}
       value={draft.rir ?? initial?.rir?.toString().replace(".", ",") ?? ""}/>}
   </>;
 }
