@@ -6,7 +6,7 @@ import { acceptDraft, blankDay, editSlot, manualPlan } from "../../lib/method/pl
 import { materializeAgenda } from "../../lib/method/agenda.ts";
 import { REFERENCE_CASES as rc } from "../../lib/method/reference-cases.test.ts";
 import type { MethodState, Operation } from "../../lib/method-client/types.ts";
-import { agendaRows, first, muscleReading, Observed, pageAt, seriesText, summaryOperation, totalText } from "./readings.ts";
+import { agendaRows, first, leadingMuscle, muscleReading, Observed, pageAt, seriesText, summaryOperation, totalText } from "./readings.ts";
 
 const partial = rc.partialClosure.input;
 const sessionId = partial.start.sessionId;
@@ -45,16 +45,24 @@ test("P8 · T-ISO, T-CERO y RC-19. Cero, tiempo y ausencia de tonelaje se muestr
 
 test("P8 · T-REG. Unidades, valores nulos y escala fija del mapa", () => {
   const six = muscleMap(["press_banca","press_banca","press_banca","press_banca","extension_triceps_polea","extension_triceps_polea"]);
+  assert.equal(leadingMuscle(six), "triceps");
   assert.equal(six.physicalSets,6);
   assert.equal(six.twelfths.pectoral,48);
   assert.equal(six.twelfths.triceps,48);
   const none = muscleMap([]);
   const press = (n: number) => muscleMap(Array.from({length:n}, () => "press_banca" as const));
-  assert.equal(muscleReading("pectoral", none, press(6)).text, "0 hechas de 6 previstas");
-  assert.match(muscleReading("pectoral", none, none).text, /Sin datos/);
-  assert.match(muscleReading("gemelos", six, six).text, /Sin clasificar/);
-  assert.notEqual(muscleReading("pectoral", press(5), none).made.intensity,
-    muscleReading("pectoral", press(16), none).made.intensity);
+  assert.equal(muscleReading("pectoral", none, press(6), "same").text, "0 hechas de 6 previstas");
+  assert.match(muscleReading("pectoral", none, none, "same").text, /Sin datos/);
+  assert.match(muscleReading("gemelos", six, six, "same").text, /Sin clasificar/);
+  assert.equal(leadingMuscle(press(1)), "pectoral");
+  assert.equal(leadingMuscle(none, press(6)), "triceps");
+  assert.equal(muscleReading("pectoral", press(1), press(6), "routine").text, "1 hecha en 7 días · 6 previstas en la rutina");
+  assert.equal(muscleReading("pectoral", press(1), press(6), "week").text, "1 hecha en 7 días · 6 previstas por semana");
+  assert.equal(muscleReading("gemelos", six, six, "routine").text, "Sin clasificar");
+  assert.equal(muscleReading("pectoral", undefined, press(6), "routine").text, "6 previstas en la rutina");
+  assert.equal(muscleReading("pectoral", press(1), undefined, "routine").text, "1 hecha en 7 días");
+  assert.notEqual(muscleReading("pectoral", press(5), none, "same").made.intensity,
+    muscleReading("pectoral", press(16), none, "same").made.intensity);
 });
 
 test("P8 · El resumen solo acepta la operación vigente y el detalle del mismo recurso", () => {

@@ -5,7 +5,7 @@ import { applyCorrection } from "@/lib/method/history";
 import { sessionTimes, sessionTotals } from "@/lib/method/metrics";
 import { exerciseById } from "@/lib/training-exercises";
 import { confirmed, dateLabel, figuresText, modes, number, seriesText, totalText, value, type Completed } from "./readings";
-import { Reading, Sheet, Status, Title, useAction, useBack, useObserved, useRead, useReadingFocus, type Back, type Scope } from "./controls";
+import { historyError, Reading, Sheet, Status, Title, useAction, useBack, useObserved, useRead, useReadingFocus, type Back, type Scope } from "./controls";
 import { FigureError, FiguresFields, readFigures } from "./Fields";
 import css from "./profile.module.css";
 
@@ -158,6 +158,20 @@ function ChangeSession({bindBack, editing: {read, row}, close, changed, latest, 
   </Sheet>;
 }
 
+function Recovery({incomplete, failed, retry, capture}: {
+  incomplete: boolean; failed: boolean; retry: () => void;
+  capture: (node: HTMLButtonElement | null) => void | (() => void);
+}) {
+  const [requested, mark] = useState(false);
+  if (!incomplete && !requested) return <Reading failed={failed} retry={retry}/>;
+  const waiting = !incomplete && !failed;
+  return <div className={css.stack}>
+    <p role="status">{failed ? historyError : waiting ? "Cargando tu historial" : "Falta parte de este registro"}</p>
+    <button type="button" className={css.primary} ref={capture} aria-disabled={waiting}
+      onClick={() => {if (!waiting) {mark(true); retry();}}}>Recuperar</button>
+  </div>;
+}
+
 export function SessionDetails({sessionId, positionId, bindBack, back}: Back & {
   sessionId: string; positionId?: string; back: (notice?: string) => void;
 }) {
@@ -166,6 +180,11 @@ export function SessionDetails({sessionId, positionId, bindBack, back}: Back & {
   const [writing, setWriting] = useState(false);
   const [notice, setNotice] = useState<{text: string; revision: number}>();
   const preserve = useReadingFocus();
+  const detail = useRef<HTMLDivElement>(null);
+  const transfer = useRef(false);
+  const capture = useCallback((button: HTMLButtonElement | null) => {
+    if (button) return () => { transfer.current = document.activeElement === button; };
+  }, []);
   const focus = useRef(positionId);
   const buttons = useRef(new Map<string, HTMLButtonElement>());
   useBack(bindBack, () => back());
@@ -177,11 +196,19 @@ export function SessionDetails({sessionId, positionId, bindBack, back}: Back & {
   const read = query.data;
   const pending = state.pending.some(op => op.resourceId === sessionId);
   useLayoutEffect(() => {
+    const fromRecovery = transfer.current;
+    transfer.current = false;
+    if (fromRecovery && read?.state === "completed" && client.current() && document.activeElement === document.body) {
+      // P4 vuelve a validar el registro al resolver el incompleto. El encabezado
+      // con la fecha se desmonta en ese intervalo, el del detalle permanece.
+      detail.current?.querySelector("h2")?.focus();
+      return;
+    }
     if (!edit && read && focus.current) {
       buttons.current.get(focus.current)?.focus();
       focus.current = undefined;
     }
-  }, [edit, read]);
+  }, [client, edit, read]);
   function close(result?: Update, reload = false) {
     if (result && !result.id) return back(result.text);
     focus.current = result?.id ?? edit?.row?.positionId;
@@ -190,15 +217,14 @@ export function SessionDetails({sessionId, positionId, bindBack, back}: Back & {
     setNotice(result ? {text:result.text, revision:client.getSnapshot().activityRevision} : undefined);
     if (result || query.failed || reload) query.retry();
   }
-  return <div className={css.stack}>
+  return <div ref={detail} className={css.stack}>
     <Title>Detalle de la sesión</Title>
     <button type="button" onClick={() => back()}>Volver a la lista</button>
     <Status>{read?.state === "completed" && notice?.revision === state.activityRevision && notice.text}</Status>
-    {!read ? !edit && (query.failed || !notice) && <Reading {...query}/> : read.state !== "completed" ?
-      <div className={css.stack}>
-        <p>{read.state === "voided" ? "Sesión anulada" : "Falta parte de este registro"}</p>
-        {read.state === "incomplete" && <button type="button" className={css.primary} onClick={query.retry}>Recuperar</button>}
-      </div> : <section className={css.panel} ref={preserve}>
+    {read?.state === "voided" ? <p>Sesión anulada</p> : read?.state !== "completed" ?
+      (read || (!edit && (query.failed || !notice))) &&
+        <Recovery incomplete={read?.state === "incomplete"} failed={query.failed} retry={query.retry} capture={capture}/> :
+      <section className={css.panel} ref={preserve}>
         <h3>{dateLabel(read.data.closure.start.habitDate)} · {read.data.provenance === "legacy" ? "Sesión anterior" :
           read.data.closure.start.origin.kind === "free" ? "Sesión libre" : "Rutina"}</h3>
         <Totals session={read.data}/>

@@ -1,14 +1,14 @@
-import { useCallback, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMethod } from "@/components/navigation/MethodContext";
 import { Silhouette } from "@/components/BodyMap";
 import { MIRROR, VIEW_BOX, ZONES } from "@/components/body-map-paths";
 import { MUSCLES, weekFromInput, type MuscleId } from "@/lib/training-model";
 import { exerciseById } from "@/lib/training-exercises";
-import { plannedMap, trainingWindows, volumeDisplay, type MuscleMap } from "@/lib/method/metrics";
+import { plannedMap, trainingWindows, volumeDisplay } from "@/lib/method/metrics";
 import { reviewReasons, type ReviewSignals } from "@/lib/method/progression";
 import { RULES } from "@/lib/method/rules";
-import { agendaRows, collect, dateLabel, muscleReading, number, today, value } from "./readings";
-import { Reading, useRead, useReadingFocus, type Scope } from "./controls";
+import { agendaRows, collect, dateLabel, leadingMuscle, muscleReading, number, today, value } from "./readings";
+import { historyError, Reading, Sheet, useRead, type Back, type Scope } from "./controls";
 import css from "./profile.module.css";
 
 const muscles = MUSCLES.map(m => m.id === "pectoral" ? {...m, label:"Pecho"} : m);
@@ -21,149 +21,231 @@ function shift(date: string, days: number) {
   return d.toISOString().slice(0, 10);
 }
 
-async function volume({records, valid, state, seen}: Scope, end: string) {
+async function calendar({records}: Scope) {
+  const current = await value(records.currentPlan());
+  const plan = current.data;
+  return {plan, appointments:agendaRows(current), target:plan ? plannedMap(plan.days) : undefined};
+}
+
+async function activity({records, valid, state, seen}: Scope, end: string) {
   const period = trainingWindows([], end);
   const from = period.lastSeven.from;
   const to = shift(period.agenda.monday, 6);
-  const [current, rows] = await Promise.all([
-    value(records.currentPlan()),
-    collect(cursor => records.history({from, to, cursor}), valid),
-  ]);
+  const rows = await collect(cursor => records.history({from, to, cursor}), valid);
   if (!valid()) throw new Error();
-  const plan = current.data;
-  const appointments = agendaRows(current);
-  const agenda = appointments.filter(o => weekFromInput(o.date) === period.agenda.monday);
-  const reads = seen.effective(rows, state).filter(row => {
-    const id = row.data?.closure.start.occurrenceId;
-    return !id || !appointments.some(o => o.id === id && o.status === "voided");
-  });
-  const incomplete = reads.some(row => row.state === "incomplete") ||
-    appointments.some(o => o.status === "incomplete" && (o.date >= from && o.date <= to ||
-      reads.some(row => row.data?.closure.start.occurrenceId === o.id)));
-  return { plan, frequency:plan?.weeklyFrequency, agenda, target:plannedMap(plan?.days ?? []),
-    windows:trainingWindows(reads, end), incomplete };
+  return seen.effective(rows, state);
 }
 
-function Avatar({actual, planned, mode, selected, select, list, setList}: {
-  actual: MuscleMap; planned: MuscleMap; mode: "Realizada" | "Planificada";
-  selected: MuscleId; select: (id: MuscleId) => void;
-  list: boolean; setList: (shown: boolean) => void;
-}) {
-  const map = mode === "Realizada" ? actual : planned;
-  const current = muscles.find(m => m.id === selected)!;
-  const byVariant = Object.entries(map.byVariant).flatMap(([variant, item]) => {
-    const sets = volumeDisplay(item.twelfths[selected]).sets;
-    return sets === null ? [] : [exerciseById(variant)?.name + " · " + number(sets)];
-  });
-  return <>
-    <p>El color indica volumen, no recuperación</p>
-    <button type="button" aria-expanded={list} onClick={() => setList(!list)}>
-      {list ? "Volver al mapa" : "Ver todos los músculos"}
-    </button>
-    {list ? <ul className={css.tiles}>{muscles.map(({id, label}) =>
-      <li key={id} className={css.stack}>
-        <button type="button" aria-pressed={id === selected} onClick={() => select(id)}>
-          {label} · {muscleReading(id, actual, planned).text}
-        </button>
-      </li>)}</ul> :
-      <div className={css.figures} aria-hidden="true">
-        {(["front","back"] as const).map(view =>
-          <svg key={view} viewBox={VIEW_BOX}>
-            <Silhouette className={css.shape} />
-            {ZONES[view].map(zone => {
-              const reading = muscleReading(zone.id, actual, planned);
-              const shown = mode === "Realizada" ? reading.made : reading.target;
-              return <g key={zone.id} className={css.zone} data-selected={zone.id === selected}
-                data-level={shown.intensity} onClick={() => select(zone.id)}>
-                <title>{muscles.find(m => m.id === zone.id)?.label} · {reading.text}</title>
-                <path d={zone.d} />
-                {zone.mirror && <path d={zone.d} transform={MIRROR} />}
-              </g>;
-            })}
-          </svg>)}
-      </div>}
-    <div role="status" aria-atomic="true">
-      <h3>{current.label} · {muscleReading(selected, actual, planned).text}</h3>
-      <p className={css.muted}>{mode} · {byVariant.join(" · ") || "Sin aportes clasificados"}</p>
-    </div>
-    <p className={css.muted}>Series equivalentes. El reparto entre músculos es provisional. La escala llega a {RULES["volume.weeklySets"].value.max} series.</p>
-  </>;
-}
-
-export function Volume() {
-  const restore = useReadingFocus();
-  const [list, setList] = useState(false);
+export function useVolume(ready: boolean, defer: boolean) {
   const [end, setEnd] = useState(today);
-  const [selected, select] = useState<MuscleId>("pectoral");
-  const [mode, change] = useState<"Realizada" | "Planificada">("Realizada");
-  const query = useRead(useCallback((scope: Scope) => volume(scope, end), [end]), true, "agenda");
-  const data = query.data;
-  const period = data?.windows;
-  const recent = period?.frequency[selected]?.at(-1);
-  const expected = data && number(data.target.physicalSets) +
-    (data.target.physicalSets === 1 ? " serie prevista" : " series previstas");
-  return <div className={css.stack}>
+  const schedule = useRead(calendar, ready, "calendar");
+  const history = useRead(useCallback((scope: Scope) => activity(scope, end), [end]), ready, "activity", defer);
+  const data = useMemo(() => {
+    const {plan, target, appointments = []} = schedule.data ?? {};
+    const monday = weekFromInput(end);
+    const agenda = appointments.filter(o => weekFromInput(o.date) === monday);
+    const rows = history.data?.filter(row => {
+      const id = row.data?.closure.start.occurrenceId;
+      return !id || !appointments.some(o => o.id === id && o.status === "voided");
+    });
+    const windows = rows && trainingWindows(rows, end);
+    const incomplete = rows?.some(row => row.state === "incomplete") ||
+      (windows && appointments.some(o => o.status === "incomplete" &&
+        (o.date >= windows.lastSeven.from && o.date <= shift(windows.agenda.monday, 6) ||
+          rows?.some(row => row.data?.closure.start.occurrenceId === o.id))));
+    return {plan, target, agenda, incomplete, windows:incomplete ? undefined : windows};
+  }, [end, schedule.data, history.data]);
+  return {end, setEnd, schedule, history, ...data};
+}
+
+type VolumeData = ReturnType<typeof useVolume>;
+type Mode = "Realizada" | "Planificada";
+type SheetName = "Series por músculo" | "Cómo se cuenta";
+
+function Explanation({data, mode, selected}: {data: VolumeData; mode: Mode; selected: MuscleId}) {
+  const {end, setEnd, windows, plan, target, agenda, schedule, history} = data;
+  const map = mode === "Realizada" ? windows?.lastSeven : target;
+  const recent = windows?.frequency[selected]?.at(-1);
+  const expected = target && number(target.physicalSets) +
+    (target.physicalSets === 1 ? " serie prevista" : " series previstas");
+  return <>
+    <p>Contamos series equivalentes. Una serie física puede trabajar varios músculos.
+      Las aportaciones indirectas son parciales y el reparto es provisional.</p>
+    <p>Cada fecha de inicio cuenta una vez, aunque entrenes varias veces ese día.</p>
+    {map && <div>
+      <h3>{muscles.find(m => m.id === selected)?.label} · {mode}</h3>
+      {Object.entries(map.byVariant).map(([variant, item]) => {
+        const sets = volumeDisplay(item.twelfths[selected]).sets;
+        return sets === null ? null : <p key={variant}>{exerciseById(variant)?.name} · {number(sets)}</p>;
+      })}
+    </div>}
     <div className={css.row}>
       <button type="button" onClick={() => setEnd(shift(end, -7))}>Semana anterior</button>
       <button type="button" onClick={() => setEnd(today())}>Hoy</button>
       <button type="button" onClick={() => setEnd(shift(end, 7))}>Semana siguiente</button>
     </div>
-    {(!data || !period) ? <Reading {...query} message="No se ha podido comprobar la agenda y la carga. Tu registro se conserva." /> :
-      <section className={css.panel} ref={restore}>
-        <h3>Agenda · Semana del {dateLabel(period.agenda.monday)}</h3>
-        {!data.incomplete && <p>{number(period.agenda.physicalSets)}
-          {period.agenda.physicalSets === 1 ? " serie realizada" : " series realizadas"}</p>}
-        {data.agenda.map(({day,date,id,status,reservation}) => <p key={id}>
+    {data.incomplete ? <p>Falta parte de este registro</p> : !windows ? <Reading {...history}/> :
+      <div role="status">
+        <h3>Últimos siete días</h3>
+        <p>Del {dateLabel(windows.lastSeven.from, false)} al {dateLabel(end)} · {windows.lastSeven.physicalSets}
+          {windows.lastSeven.physicalSets === 1 ? " serie física" : " series físicas"}</p>
+        {recent && <p>{recent.hoursSincePrevious !== null
+          ? number(recent.hoursSincePrevious) + " h entre los dos últimos estímulos relevantes de estos días"
+          : "Sin intervalo preciso entre estímulos relevantes en estos días"}</p>}
+        <h3>Agenda · Semana del {dateLabel(windows.agenda.monday)}</h3>
+        <p>{number(windows.agenda.physicalSets)}{windows.agenda.physicalSets === 1 ? " serie realizada" : " series realizadas"}</p>
+      </div>}
+    {!schedule.data ? <Reading {...schedule} pending="Consultando la rutina" message="No se ha podido comprobar la agenda."/> :
+      !plan ? <p>Sin plan previsto</p> : <>
+        {plan.weeklyFrequency == null ?
+          <p>{expected} al hacer la rutina una vez. Objetivo semanal sin determinar.</p> :
+          <p>Objetivo semanal · {plan.weeklyFrequency} {plan.weeklyFrequency === 1 ? "sesión" : "sesiones"} · {expected}</p>}
+        {agenda.map(({day,date,id,status,reservation}) => <p key={id}>
           {day.weekday == null ? "Fecha sugerida · " : "Fecha fija · "}{dateLabel(date, false)} · {day.name}
           {(status !== "available" || !reservation) && " · " + statusLabels[status]}
           {reservation && " · " + reservationLabels[reservation]}
         </p>)}
-        {!data.plan ? <p>Sin plan previsto</p> : data.frequency == null ?
-          <p>{expected} al hacer la rutina una vez. Objetivo semanal sin determinar.</p> :
-          <p>Objetivo semanal · {data.frequency} {data.frequency === 1 ? "sesión" : "sesiones"} · {expected}</p>}
-        <h3>Últimos siete días</h3>
-        <p>Del {dateLabel(period.lastSeven.from, false)} al {dateLabel(end)}
-          {!data.incomplete && " · " + period.lastSeven.physicalSets +
-            (period.lastSeven.physicalSets === 1 ? " serie física" : " series físicas")}</p>
-        {data.incomplete ? <p>Falta parte de este registro. Revisa el historial antes de comparar el volumen.</p> :
-          <>
-            <div className={css.row} role="group" aria-label="Volumen muscular">
-              {(["Realizada", "Planificada"] as const).map(option =>
-                <button key={option} type="button" aria-pressed={mode === option} onClick={() => change(option)}>{option}</button>)}
-            </div>
-            <p className={css.muted}>Realizada en los últimos siete días
-              {data.plan && (data.frequency == null ? " · Planificada para una ejecución de la rutina" : " · Planificada por semana")}
-            </p>
-            <Avatar actual={period.lastSeven} planned={data.target} mode={mode} selected={selected}
-              select={select} list={list} setList={setList}/>
-            {recent && <p>{recent.hoursSincePrevious !== null
-              ? number(recent.hoursSincePrevious) + " h entre los dos últimos estímulos relevantes de estos días"
-              : "Sin intervalo preciso entre estímulos relevantes en estos días"}</p>}
-          </>}
-      </section>}
-  </div>;
+      </>}
+  </>;
 }
 
-async function review({records, valid, state, seen}: Scope) {
+export function Volume({data, bindBack, empty, recover}: Back & {
+  data: VolumeData; empty: boolean; recover: (button: HTMLButtonElement) => void;
+}) {
+  const {go} = useMethod();
+  const [sheet, show] = useState<SheetName>();
+  const [choice, select] = useState<MuscleId>();
+  const [mode, change] = useState<Mode>("Realizada");
+  const [announcement, announce] = useState<"period" | "muscle">();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const activeMode = useRef<HTMLButtonElement>(null);
+  const focusReading = useRef(false);
+  const {history, schedule, windows, target, plan, incomplete, end} = data;
+  const actual = windows?.lastSeven;
+  const performed = mode === "Realizada";
+  const map = performed ? actual : target;
+  const period = plan?.weeklyFrequency == null ? "routine" :
+    actual && actual.from === windows?.agenda.monday && actual.from === weekFromInput(today()) ? "same" : "week";
+  const periodLabel = performed ? (end === today() ? "Últimos 7 días" : "7 días hasta el " + dateLabel(end)) :
+    !plan ? "Rutina" : period === "routine" ? "Una ejecución de la rutina" : "Semana de la rutina";
+  const selected = choice ?? (map ? leadingMuscle(map, performed ? target : undefined) : muscles[0].id);
+  // Solo fijar la selección inicial cuando hay una cifra o se ha resuelto la previsión.
+  if (!choice && map && (map.physicalSets || schedule.data || schedule.failed)) select(selected);
+  const index = muscles.findIndex(m => m.id === selected);
+  const read = (id: MuscleId) => muscleReading(id, actual, target, period);
+  const label = (id: MuscleId) => muscles.find(m => m.id === id)!.label + " · " + read(id).text;
+  const problem = performed ? history.failed : schedule.failed;
+  const missing = !performed && schedule.data && !plan;
+  const message = problem ? (performed ? historyError : "No se ha podido cargar tu rutina.") :
+    performed && incomplete ? "Falta parte de este registro" : missing ? "Sin plan previsto" :
+    !map ? (performed ? "Cargando tu historial" : "Consultando la rutina") : "";
+  function pick(id: MuscleId) {
+    select(id);
+    announce("muscle");
+  }
+  useLayoutEffect(() => {
+    if (!sheet && focusReading.current) {
+      focusReading.current = false;
+      heading.current?.focus();
+    }
+  }, [sheet]);
+  return <section className={css.volume} aria-label="Volumen muscular">
+    <div className={css.toggle} role="group" aria-label="Volumen muscular">
+      {(["Realizada", "Planificada"] as const).map(option =>
+        <button key={option} type="button" ref={mode === option ? activeMode : undefined}
+          aria-label={option} aria-pressed={mode === option} onClick={() => {
+          if (option !== mode) {
+            change(option);
+            announce("period");
+          }
+        }}>{option}</button>)}
+    </div>
+    <p className={css.period}>{periodLabel}</p>
+    <div className={css.figures} aria-hidden="true">
+      {(["front","back"] as const).map(view =>
+        <figure key={view}>
+          <svg viewBox={VIEW_BOX}>
+            <Silhouette className={css.shape}/>
+            {ZONES[view].map(zone => {
+              const reading = read(zone.id);
+              const shown = performed ? reading.made : reading.target;
+              return <g key={zone.id} className={css.zone} data-selected={!!map && zone.id === selected}
+                data-level={shown.intensity} onClick={() => {if (map) pick(zone.id);}}>
+                {map && <title>{label(zone.id)}</title>}
+                <path d={zone.d}/>
+                {zone.mirror && <path d={zone.d} transform={MIRROR}/>}
+              </g>;
+            })}
+          </svg>
+          <figcaption>{view === "front" ? "Frente" : "Espalda"}</figcaption>
+        </figure>)}
+    </div>
+    <div className={css.muscle}>
+      <button type="button" aria-label="Anterior" aria-disabled={!map}
+        onClick={() => {if (map) pick(muscles[(index + muscles.length - 1) % muscles.length].id);}}>‹</button>
+      <h3 tabIndex={-1} ref={heading}>{map ? <>
+        {muscles[index].label}<span>{read(selected).text}</span>
+      </> : <span role="status">{message}</span>}</h3>
+      <button type="button" aria-label="Siguiente" aria-disabled={!map}
+        onClick={() => {if (map) pick(muscles[(index + 1) % muscles.length].id);}}>›</button>
+    </div>
+    <span className={css.sr} role="status" aria-atomic="true">{map && announcement &&
+      (announcement === "period" ? periodLabel : label(selected))}</span>
+    {problem ? <button type="button" onClick={() => {
+      activeMode.current?.focus();
+      if (performed) history.retry();
+      else schedule.retry();
+    }}>Reintentar</button> :
+      performed && incomplete ? <button type="button" onClick={e => recover(e.currentTarget)}>Recuperar</button> :
+      missing ? <button type="button" onClick={() => go("Plan")}>Preparar rutina</button> :
+      performed && actual && !actual.physicalSets && <div>
+        <p>{empty ? "Aún no hay sesiones guardadas" : "Sin series en estos 7 días"}</p>
+        {empty && <button type="button" onClick={() => go("Hoy")}>Ir a Hoy</button>}
+      </div>}
+    <div className={css.scale}>
+      <span>0</span><i/><i/><i/><i/><i/><span>{RULES["volume.weeklySets"].value.max}+ series</span>
+    </div>
+    <p className={css.muted}>El color indica volumen, no recuperación</p>
+    <button type="button" aria-haspopup="dialog" onClick={() => {announce(undefined); show("Series por músculo");}}>
+      Ver todos los músculos
+    </button>
+    <button type="button" aria-haspopup="dialog" onClick={() => show("Cómo se cuenta")}>Cómo se cuenta</button>
+    {sheet && <Sheet bindBack={bindBack} title={sheet} onClose={() => show(undefined)}>
+      <button type="button" onClick={() => show(undefined)}>Volver al mapa</button>
+      {sheet === "Cómo se cuenta" ? <Explanation data={data} mode={mode} selected={selected}/> : <>
+        <p>{map ? periodLabel : message}</p>
+        <ul className={css.tiles}>{muscles.map(({id, label: name}) =>
+          <li key={id} className={css.stack}>
+            <button type="button" aria-pressed={id === selected} aria-disabled={!map} onClick={() => {
+              if (!map) return;
+              focusReading.current = true;
+              select(id);
+              show(undefined);
+            }}>{map ? label(id) : name}</button>
+          </li>)}</ul>
+      </>}
+    </Sheet>}
+  </section>;
+}
+
+async function review({records, valid, state, seen}: Scope, plan: NonNullable<VolumeData["plan"]>) {
   const to = today();
-  const [current, rows] = await Promise.all([
-    value(records.currentPlan()),
-    collect(cursor => records.history({from:shift(to, 1 - 7 * RULES["review.blockWeeks"].value), to, cursor}), valid),
-  ]);
+  const from = shift(to, 1 - 7 * RULES["review.blockWeeks"].value);
+  const rows = await collect(cursor => records.history({from, to, cursor}), valid);
   if (!valid()) throw new Error();
-  const plan = current.data;
-  if (!plan) return {sessions:[] as ReturnType<Scope["seen"]["effective"]>};
   const sessions = seen.effective(rows, state).filter(r => r.state === "completed" &&
     r.data.closure.start.origin.kind === "routine" && r.data.closure.start.origin.plan.planId === plan.plan.planId);
   return {sessions, plan, elapsedWeeks:(Date.now() - Date.parse(plan.acceptedAt)) / 604800000};
 }
 
-export function Review() {
+export function Review({schedule}: Pick<VolumeData, "schedule">) {
   const {go, state} = useMethod();
-  const query = useRead(review, true, "agenda");
+  const plan = schedule.data?.plan;
+  const query = useRead(useCallback((scope: Scope) => review(scope, plan!), [plan]), !!plan);
   const [signals, set] = useState<ReviewSignals>({});
+  if (!schedule.data) return <Reading {...schedule} pending="Consultando la rutina" message="No se ha podido cargar tu rutina."/>;
+  if (!plan) return <p>Aún no hay una rutina que revisar.</p>;
   if (!query.data) return <Reading {...query}/>;
-  if (!query.data.plan) return <p>Aún no hay una rutina que revisar.</p>;
   const reasons = reviewReasons({...query.data, ...signals, requested:true});
   return <div className={css.panel}>
     <p>Comprueba cómo te ha ido con esta rutina durante las últimas cuatro semanas. Tus respuestas aquí no cambian el plan.</p>
