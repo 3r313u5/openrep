@@ -162,20 +162,33 @@ export function createReader(access: Access, port: Transport, changed: () => Pro
   }
   const session = async (id: string, fence?: Fence, recover = false) => {
     let row: SessionRead | undefined;
-    // Una sola página de la fecha del detalle, sin avanzar cursores ni mezclar
-    // su respuesta con la lista de otra visita. Ausencia no significa baja.
+    // Lectura privada de este gesto. No consume ni cambia los cursores de la vista.
     const corroborate = async (data: unknown, valid: Fence) => {
       ensure(validateSessionRead(data) && data.sessionId === id, "blocked");
       if (data.state !== "completed") return;
       const pointer = await read(r => r.get("pointer", id));
       if (!pointer?.disputed || pointer.rev !== data.rev) return;
       const date = data.data.closure.start.habitDate;
-      const { items, nextCursor } = await port.request("recover:" + sessionKey(id),
-        ROOT + "/history" + queryString({ from: date, to: date }), undefined, valid);
-      ensure(Array.isArray(items) && items.every(validateSessionRead) && (nextCursor === null || word(nextCursor)), "blocked");
-      const matches = items.filter(item => item.sessionId === id);
-      ensure(matches.length <= 1, "blocked");
-      row = matches[0];
+      const visited = new Set<string>();
+      const seen = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const { items, nextCursor } = await port.request("recover:" + sessionKey(id),
+          ROOT + "/history" + queryString({ from: date, to: date, cursor }), undefined, valid);
+        ensure(Array.isArray(items) && items.every(validateSessionRead) && (nextCursor === null || word(nextCursor)), "blocked");
+        ensure(!nextCursor || !visited.has(nextCursor), "conflict", "cursor_stale");
+        for (const entry of items) {
+          ensure(!seen.has(entry.sessionId) && (!entry.data || entry.data.closure.start.habitDate === date),
+            "conflict", "cursor_stale");
+          seen.add(entry.sessionId);
+          if (entry.sessionId === id) row = entry;
+        }
+        if (row || !nextCursor || !items.length) return;
+        // Aun con cursores siempre distintos, acotar la búsqueda de un solo día.
+        visited.add(nextCursor);
+        ensure(visited.size < 50, "conflict", "cursor_stale");
+        cursor = nextCursor;
+      } while (cursor);
     };
     return get(sessionKey(id), "/history?sessionId=" + segment(id), async (data, rows) => {
       ensure(validateSessionRead(data) && data.sessionId === id, "blocked");
