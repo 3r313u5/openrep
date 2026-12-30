@@ -167,12 +167,12 @@ export function transport(access: Access) {
   const scope = () => readable() && caps?.methodEnabled === true && word(caps.dedupScope) ? caps.dedupScope : null;
 
   async function request(channel: string, path: string, envelope?: AnyOperationEnvelope,
-    fence?: (phase: "write" | "verify") => Promise<boolean>) {
+    fence?: (phase: "write" | "verify", readBody?: unknown) => Promise<boolean>) {
     const n = (requests.get(channel) ?? 0) + 1;
     requests.set(channel, n);
     const valid = () => access.current() && requests.get(channel) === n;
-    const verify = async (phase: "write" | "verify" = "verify") => {
-      ensure(valid() && (!fence || await fence(phase)) && valid(), "stale");
+    const verify = async (phase: "write" | "verify" = "verify", readBody?: unknown) => {
+      ensure(valid() && (!fence || await fence(phase, readBody)) && valid(), "stale");
     };
     const capabilities = path === ROOT + "/capabilities";
     ensure(access.owner !== "local" && access.owner.startsWith("u:") && access.owner.length > 2, "unauthorized");
@@ -194,7 +194,7 @@ export function transport(access: Access) {
       await verify();
       throw new ClientError("uncertain");
     }
-    await verify();
+    await verify("verify", !envelope && response.status === 200 ? data : undefined);
     ensure(valid(), "stale");
     if (!response.ok) {
       const error = failure(response, data);

@@ -5,8 +5,8 @@ import type {
 import { PROPOSAL_DECISIONS } from "../method/contracts.ts";
 import { validateOperationData, validateSessionRead, validInstant } from "../method/validation.ts";
 import { weekFromInput } from "../training-model.ts";
-import { observedDocument, observeSession } from "./observed.ts";
-import { requireCalendar, withReservations } from "./schedule.ts";
+import { observedDocument, observeSession, sameContent } from "./observed.ts";
+import { requireCalendar, sameCalendar, withReservations } from "./schedule.ts";
 import { attempt, ensure, transaction, type RowsForOwner } from "./storage.ts";
 import { natural, object, resourceKey, ROOT, segment, sessionKey, word, type Fence, type Transport } from "./transport.ts";
 import type { Access, CurrentPlan, Habit, HistoryQuery, MethodRecords, Page, Period } from "./types.ts";
@@ -75,13 +75,23 @@ export function createReader(access: Access, port: Transport, changed: () => Pro
       return key === "/plans/current" ? revision + ":" + (await rows.get("counter", "agenda") ?? 0) : revision;
     };
     const start = await read(stamp);
-    const valid = async () => latest.get(key) === n && (!fence || await fence()) && await read(stamp) === start;
+    // Solo un GET de agenda idéntico al ya observado puede sobrevivir a su publicación
+    // en otra pestaña. Antes de enviar y en respuestas de error sigue rigiendo el corte inicial.
+    const matches = async (rows: RowsForOwner, body?: unknown) => {
+      if (await stamp(rows) === start) return true;
+      if (key !== "/plans/current" || body === undefined) return false;
+      const observed = await rows.get("counter", "observedAgenda");
+      return observed !== undefined && observed === await rows.get("counter", "agenda") &&
+        sameCalendar(await rows.get("current"), body);
+    };
+    const valid = async (_phase?: string, body?: unknown) =>
+      latest.get(key) === n && (!fence || await fence()) && read(rows => matches(rows, body));
     ensure(latest.get(key) === n, "stale");
     const data = await port.request("read:" + key, ROOT + url, undefined, valid);
     if (corroborate) await corroborate(data, valid);
-    ensure(await valid(), "stale");
+    ensure(await valid("verify", data), "stale");
     const observed = await transaction(access, "readwrite", async rows => {
-      ensure(latest.get(key) === n && await stamp(rows) === start, "stale");
+      ensure(latest.get(key) === n && await matches(rows, data), "stale");
       const result = await parse(data, rows);
       ensure(latest.get(key) === n, "stale");
       return { result, invalidated: rows.invalidated };
@@ -124,8 +134,7 @@ export function createReader(access: Access, port: Transport, changed: () => Pro
       const previous = await rows.get("current");
       await observedDocument(rows, "/plans/current", doc.rev, false);
       if (previous?.data && previous.rev === doc.rev) {
-        ensure(doc.data && previous.data.plan.planId === doc.data.plan.planId &&
-          previous.data.plan.version === doc.data.plan.version &&
+        ensure(doc.data && sameContent(previous.data, doc.data) &&
           previous.agenda.anchorDate === doc.agenda.anchorDate && previous.occurrences.every(o =>
             doc.occurrences.some(n => n.occurrenceId === o.occurrenceId && n.dayId === o.dayId)), "stale");
       }
@@ -145,6 +154,7 @@ export function createReader(access: Access, port: Transport, changed: () => Pro
         !doc.agenda?.states.some(n => s.occurrenceId === n.occurrenceId && n.status === s.status)) ||
         previous.occurrences.some(o => !doc.occurrences.some(n => o.occurrenceId === n.occurrenceId && o.date === n.date)))) {
         await rows.invalidateAgenda();
+        await rows.put("counter", (await rows.get("counter", "agenda"))!, "observedAgenda");
         await rows.put("current", doc);
       } else if (!previous) await rows.put("current", doc);
       return projected;

@@ -4,6 +4,7 @@ import { checkPrevious, freeze, reopenSession, reserve, separate } from "./activ
 import { award } from "./guest.ts";
 import { floor, observeSession } from "./observed.ts";
 import { createReader } from "./reader.ts";
+import { requireCalendar } from "./schedule.ts";
 import { attempt, ClientError, ensure, transaction, type RowsForOwner, type SavedOperation } from "./storage.ts";
 import {
   HttpFailure, lookup, makeEnvelope, receipt, resourceKey, ROOT, segment, transport, verifyEnvelope,
@@ -74,6 +75,26 @@ function verifiedSession(e: AnyOperationEnvelope, appliedRev: number, read: Sess
 
 function fail(error: unknown): Failure {
   return error instanceof ClientError ? error.failure : { ok: false, reason: "uncertain" };
+}
+
+/** Solo se consulta después de acreditar el acuse exacto. Ni un mínimo de revisión
+ * ni la ausencia en una lista sustituyen la lectura efectiva de estos recursos. */
+async function confirmedDocument(rows: RowsForOwner, e: AnyOperationEnvelope, appliedRev: number) {
+  if (e.kind === "DELETE /measures/{id}" || e.kind === "DELETE /references/{id}") {
+    const doc = await rows.get(e.kind === "DELETE /measures/{id}" ? "measure" : "reference", e.resourceId);
+    ensure(doc?.deleted === true && doc.data === null && doc.rev >= appliedRev, "uncertain");
+    return doc;
+  }
+  if (e.kind === "POST /plans/{planId}/versions") {
+    const doc = await rows.get("current");
+    requireCalendar(doc);
+    const { data } = e.command;
+    const parent = data.action === "restore" ? data.restoreVersion : data.baseVersion;
+    ensure(doc.data && doc.data.plan.planId === e.resourceId && doc.rev >= appliedRev &&
+      (doc.rev === appliedRev ? doc.data.plan.version === data.baseVersion + 1 && doc.data.parentVersion === parent
+        : doc.data.plan.version > data.baseVersion + 1), "uncertain");
+    return doc;
+  }
 }
 
 export function account(access: Access, changed: () => Promise<void>, grant: (opId: string) => void) {
@@ -150,12 +171,16 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
     }
     try {
       const read = await reader.effective(e, guard).catch(async error => {
-        // El cambio de incomplete a completed también invalida el GET anterior.
-        // Solo una lectura efectiva asociada a este mismo acuse puede sustituirlo.
+        // La publicación de otra pestaña pudo dejar atrás este GET. No sustituir
+        // un error de red, una denegación o un cambio de acceso por un dato local.
         if (!(error instanceof ClientError) || error.failure.reason !== "stale" || !access.current()) throw error;
-        const observed = await transaction(access, "readonly", async rows => (await acknowledged(rows)).observed);
-        if (!observed || !validateSessionRead(observed)) throw error;
-        return observed;
+        return transaction(access, "readonly", async rows => {
+          const { observed } = await acknowledged(rows);
+          if (observed && validateSessionRead(observed)) return observed;
+          const document = await confirmedDocument(rows, e, appliedRev);
+          if (!document) throw error;
+          return document;
+        });
       });
       const deleted = "deleted" in read && read.deleted;
       const detail = "sessionId" in read ? verifiedSession(e, appliedRev, read) : undefined;
@@ -173,7 +198,8 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
         const key = resourceKey(e);
         const minimum = await rows.get("floor", key);
         const current = detail && pending.observed ? verifiedSession(e, appliedRev, pending.observed) : detail;
-        ensure(minimum && (current ?? read).rev === minimum.rev &&
+        const document = await confirmedDocument(rows, e, appliedRev);
+        ensure(minimum && (current ?? document ?? read).rev === minimum.rev &&
           (!minimum.deleted || deleted || current?.state === "voided"), "uncertain");
         if (current) {
           const pointer = await rows.get("pointer", current.sessionId);

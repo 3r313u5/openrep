@@ -3,6 +3,7 @@ import { materializeAgenda } from "../method/agenda.ts";
 import { prepareOccurrence } from "../method/session.ts";
 import { RULES } from "../method/rules.ts";
 import { habitDateAt, validateCurrentPlanRead } from "../method/validation.ts";
+import { sameContent } from "./observed.ts";
 import { ensure, type RowsForOwner } from "./storage.ts";
 import type { CurrentPlan, LocalReservation } from "./types.ts";
 
@@ -12,6 +13,15 @@ export function requireCalendar(doc: unknown): asserts doc is CurrentPlanRead {
   if (doc.data) for (const day of doc.data.days) {
     ensure(doc.occurrences.filter(o => o.dayId === day.dayId).length === RULES["review.blockWeeks"].value, "blocked");
   }
+}
+
+/** Dos GET concurrentes del mismo corte pueden enumerar citas y estados en distinto orden. */
+export function sameCalendar(previous: CurrentPlanRead | undefined, body: unknown) {
+  if (!previous || !validateCurrentPlanRead(body) || previous.rev !== body.rev ||
+      !sameContent(previous.data, body.data) || previous.agenda?.anchorDate !== body.agenda?.anchorDate ||
+      previous.occurrences.length !== body.occurrences.length) return false;
+  return previous.occurrences.every(o => body.occurrences.some(n => sameContent(o, n))) &&
+    (previous.agenda?.states.every(s => body.agenda?.states.some(n => sameContent(s, n))) ?? !body.agenda);
 }
 
 /** Solo invitado. El ancla y el bloque se eligen al aceptar, nunca al consultar ni al iniciar. */
