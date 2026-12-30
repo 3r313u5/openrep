@@ -55,8 +55,8 @@ export interface ReferenceCase<Input, Expected> {
   readonly title: string;
   readonly sources: readonly RuleSource[];
   /**
-   * Las áreas que todavía deben la función que produce `expected`. Vacío solo si una función
-   * del producto ya la da y esta prueba la ejecuta. Un ejemplo no es un caso realizado.
+   * Áreas que quedan por verificar fuera de la prueba unitaria. El lanzador de
+   * integración toma estos casos y exige una ejecución en navegador por cada ID.
    */
   readonly pendingOn: readonly CaseArea[];
   /** Qué debe producir `expected` a partir de `input`. */
@@ -1075,3 +1075,6 @@ export const REFERENCE_CASES = {
   zeroKgStaysZero,
   draftReview,
 } as const;
+
+/** Grupo D de P0. Se registra una sola vez, en tests/integration/data.mjs. */
+export const INTEGRATION_CASES = Object.values(REFERENCE_CASES).filter(c => c.pendingOn.length > 0);

@@ -10,11 +10,11 @@
  *   C · Coherencia de los casos   las cifras y los pasos de cada caso cuadran entre sí. Las
  *                                 ayudas de contraste de esta prueba NO son la lógica de Dominio
  *                                 ni el controlador del cliente.
- *   D · Pendiente                 `test.todo` conserva las áreas aún sin verificar.
+ *   D · Navegador y servidor      `npm run test:integration` ejecuta INTEGRATION_CASES por separado.
  *
  * Un caso solo figura como ejecutado si esta prueba lo ejecuta con una función del producto.
  * Todos los datos son ficticios, incluidas las huellas. Las partes de Dominio de RC-06 y RC-20
- * se comprueban en domain.test.ts y quedan pendientes sus comprobaciones con los consumidores.
+ * se comprueban en domain.test.ts y sus consumidores en tests/integration/data.mjs.
  */
 
 import assert from "node:assert/strict";
@@ -130,7 +130,7 @@ import {
   reviewBase,
   REFERENCE_CASES,
 } from "./reference-cases.fixtures.ts";
-import type { CaseArea, ReferenceCase, PendingStep, ReadScenario, ReviewTopic, ReviewScenario } from "./reference-cases.fixtures.ts";
+import type { ReferenceCase, PendingStep, ReadScenario, ReviewTopic, ReviewScenario } from "./reference-cases.fixtures.ts";
 
 export { CASE_AREAS, REFERENCE_CASES } from "./reference-cases.fixtures.ts";
 export type { CaseArea, ClosureExpectation, ReferenceCase } from "./reference-cases.fixtures.ts";
@@ -1034,7 +1034,7 @@ describe("P0 · B · coherencia de contratos y reglas", () => {
 // ───────────────────────────── C · Coherencia de los casos ─────────────────────────────
 
 describe("P0 · C · coherencia de los casos de referencia (no es lógica de Dominio ni del cliente)", () => {
-  test("cada caso tiene identificador propio, fuente válida y sus áreas pendientes declaradas", () => {
+  test("cada caso tiene identificador propio, fuente válida y sus áreas de integración declaradas", () => {
     assert.equal(new Set(ALL_CASES.map((c) => c.id)).size, ALL_CASES.length);
     for (const c of ALL_CASES) {
       assert.match(c.id, /^RC-\d{2}$/);
@@ -1045,7 +1045,7 @@ describe("P0 · C · coherencia de los casos de referencia (no es lógica de Dom
     }
   });
 
-  test("solo figura sin pendientes el caso que esta prueba ejecuta con una función del producto", () => {
+  test("cada caso fuera de npm run test:integration se ejecuta en Node con una función del producto", () => {
     const declared = ALL_CASES.filter((c) => c.pendingOn.length === 0).map((c) => c.id);
     assert.deepEqual(declared, Object.keys(EXECUTED_TODAY));
   });
@@ -1344,17 +1344,4 @@ describe("P0 · C · coherencia de los casos de referencia (no es lógica de Dom
     const erased = { ...withoutOwnTime.outcome, timeBudget: null, usefulMinutes: null };
     assert.notDeepEqual(reviewScenarioIssues(base, draftsWithoutTime[0], draftRev, withoutOwnTime.topics, erased), []);
   });
-});
-
-// ───────────────────────────── D · Pendiente ─────────────────────────────
-
-const AREA_LABELS: Readonly<Record<CaseArea, string>> = { domain: "Dominio", client: "el cliente", server: "el servidor" };
-const AREA_LIST = new Intl.ListFormat("es", { type: "conjunction" });
-
-describe("P0 · D · pendiente: salida esperada fijada, función por llegar", () => {
-  for (const c of ALL_CASES) {
-    if (c.pendingOn.length === 0) continue;
-    const owners = AREA_LIST.format(c.pendingOn.map((area) => AREA_LABELS[area]));
-    test.todo(`${c.id} · pendiente de ${owners} · ${c.title} — ${c.subject}`);
-  }
 });
