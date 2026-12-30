@@ -8,25 +8,27 @@
   "subtitle": "Entrenamiento y mapa semanal por grupo muscular",
   "tagline": "Registra el peso y las repeticiones de cada serie y controla los descansos desde el móvil.",
   "category": "Micro-SaaS · Entrenamiento y Salud",
-  "phase": "Fase 2 en curso · Rutinas ajustables en pruebas locales",
+  "phase": "En producción · Rutinas personalizadas y progreso por ejercicio",
   "status": "Versión 0.2.0",
   "statusTone": "cyan",
   "visual": "openrep",
   "demoUrl": "https://set2sweat.51.170.62.89.sslip.io",
   "repoUrl": "https://github.com/3r313u5/openrep",
-  "summary": "Consulta tu última marca, registra las series y revisa el mapa semanal por grupo muscular. En la versión en pruebas, Set2Sweat recomienda una rutina según tu objetivo, el tiempo disponible y el material. Puedes ver por qué la propone y ajustarla antes de entrenar.",
+  "summary": "Crea tu rutina o recibe una propuesta según tu objetivo, el tiempo y el material disponibles. Ajusta los ejercicios, registra el peso y las repeticiones de cada serie y consulta tu progreso y el mapa semanal por grupo muscular. Puedes probar las rutinas como invitado. El guardado del nuevo método se activa por cuenta.",
   "liveNow": [
+    "Tras una breve entrevista, puedes ver por qué se propone cada ejercicio y consultar la duración estimada de la sesión.",
+    "Registra series por repeticiones o por tiempo. Si corriges una serie en el historial, se actualiza el volumen registrado.",
     "Elige el tema claro u oscuro. Durante la sesión puedes ver las series pendientes, ajustar el descanso y retomar el entrenamiento donde lo dejaste.",
     "La guía animada del press de banca te permite alternar entre pectoral y tríceps sin perder de vista la serie ni el temporizador."
   ],
   "nextUp": [
-    "En pruebas locales puedes responder a una entrevista breve o preparar la rutina a mano, cambiar ejercicios y revisar el tiempo estimado.",
-    "También se prueba el recorrido desde Hoy hasta el historial, con series por repeticiones o por tiempo y correcciones que actualizan el volumen registrado."
+    "Planificar la alimentación con comidas de referencia («anclas») para los días de entrenamiento y de descanso.",
+    "Conectar Set2Sweat con TimeTuck y exportar las sesiones al calendario en formato .ics."
   ],
   "highlights": [
     "El catálogo reúne 38 ejercicios. Puedes consultar el mapa de frente o de espalda y seguir seis pilares de salud.",
     "Cada serie cuenta una sola vez en el total semanal. El mapa distingue entre cero series y un dato sin registrar.",
-    "Guarda el historial en el navegador sin crear una cuenta o usa tu cuenta para consultarlo desde otros dispositivos."
+    "Como invitado, guardas el historial en este navegador. Con el nuevo método activo en tu cuenta, puedes consultarlo desde otros dispositivos."
   ],
   "stack": ["Next.js 16", "TypeScript", "PostgreSQL", "Redis / Valkey", "SVG", "Docker"],
   "ecosystemRole": "La integración prevista con TimeTuck permitirá llevar al calendario las sesiones planificadas y las completadas.",
