@@ -3,7 +3,7 @@ import type { PlanContent, PlanDay, PlanDraft, StrengthReference } from "@/lib/m
 import { dayTiming, type PersonalTiming, type Recommendation } from "@/lib/method/plan";
 import { RULES, type RuleKey } from "@/lib/method/rules";
 import { estimateReference } from "@/lib/method/metrics";
-import { exerciseName, groups, weekdays } from "./model";
+import { exerciseName, groups, setCounts, weekdays } from "./model";
 import { Action, decimal } from "./ui";
 import { slotText } from "./Exercises";
 import { durationText, PersonalPace, TimeSummary, Timing } from "./Timing";
@@ -23,23 +23,21 @@ export function routineGoal(plan: PlanContent) {
   return has("goal.hypertrophy") ? "Para ganar masa muscular." : "";
 }
 
-function DayContent({ day, detail, references }: {
-  day: PlanDay; detail?: Recommendation["days"][number]; references: readonly StrengthReference[];
+function DayContent({ day, detail, references, detailed }: {
+  day: PlanDay; detail?: Recommendation["days"][number]; references: readonly StrengthReference[]; detailed?: boolean;
 }) {
   return <ol className={s.group}>{groups(day).map(block => {
     const { slotId, variant } = block[0];
     const decision = detail?.decisions.find(item => item.variant === variant);
     const ref = references.find(item => item.referenceId === decision?.referenceId);
     const estimate = ref && estimateReference(ref);
-    const work = block.filter(slot => slot.kind === "work");
-    const warmups = block.length - work.length;
+    const first = block.find(slot => slot.kind === "work");
     return <li key={slotId} className={s.line}>
       <strong>{exerciseName(variant)}</strong>
-      <p>{work.length} {work.length === 1 ? "serie" : "series"} de trabajo
-        {warmups > 0 && " · " + warmups + (warmups > 1 ? " aproximaciones" : " aproximación")}</p>
-      {work[0] && <p>{slotText(work[0])}</p>}
+      <p>{setCounts(block)}</p>
+      {first && <p>{slotText(first)}</p>}
       {estimate && <p className={s.accent}>1RM estimado · {decimal(estimate.valueKg)} kg (provisional)</p>}
-      <details>
+      <details open={detailed}>
         <summary>{decision ? "Series y motivos" : "Ver series"}</summary>
         <ol>{block.map(slot => <li key={slot.slotId}>{slot.ordinal} · {slotText(slot)}</li>)}</ol>
         {estimate && <p>Referencia personal · {estimate.formula} · {estimate.rulesVersion}. No suma actividad.</p>}
@@ -53,8 +51,9 @@ function timedDays(plan: PlanContent, timing?: PersonalTiming) {
   return plan.days.map(day => ({ day, time: dayTiming(day, plan.timeBudget ?? null, timing) }));
 }
 
-export function Contents({ plan, timing, recommendation, references = [], action, days = timedDays(plan, timing) }: {
+export function Contents({ plan, timing, recommendation, references = [], action, days = timedDays(plan, timing), detailed }: {
   plan: PlanContent; timing?: PersonalTiming; recommendation?: Recommendation; references?: readonly StrengthReference[];
+  detailed?: boolean;
   action?: React.ReactNode; days?: ReturnType<typeof timedDays>;
 }) {
   const over = days.filter(row => row.time.fit === "over");
@@ -68,12 +67,11 @@ export function Contents({ plan, timing, recommendation, references = [], action
     {action}
     {days.map(({ day, time }, i) => {
       const detail = recommendation?.days.find(row => row.dayId === day.dayId);
-      const n = day.slots.filter(slot => slot.kind === "work").length;
       return <details key={day.dayId} className={s.panel} open={i === 0}>
-        <summary>{day.name}{day.weekday ? " · " + weekdays[day.weekday - 1] : " · Flexible"} · {n} {n === 1 ? "serie" : "series"}
+        <summary>{day.name}{day.weekday ? " · " + weekdays[day.weekday - 1] : " · Flexible"} · {setCounts(day.slots)}
           {days.length > 1 && !!time.estimatedSec && " · Est. " + durationText(time.estimatedSec)}</summary>
         <div className={s.group}>
-          <DayContent day={day} detail={detail} references={references}/>
+          <DayContent day={day} detail={detail} references={references} detailed={detailed}/>
           <Timing value={time} budget={plan.timeBudget} detailOnly/>
         </div>
       </details>;
@@ -102,6 +100,7 @@ export function Activate({ failed, waiting, primary, onClick }: {
 
 type Props = {
   activationFailed: boolean;
+  detailed: boolean;
   draft: PlanDraft;
   timing: PersonalTiming;
   setTiming: (t: PersonalTiming) => void;
@@ -115,7 +114,7 @@ type Props = {
 };
 
 export function Preview({ draft, timing, setTiming, recommendation: rec, references, issues, action, busy, shorter, notice,
-  activationFailed }: Props) {
+  activationFailed, detailed }: Props) {
   const days = timedDays(draft, timing);
   const over = days.find(row => row.time.fit === "over")?.time;
   // Dominio entrega también avisos de calendario y ritmo. Aquí ya se explican con el dato de la rutina.
@@ -153,7 +152,7 @@ export function Preview({ draft, timing, setTiming, recommendation: rec, referen
       " minutos no cabe todo lo que has pedido" : shorter ? "Alternativa con los básicos" :
         rec ? "Tu propuesta" : "Vista previa"}</h2>
     {visible.map(text => <p key={text} className={s.alert}>{text}</p>)}
-    <Contents plan={draft} days={days} recommendation={rec} references={references} action={primary}/>
+    <Contents plan={draft} days={days} recommendation={rec} references={references} detailed={detailed} action={primary}/>
     <PersonalPace timing={timing} update={setTiming}/>
     {notice}
     <div className={s.row}>

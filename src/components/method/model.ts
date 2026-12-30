@@ -48,8 +48,19 @@ export function budgetText(budget?: TimeBudget | null) {
   return budget.declaredMinutes + " min · " + budget.changingRoomMinutes + " de vestuario · " + useful + " útiles";
 }
 
-export function formatDate(date: string) {
-  return new Date(date + "T12:00:00Z").toLocaleDateString("es-ES", { day: "numeric", month: "long", timeZone: "UTC" });
+export function formatDate(date: string, withYear = false) {
+  return new Date(date + "T12:00:00Z").toLocaleDateString("es-ES", {
+    day: "numeric", month: "long", year: withYear ? "numeric" : undefined, timeZone: "UTC",
+  });
+}
+
+export function setCounts(slots: readonly PlanSlot[]) {
+  const work = slots.filter(slot => slot.kind === "work").length;
+  const warmup = slots.length - work;
+  return [
+    work && (work === 1 ? "1 serie de trabajo" : work + " series de trabajo"),
+    warmup && (warmup === 1 ? "1 aproximación" : warmup + " aproximaciones"),
+  ].filter(Boolean).join(" · ") || "Sin series";
 }
 
 export function validAgenda({ rev, data, occurrences, agenda }: CurrentPlan) {
@@ -71,7 +82,7 @@ export function agenda(current: CurrentPlan) {
     const status = hold === "pending" ? "Por confirmar" : hold === "conflict" ? "En conflicto" :
       hold === "active" ? "En curso" : state === "voided" ? "Anulada" : state === "completed" ? "Sesión guardada" :
         state === "available" ? null : "Por recuperar";
-    return { occurrence, day, status, flexible: day.weekday == null };
+    return { occurrence, day, status, flexible: day.weekday == null, completed: !hold && state === "completed" };
   });
 }
 
@@ -84,7 +95,9 @@ export function homeAgenda(current: CurrentPlan, today: string) {
   const next = available.find(row => row !== due);
   const elapsed = current.agenda ? (Date.parse(today) - Date.parse(current.agenda.anchorDate)) / 604800000 : 0;
   const review = !!current.data && (!available.length || elapsed >= RULES["review.blockWeeks"].value);
-  return { entries, available, repeat, due, next, review };
+  const repeated = repeat && entries.some(row => row.completed &&
+    row.occurrence.plan.planId === current.data?.plan.planId);
+  return { entries, available, repeat, repeated, due, next, review };
 }
 
 export function sameOccurrence(a: Occurrence, b: Occurrence) {

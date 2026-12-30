@@ -5,7 +5,7 @@ import { scheduleConflict } from "@/lib/method/agenda";
 import { blankDay, copyDay, dayTiming, editDay, editSlot, planRestrictions, removeSlots, reorderSlots,
   type PersonalTiming } from "@/lib/method/plan";
 import { LIVE_LIMITS as limits } from "@/lib/live-session";
-import { budgetText, exerciseName, groups, moveBlock, weekdays } from "./model";
+import { budgetText, exerciseName, groups, moveBlock, setCounts, weekdays } from "./model";
 import { ExerciseForm, GroupForm, slotText } from "./Exercises";
 import { Action, type BindBack, focusField, Sheet, useBack } from "./ui";
 import { BudgetFields, parseBudget, PersonalPace, timeInput, Timing } from "./Timing";
@@ -203,7 +203,7 @@ export function Editor({ draft, advanced, answers, update, save, preview, back, 
                 onClick={() => move(id, blocks[index + 1]?.[0].slotId, "down")}>Bajar</Action>
             </div>
             <details>
-              <summary>{block.length} {block.length === 1 ? "serie" : "series"} · Editar</summary>
+              <summary>{setCounts(block)} · Editar</summary>
               <div className={s.group}>
                 {block.map(slot => <div key={slot.slotId} className={s.line}>
                   <p>{slot.ordinal} · {slotText(slot)}</p>

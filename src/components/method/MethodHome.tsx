@@ -5,6 +5,7 @@ import { useMethod } from "@/components/navigation/MethodContext";
 import type { ActiveSession, CurrentPlan, Operation } from "@/lib/method-client/types";
 import type { Occurrence, SessionStart } from "@/lib/method/contracts";
 import { habitDateAt } from "@/lib/method/validation";
+import { sessionTotals } from "@/lib/method/metrics";
 import { reviewClosure } from "@/lib/method/session";
 import { dayTiming } from "@/lib/method/time";
 import { homeAgenda, completed, exerciseName, formatDate, groups, validAgenda } from "./model";
@@ -12,7 +13,7 @@ import { slotText } from "./Exercises";
 import { routineGoal } from "./Preview";
 import { BlockActions } from "./BlockActions";
 import { begin } from "./start";
-import { AccessNotice, Action, Problem, Sheet, useBack, useTask, type BindBack } from "./ui";
+import { AccessNotice, Action, AgendaProblem, Problem, Sheet, useBack, useTask, type BindBack, type Visit } from "./ui";
 import { TimeSummary, Timing } from "./Timing";
 import s from "./Method.module.css";
 
@@ -34,6 +35,22 @@ type HomeRead = {
 
 function sessionName(start: SessionStart, names?: Map<string, string>) {
   return start.origin.kind === "free" ? "Sesión libre" : names?.get(start.sessionId) ?? "Sesión con rutina";
+}
+
+function progress(work: number, planned: number | undefined, warmups: number, extras: number) {
+  return [
+    (planned ? work + " de " + planned : work) + ((planned ?? work) === 1 ? " serie de trabajo" : " series de trabajo"),
+    warmups && (warmups === 1 ? "1 aproximación hecha" : warmups + " aproximaciones hechas"),
+    planned && extras && (extras === 1 ? "1 serie extra" : extras + " series extra"),
+  ].filter(Boolean).join(" · ");
+}
+
+function activeProgress({ draft }: ActiveSession) {
+  const planned = draft.start.plannedAtStart;
+  const { done } = reviewClosure(draft);
+  const work = done.filter(p => p.kind === "work");
+  const count = planned ? work.filter(p => planned.includes(p.positionId)).length : work.length;
+  return progress(count, planned?.length, done.length - work.length, work.filter(p => p.origin === "extra").length);
 }
 
 function canDiscard(active: ActiveSession, now: number) {
@@ -69,11 +86,13 @@ function AgendaSpace({ waiting, children }: { waiting: "agenda" | "habit" | fals
 function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
   const { client, state, go, target } = useMethod();
   const { enabled, run, cancel, busy } = useTask("Hoy");
+  // Una consulta de cierre local no espera al GET de agenda ni lo cancela.
+  const { run: checkClosure, busy: checking } = useTask("Hoy");
   const [data, setData] = useState<HomeRead>();
   const outdated = !!data && data.agendaRevision !== state.agendaRevision;
   const habitReady = !!data && data.activityRevision === state.activityRevision;
   const refreshAfterAction = useRef(false);
-  const [issue, setIssue] = useState<{ message: string; notify?: boolean }>();
+  const [issue, setIssue] = useState<{ problem: Problem; notify?: boolean }>();
   const surface = useRef<HTMLElement>(null);
   const [message, setMessage] = useState("");
   const [other, setOther] = useState(false);
@@ -89,13 +108,13 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
     .sort((a, b) => completed(b)!.start.startedAt.localeCompare(completed(a)!.start.startedAt));
   const refresh = useEffectEvent(() => {
     if (!enabled || issue) return;
-    if (busy && busy !== "read") {
+    if (checking || (busy && busy !== "read")) {
       refreshAfterAction.current = true;
       return;
     }
     refreshAfterAction.current = false;
     if (busy === "read") cancel();
-    void run("read", async ({ records, read, check, revision, readPlan }) => {
+    const load = async ({ records, read, check, revision, readPlan }: Visit) => {
       const agendaRevision = revision();
       const activityRevision = client.getSnapshot().activityRevision;
       const now = new Date();
@@ -111,16 +130,29 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
           ? plan.data : (await read(records.version(ref))).data;
         check();
         const name = snapshot?.days.find(day => day.dayId === dayId)?.name;
-        if (name) names.set(start.sessionId, name);
+        if (name) names.set(start.sessionId, "Rutina · " + name);
       }
       if (revision() !== agendaRevision || activityRevision !== client.getSnapshot().activityRevision) return;
       setData({ plan, agendaRevision, activityRevision, names, dates: habit.dates, today: habitDateAt(now.toISOString())!, at: now.getTime() });
       setIssue(undefined);
-    }, error => {
-      // Una relectura en segundo plano no debe recuperar el foco si la persona ya salió del contenido.
-      const notify = !!data && !surface.current?.contains(document.activeElement);
+    };
+    const superseded = () => state.agendaRevision !== client.getSnapshot().agendaRevision ||
+      state.activityRevision !== client.getSnapshot().activityRevision;
+    void run("read", async visit => {
+      try { await load(visit); }
+      catch (error) {
+        visit.check();
+        // La señal nueva ya provoca su propia lectura. Sin señal, reponer una vez el GET descartado por P4.
+        if (superseded()) return;
+        if (!(error instanceof Problem) || error.failure?.reason !== "stale") throw error;
+        await load(visit);
+      }
+    }, () => {
+      if (superseded()) return;
+      const notify = !!document.activeElement?.closest("[data-pending-closure]") ||
+        (!!data && !surface.current?.contains(document.activeElement));
       setData(undefined);
-      setIssue({ message: error.message, notify });
+      setIssue({ problem: new AgendaProblem(), notify });
     });
   });
   const [reload, setReload] = useState(0);
@@ -128,8 +160,8 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
   useEffect(() => { refresh(); }, [enabled, client, target, reload, state.agendaRevision, state.activityRevision, operations,
     active?.draft.start.sessionId, active?.rev]);
   useEffect(() => {
-    if (!busy && refreshAfterAction.current) refresh();
-  }, [busy]);
+    if (!checking && !busy && refreshAfterAction.current) refresh();
+  }, [busy, checking]);
   useEffect(() => {
     function resume() {
       if (document.visibilityState === "visible") refresh();
@@ -179,7 +211,7 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
       if (live?.draft.start.sessionId === opened.draft.start.sessionId && live.rev === opened.rev) go("Sesión");
     }, error => {
       setData(undefined);
-      setIssue({ message: error.message });
+      setIssue({ problem: error });
       setOther(false);
       if (error.failure?.code === "session_conflict") void client.refresh();
     });
@@ -187,31 +219,39 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
 
   function detail(op: Operation) {
     const current = client.getSnapshot();
-    if (!busy && !current.active && client.current() && current.readable &&
+    if ((!busy || busy === "read") && client.current() && current.readable &&
       current.pending.some(row => row.opId === op.opId && row.rev === op.rev)) onPending(op.opId);
   }
 
   function summary(op: Operation, action: "check" | "retry" | "open") {
     const verify = action !== "open";
     const trigger = document.activeElement;
+    const execute = action === "check" ? checkClosure : run;
     setMessage("");
-    void run(op.opId, async ({ records, read, check }) => {
+    void execute(op.opId, async ({ records, read, check }) => {
       let result = op;
       if (verify) {
         const snapshot = client.getSnapshot();
         const latest = snapshot.pending.find(p => p.opId === op.opId && p.rev === op.rev);
-        if (!client.operations || snapshot.active || !latest) return;
-        if (action === "retry" && (!snapshot.writable || !latest.canRetry)) return;
+        if (!client.operations || !latest) return;
+        if (action === "retry" && (snapshot.active || !snapshot.writable || !latest.canRetry)) return;
         check(action === "retry");
         result = await read(client.operations[action]({ opId: op.opId, rev: op.rev }));
         check();
-        if (result.opId !== op.opId || result.resourceId !== op.resourceId || client.getSnapshot().active) return;
+        if (result.opId !== op.opId || result.resourceId !== op.resourceId ||
+          client.getSnapshot().active?.draft.start.sessionId !== active?.draft.start.sessionId) return;
         if (!completed(result)) {
           setMessage(result.current?.state === "voided" ? "Sesión anulada." :
-            result.canRetry && client.getSnapshot().writable ? "La sesión no consta como guardada. Puedes enviarla otra vez" :
+            result.canRetry && !active && client.getSnapshot().writable ? "La sesión no consta como guardada. Puedes enviarla otra vez" :
               "Seguimos sin poder confirmarlo. Tus series siguen aquí");
           return;
         }
+      }
+      if (client.getSnapshot().active) {
+        const confirmed = client.getSnapshot().summaries.find(row => row.opId === result.opId && row.rev === result.rev);
+        const start = confirmed && completed(confirmed)?.start;
+        if (verify && start) setMessage("Cierre confirmado · " + sessionName(start, data?.names) + ", " + formatDate(start.habitDate, true));
+        return;
       }
       const effective = await read(records.session(result.resourceId));
       check();
@@ -225,7 +265,7 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
         onSummary(result.opId);
       }
     }, () => {
-      if (!client.getSnapshot().active) setMessage(verify ?
+      if (verify || !client.getSnapshot().active) setMessage(verify ?
         "Seguimos sin poder confirmarlo. Tus series siguen aquí" : "No se ha podido comprobar el resumen. Vuelve a leer.");
     });
   }
@@ -246,7 +286,7 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
   const title = active ? sessionName(active.draft.start, data?.names) :
     other ? "Elige una sesión" : mainPending ? "Cierres por confirmar" :
       mainSummary || (habitReady && data.dates.includes(data.today) && !today) ? "Sesión guardada" :
-        !data || outdated ? "" : !data.plan.data ? "Aún no tienes rutina" : today ? today.day.name :
+        !data || outdated ? "" : !data.plan.data ? "Aún no tienes rutina" : today ? "Rutina · " + today.day.name :
           !available.length ? "No quedan citas disponibles" : "Hoy descansas";
   const free = canStart && <Action aria-disabled={outdated} waiting={busy === "free" && "Empezando…"} onClick={() => start()}>Sesión libre</Action>;
   const messageNode = <p role="status" className={s.status}>{message}</p>;
@@ -256,16 +296,16 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
       <AgendaSpace waiting={outdated ? "agenda" : !!data && !habitReady && "habit"}>
         {habitReady && !outdated && <p className={s.accent}>{formatDate(data.today)} · {data.dates.length} {data.dates.length === 1 ?
           "día de entrenamiento" : "días de entrenamiento"}</p>}
-        {title && <h2 tabIndex={-1} ref={titleRef}>{title}
-          {active && <> · {reviewClosure(active.draft).done.filter(p => p.kind === "work").length} de {
-            active.draft.positions.filter(p => p.kind === "work").length} series</>}</h2>}
+        {title && <h2 tabIndex={-1} ref={titleRef}>{title}</h2>}
+        {active && <p>{activeProgress(active)}</p>}
         {(!data || outdated) && !issue && <p className={s.reading}>Consultando tu agenda…</p>}
         {issue && <div className={s.alert}><h3 tabIndex={-1} ref={issueRef}>
-          <span role={issue.notify ? "alert" : undefined}>{issue.message}</span>
+          <span role={issue.notify ? "alert" : undefined}>{issue.problem.message}</span>
         </h3>
-          <Action waiting={busy === "read" && "Consultando…"} onClick={() => {
-            setData(undefined); setIssue(undefined); setReload(n => n + 1);
-          }}>Volver a leer</Action></div>}
+          <Action primary={!active && !mainPending && issue.problem instanceof AgendaProblem}
+            waiting={busy === "read" && "Consultando…"} onClick={() => {
+              setData(undefined); setIssue(undefined); setReload(n => n + 1);
+            }}>{issue.problem instanceof AgendaProblem ? "Reintentar" : "Volver a leer"}</Action></div>}
         {!writable && <p>Solo consulta. Ahora no se pueden guardar cambios.</p>}
         {duration && <div className={s.group}>
           {(goal || today.flexible) && <p>{goal} {today.flexible && <>Fecha sugerida · {formatDate(today.occurrence.date)}. Puedes entrenar otro día. </>}
@@ -278,7 +318,7 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
           if (client.current() && client.getSnapshot().active?.draft.start.sessionId === active.draft.start.sessionId) go("Sesión");
         }}>Reanudar sesión</Action> : idle && !outdated && canStart && (today ?
           <Action primary waiting={busy === today.occurrence.occurrenceId && "Empezando…"}
-            onClick={() => start(today.occurrence)}>{agenda?.repeat ? "Repetir rutina" : "Empezar sesión"}</Action> :
+            onClick={() => start(today.occurrence)}>{agenda?.repeated ? "Repetir rutina" : "Empezar sesión"}</Action> :
           !data.plan.data && <Action primary onClick={() => go("Plan", "plan-entrevista")}>Preparar mi rutina</Action>)}
         {active && data && canDiscard(active, data.at) && writable &&
           <Action className={s.danger} onClick={() => setDiscard(active)}>Descartar</Action>}
@@ -294,22 +334,26 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
       </AgendaSpace>
       {!other && pending.slice(0, limit).map(op => {
         const start = op.frozen?.start;
-        const label = start ? sessionName(start, data?.names) + ", " + formatDate(start.habitDate) : "Cierre pendiente";
-        return <div key={op.opId} className={s.panel}>
+        const label = start ? sessionName(start, data?.names) + ", " + formatDate(start.habitDate, true) : "Cierre pendiente";
+        return <div key={op.opId} data-pending-closure className={s.panel}>
           <h3>{label} · {op.state === "conflict" ? "En conflicto" : op.state === "rejected" ? "Rechazado" : "Por confirmar"}</h3>
-          {!active && <Action aria-label={"Ver sus series · " + label} onClick={() => detail(op)}>Ver sus series</Action>}
-          {client.operations && !active && <Action primary={mainPending === op} aria-label={"Comprobar ahora · " + label}
-            waiting={busy === op.opId && "Comprobando…"} onClick={() => summary(op, "check")}>Comprobar ahora</Action>}
+          <Action aria-label={"Ver sus series · " + label} onClick={() => detail(op)}>Ver sus series</Action>
+          {client.operations && <Action primary={mainPending === op} aria-label={"Comprobar ahora · " + label}
+            aria-disabled={!!checking || (!!busy && busy !== "read")} waiting={checking === op.opId && "Comprobando…"} onClick={() => summary(op, "check")}>Comprobar ahora</Action>}
           {!active && client.operations && writable && op.canRetry &&
-            <Action aria-label={"Reintentar envío · " + label} aria-disabled={!!busy}
+            <Action aria-label={"Reintentar envío · " + label} aria-disabled={!!busy || !!checking}
               onClick={() => summary(op, "retry")}>Reintentar envío</Action>}
         </div>;
       })}
       {!other && pending.length > limit && <Action onClick={() => setLimit(limit + 4)}>Ver más cierres</Action>}
       {!other && !active && pending.length > 0 && canStart && <Action onClick={() => setOther(true)}>Empezar otra sesión</Action>}
       {!other && !active && summaries.slice(0, limit).map((op, index) => {
-        const start = completed(op)!.start;
+        if (op.current?.state !== "completed") return null;
+        const { start, positions } = op.current.data.closure;
+        const { compliance, workSets, extras } = sessionTotals(op.current.data);
+        const warmups = positions.filter(p => p.kind === "warmup" && p.done).length;
         return <div className={s.group} key={op.opId}><p>{sessionName(start, data?.names)} · {formatDate(start.habitDate)}</p>
+          <p>{progress(compliance?.done ?? workSets, compliance?.planned, warmups, extras)}</p>
           <Action primary={mainSummary && !index} waiting={busy === op.opId && "Consultando…"}
             onClick={() => summary(op, "open")}>Ver resumen</Action></div>;
       })}
