@@ -62,7 +62,7 @@ export function methodRead(resource: Read): Handler {
   return async (ctx, request, params) => {
     const { id: user } = await requireUser(ctx, request);
     const query = new URL(request.url).searchParams;
-    const allowed = resource === "history" ? ["sessionId", "variantId", "from", "to", "cursor"] :
+    const allowed = resource === "history" ? ["sessionId", "occurrenceId", "variantId", "from", "to", "cursor"] :
       resource === "habit" ? ["from", "to"] :
         (resource === "measures" || resource === "references") && !params.id ? ["cursor"] : [];
     for (const key of query.keys()) if (!allowed.includes(key) || query.getAll(key).length !== 1) invalid();

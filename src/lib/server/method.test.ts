@@ -137,6 +137,7 @@ const put = (a: Account, path: string, data: unknown, rev = 0, status = 200) =>
 const post = (a: Account, path: string, data: unknown, rev = 0, status = 200) =>
   send(a, path, "POST", JSON.stringify(command(a, data, rev)), {}, status);
 const detail = (a: Account, id: string): Promise<SessionRead> => send(a, "/history?sessionId=" + id);
+const byOccurrence = (a: Account, id: string): Promise<SessionRead> => send(a, "/history?occurrenceId=" + encodeURIComponent(id));
 const receipts = async (a: Account) => (await ctx.db.query<{ n: number }>(
   `SELECT count(*)::int AS n FROM method_receipts WHERE user_id = $1`, [a.id]))[0].n;
 
@@ -477,11 +478,24 @@ test("RC-20/T-06 · versiones, decisiones por destino, rechazo íntegro y edici�
       const n = await receipts(a);
       assert.equal((await post(a, path + "/decisions", data, 1, 409)).code, "revision_conflict");
       assert.deepEqual(await send(a, proposalPath), { rev: 1, data: review.proposal });
-      assert.deepEqual(await send(a, path + "/draft"), { rev: 5, data: other });
-      assert.deepEqual(await send(a, "/plans/current"), prior);
+      const latestDraft = await send(a, path + "/draft");
+      const current = await send(a, "/plans/current");
+      assert.deepEqual(latestDraft, { rev: 5, data: other });
+      assert.deepEqual(current, prior);
       await send(a, path + "/versions/2", "GET", undefined, {}, 404);
       assert.equal(await receipts(a), n);
       assert.deepEqual(await planCut(a), before);
+      // Decisión nueva sobre la revisión leída. La propuesta anterior permanece intacta.
+      const fresh = buildPlanReview(current.data, latestDraft.data, latestDraft.rev, "nueva").proposal;
+      await post(a, path + "/proposals", fresh);
+      await post(a, path + "/decisions", {
+        proposalId: fresh.proposalId, base: fresh.base,
+        decisions: fresh.changes.map(({ changeId }) => ({ changeId, decision: "accepted" })),
+      }, 1);
+      const revised = await send(a, "/plans/current");
+      assert.equal(revised.rev, current.rev + 1);
+      assert.deepEqual(revised.data.timeBudget, other.timeBudget);
+      assert.deepEqual(await send(a, proposalPath), { rev: 1, data: review.proposal });
       continue;
     }
     const result = await post(a, path + "/decisions", data, 1);
@@ -563,6 +577,7 @@ test("RC-14 · cita estable, dos navegadores y dos cuentas, plan editado y cierr
   assert.deepEqual(occurrences.map((o: Occurrence) => o.occurrenceId), agenda.map(o => o.occurrenceId));
   assert.ok(occurrences.every((o: Occurrence) => o.plan.version === 2));
   assert.equal((await post(a, "/closures", scheduled(current, firstDate.occurrenceId), 0, 409)).code, "occurrence_conflict");
+  assert.deepEqual(await byOccurrence(otherBrowser, firstDate.occurrenceId), winner);
   await post(a, "/closures", pending);
   const resumed = await detail(a, pending.start.sessionId);
   assert.deepEqual(resumed.data?.closure.start.origin, pending.start.origin);
@@ -714,6 +729,30 @@ test("Hábito · día 24 solo confirmado, zona de inicio, una oferta, páginas y
   assert.equal((await send(a, path, "GET", undefined, {}, 409)).code, "cursor_stale");
   await send(a, "/history?from=2026-12-02&to=2026-12-01", "GET", undefined, {}, 400);
   await send(a, "/history?sessionId=" + id + "&cursor=bad", "GET", undefined, {}, 400);
+});
+
+test("Perfil · releer tras conflicto y guardar una decisión nueva desde la sesión que perdió", async () => {
+  const [a, b] = await browsers();
+  await put(a, "/profile", profile);
+  const prior = await send(b, "/profile");
+  assert.equal(prior.rev, 1);
+  const winner = { ...profile, level: "beginner" };
+  await put(a, "/profile", winner, prior.rev);
+  const stale = command(b, { ...prior.data, detail: "simple" }, prior.rev);
+  const before = await planCut(a);
+  const conflict = await send(b, "/profile", "PUT", JSON.stringify(stale), {}, 409);
+  assert.equal(conflict.code, "revision_conflict");
+  assert.equal(conflict.currentRev, 2);
+  assert.equal((await send(b, "/operations/" + stale.opId)).status, "absent");
+  const current = await send(b, "/profile");
+  assert.deepEqual(current, { rev: 2, data: winner });
+  assert.deepEqual(await planCut(a), before);
+  const reviewed = command(b, { ...current.data, detail: "simple" }, current.rev);
+  const saved = await send(b, "/profile", "PUT", JSON.stringify(reviewed));
+  assert.notEqual(saved.receipt.opId, stale.opId);
+  assert.equal(saved.receipt.appliedRev, 3);
+  assert.deepEqual(await send(a, "/profile"), { rev: 3, data: { ...winner, detail: "simple" } });
+  assert.equal(await receipts(a), 3);
 });
 
 test("Perfil, saltos de entrevista y referencias por variante con rev y vínculos privados", async () => {
@@ -1391,11 +1430,25 @@ test("Agenda · las mismas cuatro identidades de dos cuentas conservan estados i
   const removed = scheduled(initial.data, first, friday);
   await post(a, "/closures", removed);
   await post(a, "/sessions/" + removed.start.sessionId + "/void", null, 1);
-  await post(other, "/closures", scheduled(initial.data, second, friday, true));
+  const zero = scheduled(initial.data, second, friday, true);
+  await post(other, "/closures", zero);
   const damaged = scheduled(initial.data, third, friday);
   await post(a, "/closures", damaged);
   await ctx.db.query("UPDATE workout_sets SET weight_kg=10 WHERE user_id=$1 AND session_id=$2", [a.id, damaged.start.sessionId]);
   await post(b, "/closures", removed);
+  // Coinciden incluso los identificadores de sesión y cita de ambos titulares.
+  const deleted = await byOccurrence(other, first.occurrenceId);
+  assert.deepEqual(deleted, { sessionId: removed.start.sessionId, rev: 2, state: "voided", data: null });
+  assert.deepEqual(deleted, await detail(a, removed.start.sessionId));
+  const independent = await byOccurrence(b, first.occurrenceId);
+  assert.deepEqual(independent, await detail(b, removed.start.sessionId));
+  assert.equal(totals(independent).tonnageKg, 600);
+  const noWork = await byOccurrence(a, second.occurrenceId);
+  assert.deepEqual(noWork, await detail(other, zero.start.sessionId));
+  assert.equal(totals(noWork).workSets, 0);
+  const incomplete = await byOccurrence(other, third.occurrenceId);
+  assert.deepEqual(incomplete, { sessionId: damaged.start.sessionId, rev: 1, state: "incomplete", data: null });
+  assert.deepEqual(incomplete, await detail(a, damaged.start.sessionId));
   const left = await readPair(a, other);
   assert.deepEqual(left.states, new Map([
     [first.occurrenceId, "voided"], [second.occurrenceId, "completed"],
@@ -1456,6 +1509,122 @@ function scheduled(plan: PlanVersion, o: Occurrence, at: string, noWork = false)
   return noWork ? closeSession(begun, { closedAt: at, confirmEmpty: true }) :
     closeSession(registerSet(begun, begun.positions[0].positionId, at, false), { closedAt: at });
 }
+
+test("Historial por cita · selector exclusivo, acceso, ausencia indistinguible y lectura en pausa", async t => {
+  clockAt(t);
+  const [a, other] = await browsers(), b = await account();
+  await activatePlan(a);
+  const { data, occurrences: [first, unused] } = await readPair(a, other);
+  const winner = scheduled(data, first, friday);
+  const id = winner.start.sessionId;
+  await post(a, "/closures", winner);
+  const path = "/history?occurrenceId=" + first.occurrenceId;
+  const cut = await planCut(a);
+  for (const suffix of ["sessionId=" + id, "cursor=", "from=2027-01-01", "to=2027-01-01", "variantId=press_banca",
+    "occurrenceId=" + first.occurrenceId, "occurrenceId=" + unused.occurrenceId, "limit=1"]) {
+    assert.equal((await send(a, path + "&" + suffix, "GET", undefined, {}, 400)).code, "invalid");
+  }
+  for (const bad of ["", ".", "..", "%20", "a%2Fb", "x".repeat(121)]) {
+    assert.equal((await send(a, "/history?occurrenceId=" + bad, "GET", undefined, {}, 400)).code, "invalid");
+  }
+  for (const [headers, status, code] of [
+    [{ "x-openrep-client": "1" }, 409, "client_outdated"], [{ "x-openrep-user": "" }, 400, "invalid"],
+    [{ "x-openrep-user": b.id }, 409, "session_mismatch"], [{ cookie: "" }, 401, "unauthenticated"],
+  ] as const) {
+    assert.equal((await send(other, path, "GET", undefined, headers, status)).code, code);
+  }
+  const absent = await send(b, path, "GET", undefined, {}, 404);
+  assert.equal(absent.code, "not_found");
+  for (const key of [unused.occurrenceId, randomUUID(), id]) {
+    assert.deepEqual(await send(a, "/history?occurrenceId=" + key, "GET", undefined, {}, 404), absent);
+  }
+  const db = ctx.db;
+  t.mock.method(console, "error", () => undefined);
+  ctx.db = failing(db, /FROM method_sessions WHERE user_id = \$1 AND occurrence_id/);
+  try { assert.equal((await send(a, path, "GET", undefined, {}, 500)).code, "internal"); }
+  finally { ctx.db = db; }
+  await db.query("UPDATE method_policy SET enabled=FALSE");
+  try {
+    const read = await byOccurrence(other, first.occurrenceId);
+    assert.deepEqual(read, await detail(a, id));
+    assert.equal(totals(read).workSets, 1);
+    assert.deepEqual(await send(a, "/history?from=2027-01-01"), { items: [read], nextCursor: null });
+    assert.equal((await post(a, "/closures", scheduled(data, unused, friday), 0, 403)).code, "disabled");
+  } finally { await db.query("UPDATE method_policy SET enabled=TRUE"); }
+  assert.deepEqual(await planCut(a), cut);
+});
+
+test("Historial por cita · resolver tras sustituir el plan, corregir y anular sin repetir el cierre perdedor", async t => {
+  const at = "2027-01-01T23:30:00.000Z";
+  const move = clockAt(t, at);
+  const [a, other] = await browsers();
+  await activatePlan(a);
+  const { data, occurrences: [o] } = await readPair(a, other);
+  const first = command(a, scheduled(data, o, friday));
+  const id = first.data.start.sessionId;
+  const begun = startOccurrence(o, data, { sessionId: randomUUID(), startedAt: at, startZone: "America/Mexico_City" });
+  const attempt = command(other, closeSession(registerSet(begun, "s1", at, false), { closedAt: at }));
+  const result = await send(a, "/closures", "POST", JSON.stringify(first));
+  const cut = await planCut(a);
+  const rejection = await send(other, "/closures", "POST", JSON.stringify(attempt), {}, 409);
+  assert.deepEqual(rejection, { code: "occurrence_conflict", error: "Comprueba el estado vigente.", sessionId: id });
+  assert.deepEqual(await post(other, "/closures", first.data, 0, 409), { ...rejection, code: "session_conflict" });
+  const collision = { ...attempt, opId: first.opId };
+  assert.deepEqual(await send(other, "/closures", "POST", JSON.stringify(collision), {}, 409),
+    { code: "operation_conflict", error: rejection.error });
+  assert.deepEqual((await send(other, "/operations/" + first.opId)).receipt, result.receipt);
+  const lost = "/closures/" + attempt.opId;
+  const missingReceipt = { opId: attempt.opId, dedupScope: a.scope, status: "absent", receipt: null, retryAllowed: true, current: null };
+  assert.deepEqual(await send(other, lost), missingReceipt);
+  await send(other, "/history?sessionId=" + attempt.data.start.sessionId, "GET", undefined, {}, 404);
+  const original = await byOccurrence(other, o.occurrenceId);
+  assert.deepEqual(original, await detail(a, id));
+  assert.equal(totals(original).tonnageKg, 600);
+  assert.deepEqual(await planCut(a), cut);
+
+  await initialPlan(a, "replacement", 1);
+  assert.ok(!(await readPair(a, other)).states.has(o.occurrenceId));
+  assert.deepEqual(await byOccurrence(other, o.occurrenceId), original);
+  const changes = { ...correction(id), correctedAt: at };
+  const url = "/sessions/" + id;
+  await post(a, url + "/corrections", changes, 1);
+  assert.deepEqual(await post(other, url + "/corrections", changes, 1, 409),
+    { code: "revision_conflict", currentRev: 2, error: rejection.error });
+  const updated = await byOccurrence(other, o.occurrenceId);
+  assert.deepEqual(updated, await detail(a, id));
+  assert.equal(updated.rev, 2);
+  assert.equal(totals(updated).tonnageKg, 625);
+  await post(a, url + "/void", null, updated.rev);
+  const removed = { sessionId: id, rev: 3, state: "voided", data: null };
+  assert.deepEqual(await byOccurrence(other, o.occurrenceId), removed);
+  assert.deepEqual(await detail(a, id), removed);
+  assert.equal((await send(a, "/habit")).count, 0);
+  assert.deepEqual(await post(other, "/closures", scheduled(data, o, at), 0, 409), rejection);
+
+  // Decisión posterior simulada. Solo la orden nueva de una libre puede añadir trabajo.
+  move(saturday);
+  const count = await receipts(a);
+  const { startedAt, startZone } = attempt.data.start;
+  const free = addPosition(startSession({ sessionId: randomUUID(), startedAt, startZone }), slot(1));
+  const save = command(other, closeSession(registerSet(free, "s1", at, false), { closedAt: saturday }));
+  assert.notEqual(save.opId, attempt.opId);
+  assert.notEqual(free.start.sessionId, attempt.data.start.sessionId);
+  const created = await send(other, "/closures", "POST", JSON.stringify(save));
+  assert.equal(created.outcome, "created");
+  const recovered = await detail(a, free.start.sessionId);
+  assert.deepEqual(recovered.data?.closure.start, free.start);
+  assert.equal(free.start.occurrenceId, null);
+  assert.equal(free.start.origin.kind, "free");
+  assert.equal(free.start.habitDate, "2027-01-01");
+  assert.deepEqual(recovered.data?.closure.positions[0].done, attempt.data.positions[0].done);
+  assert.deepEqual(await byOccurrence(a, o.occurrenceId), removed);
+  assert.deepEqual(await send(a, lost), missingReceipt);
+  assert.equal(await receipts(a), count + 1);
+  const rows: SessionRead[] = (await send(a, "/history")).items;
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.filter(r => r.data), [recovered]);
+  assert.deepEqual((await send(a, "/habit")).dates, ["2027-01-01"]);
+});
 
 test("Agenda · viernes flexible, repetición adelantada el sábado, ocupación vacía, baja y acuse recuperado", async t => {
   const move = clockAt(t);
@@ -1553,6 +1722,76 @@ test("Agenda · reparto civil, flexibles, fijos, colisiones con vuelta y frecuen
     }
   }
   assert.equal((await send(a, "/habit")).count, 0);
+});
+
+test("Ancla de cuenta · fecha civil al aceptar y renovar, sin recalcular por edición, restauración o reintento", async t => {
+  const at = "2027-01-01T23:30:00.000Z";
+  const move = clockAt(t, at);
+  const [a, other] = await browsers();
+  const zone = (value: string) => ctx.db.query("UPDATE users SET default_zone=$2 WHERE id=$1", [a.id, value]);
+  const mexico = "America/Mexico_City";
+  await zone(mexico);
+  await put(a, "/profile", profile);
+  await put(a, draftPath, calendar([null]));
+  const before = await planCut(a);
+  assert.equal((await post(a, versions, { ...activate, defaultZone: "Europe/Madrid" }, 0, 400)).code, "invalid");
+  assert.deepEqual(await planCut(a), before);
+  const bytes = JSON.stringify(command(a, activate));
+  const receipt = (await send(a, versions, "POST", bytes)).receipt;
+  const initial = await readPair(a, other);
+  assert.equal(initial.agenda.anchorDate, "2027-01-01");
+  assert.deepEqual(initial.occurrences.map(o => o.date), ["2027-01-01", "2027-01-08", "2027-01-15", "2027-01-22"]);
+  const first = initial.occurrences[0];
+  const begun = startOccurrence(first, initial.data, { sessionId: randomUUID(), startedAt: at, startZone: mexico });
+  await post(other, "/closures", closeSession(registerSet(begun, "s1", at, false), { closedAt: at }));
+  const original = await byOccurrence(a, first.occurrenceId);
+  assert.deepEqual(original.data?.closure.start, begun.start);
+  await zone("Europe/Madrid");
+  const acceptedCut = await planCut(a);
+  assert.deepEqual(await send(other, versions, "POST", bytes), { outcome: "existing", receipt });
+  assert.deepEqual(await planCut(a), acceptedCut);
+  const sameBlock = async () => {
+    const current = await readPair(a, other);
+    assert.equal(current.agenda.anchorDate, initial.agenda.anchorDate);
+    assert.deepEqual(current.occurrences.map(o => o.occurrenceId), initial.occurrences.map(o => o.occurrenceId));
+    assert.equal(current.states.get(first.occurrenceId), "completed");
+  };
+  await put(a, draftPath, { ...calendar([null], 1), baseVersion: 1 }, 1);
+  await post(other, versions, edit, 1);
+  await sameBlock();
+  await post(a, versions, { action: "restore", baseVersion: 2, restoreVersion: 1 }, 2);
+  await sameBlock();
+
+  move("2027-01-02T23:30:00.000Z");
+  await zone(mexico);
+  await put(a, draftPath, { ...calendar([null]), baseVersion: 3 }, 2);
+  const nextBytes = JSON.stringify(command(a, { ...renew, baseVersion: 3, draftRev: 3 }, 3));
+  const renewal = await send(other, versions, "POST", nextBytes);
+  const next = await readPair(a, other);
+  assert.equal(next.agenda.anchorDate, "2027-01-02");
+  assert.equal(next.occurrences[0].date, "2027-01-02");
+  assert.ok(next.occurrences.every(o => !initial.states.has(o.occurrenceId)));
+  await zone("Europe/Madrid");
+  const renewedCut = await planCut(a);
+  assert.deepEqual(await send(a, versions, "POST", nextBytes), { outcome: "existing", receipt: renewal.receipt });
+  assert.deepEqual(await readPair(a, other), next);
+  assert.deepEqual(await byOccurrence(other, first.occurrenceId), original);
+  assert.deepEqual((await send(a, "/habit")).dates, ["2027-01-01"]);
+  assert.deepEqual(await planCut(a), renewedCut);
+});
+
+test("Ancla de cuenta · Madrid por defecto, zona vacía o inválida y renovación tras cambiar de zona", async t => {
+  clockAt(t, "2027-01-01T23:30:00.000Z");
+  for (const zone of ["Europe/Madrid", "", "Invalida/SinZona"]) {
+    const a = await account();
+    await ctx.db.query("UPDATE users SET default_zone=$2 WHERE id=$1", [a.id, zone]);
+    await activatePlan(a);
+    assert.equal((await send(a, "/plans/current")).agenda.anchorDate, "2027-01-02");
+    await ctx.db.query("UPDATE users SET default_zone='America/Mexico_City' WHERE id=$1", [a.id]);
+    await put(a, draftPath, { ...calendar([null]), baseVersion: 1 }, 1);
+    await post(a, versions, renew, 1);
+    assert.equal((await send(a, "/plans/current")).agenda.anchorDate, "2027-01-01");
+  }
 });
 
 test("Agenda · el ancla de Madrid pasa medianoche y el cambio de hora sin desplazar el ciclo", async t => {

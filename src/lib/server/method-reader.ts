@@ -117,9 +117,16 @@ function interval(query: URLSearchParams) {
 }
 
 export async function history(db: SqlExecutor, user: string, query: URLSearchParams) {
-  if (query.has("sessionId")) {
+  if (query.has("sessionId") || query.has("occurrenceId")) {
     if (query.size !== 1) invalid();
-    return sessionDetail(db, user, identifier(query.get("sessionId")));
+    if (query.has("sessionId")) return sessionDetail(db, user, identifier(query.get("sessionId")));
+    // La ocupación sobrevive a la baja y al cambio de plan. Ambas lecturas
+    // comparten el bloqueo de la cuenta y el detalle vigente por sesión.
+    const [occupant] = await db.query<{ id: string }>(
+      `SELECT id FROM method_sessions WHERE user_id = $1 AND occurrence_id = $2`,
+      [user, identifier(query.get("occurrenceId"))]);
+    if (!occupant) missing();
+    return sessionDetail(db, user, occupant.id);
   }
   const { from, to } = interval(query);
   const variant = query.get("variantId");

@@ -34,11 +34,19 @@ async function blockAt(db: SqlExecutor, user: string, planId: string, version: n
   return block;
 }
 
+async function newBlockDate(db: SqlExecutor, user: string, acceptedAt: string) {
+  // La cuenta ya está bloqueada. Una zona ausente o inválida usa el calendario por defecto de Dominio.
+  const [account] = await db.query<{ default_zone: string | null }>(
+    `SELECT default_zone FROM users WHERE id = $1`, [user]);
+  if (!account) missing();
+  return habitDateAt(acceptedAt, account.default_zone ?? undefined) ?? habitDateAt(acceptedAt);
+}
+
 export async function schedulePlan(db: SqlExecutor, user: string, version: PlanVersion, renew: boolean) {
   const { planId, version: v } = version.plan;
   const previous = v > 1 ? await blockAt(db, user, planId, v - 1) : null;
   const first = (previous?.first ?? 0) + (renew ? cycles : 0);
-  const anchor = previous && !renew ? previous.anchor : habitDateAt(version.acceptedAt);
+  const anchor = previous && !renew ? previous.anchor : await newBlockDate(db, user, version.acceptedAt);
   if (!anchor) conflict("revision_conflict");
   if (!previous || renew) {
     await db.query(`INSERT INTO method_blocks(user_id,plan_id,first_version,first_cycle,anchor_date)
