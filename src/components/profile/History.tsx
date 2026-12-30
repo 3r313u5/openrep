@@ -4,10 +4,10 @@ import type { SessionRead, StrengthReference, VariantId } from "@/lib/method/con
 import { estimateReference, exerciseHistory, sessionTotals, type ExerciseHistory } from "@/lib/method/metrics";
 import { exerciseById } from "@/lib/training-exercises";
 import { weekFromInput } from "@/lib/training-model";
-import { collect, dateLabel, figuresText, first, modes, number, pageAt, seriesText, totalText, type Position } from "./readings";
+import { collect, dateLabel, figuresText, first, modes, number, pageAt, totalText, type Position } from "./readings";
 import { Pager, Reading, Status, useRead, useReadingFocus, type Back, type Scope } from "./controls";
 import { VariantField, invalid } from "./Fields";
-import { SessionDetails } from "./SessionDetails";
+import { Series, SessionDetails } from "./SessionDetails";
 import { SessionChanges, useSessionCheck } from "./SessionChanges";
 import css from "./profile.module.css";
 
@@ -73,7 +73,9 @@ function ListRow({read, open, firstMissing}: {read: SessionRead; open: Open; fir
   return <li className={css.stack}>
     <div>
       <h3>{kind} · {dateLabel(start.habitDate)}</h3>
-      <p>{seriesText(t)}{t.compliance && t.extras > 0 && " · " + t.extras + " extra"}{totalText(t) && " · " + totalText(t)}</p>
+      <p><Series positions={positions} totals={t}/></p>
+      {t.compliance && t.extras > 0 && <p>{t.extras} extra</p>}
+      {totalText(t) && <p>{totalText(t)}</p>}
       {!t.compliance && <p>Sin plan previsto</p>}
       {positions.some(p => p.done && p.done.rev > 1) && <p className={css.muted}>Con correcciones</p>}
     </div>

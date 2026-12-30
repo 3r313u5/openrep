@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useMethod } from "@/components/navigation/MethodContext";
-import type { EffectiveSession, SessionPosition, SessionRead, SetCorrection, SetFigures } from "@/lib/method/contracts";
+import type { EffectiveSession, SessionPosition, SessionRead, SessionTotals, SetCorrection, SetFigures } from "@/lib/method/contracts";
 import { applyCorrection } from "@/lib/method/history";
 import { sessionTimes, sessionTotals } from "@/lib/method/metrics";
 import { exerciseById } from "@/lib/training-exercises";
@@ -10,13 +10,22 @@ import { FigureError, FiguresFields, readFigures } from "./Fields";
 import { blocksEdit, SessionChanges, type SessionCheck } from "./SessionChanges";
 import css from "./profile.module.css";
 
+export function Series({positions, totals}: {positions: readonly SessionPosition[]; totals: SessionTotals}) {
+  const warmups = positions.filter(row => row.kind === "warmup");
+  if (!warmups.length) return seriesText(totals);
+  const done = warmups.filter(row => row.done).length;
+  return <>Trabajo · {seriesText(totals)}<br/>
+    <span className={css.muted}>{done} {done === 1 ? "aproximación hecha" : "aproximaciones hechas"}</span>
+  </>;
+}
+
 export function Totals({session}: {session: EffectiveSession}) {
   const totals = sessionTotals(session);
   const kg = totalText(totals);
   const {compliance, extras, tonnageCoverage} = totals;
   const times = sessionTimes(session);
   return <div className={css.stack}>
-    <p className={css.value}>{seriesText(totals)}</p>
+    <p className={css.value}><Series positions={session.closure.positions} totals={totals}/></p>
     {!compliance && <p>Sin plan previsto</p>}
     {!compliance && session.closure.mode === "empty" && <p>Cierre vacío</p>}
     {!compliance && session.closure.mode === "partial" && <p>Cierre parcial</p>}

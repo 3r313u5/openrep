@@ -92,7 +92,7 @@ function Confirmed({operation, onDone, bindBack}: Omit<Props,"opId"> & {operatio
     set={selectFields} close={() => close()} bindBack={bindBack}/>;
   if (step === "detail") return <Detail read={read} close={() => close()} bindBack={bindBack}/>;
   return <section className={css.panel} ref={buttons}>
-    <h2 tabIndex={-1}>Sesión guardada · {name}</h2>
+    <h2 tabIndex={-1}>{state.guest ? "Sesión guardada en este navegador" : "Sesión guardada"} · {name}</h2>
     <Totals session={read.data}/>
     {milestone && <h3>Día {RULES["rir.invitation"].value.day} de entreno</h3>}
     {activated && practice ? <p tabIndex={-1} data-return="practice">Práctica activada</p> : invite && <>
