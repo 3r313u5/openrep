@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { addPosition, adjustPosition, answerRir, closeSession, registerSet, startSession } from "../method/session.ts";
 import { correctActiveSet } from "./active.ts";
-import { freeDraft } from "./conflicts.ts";
+import { freeDraft, planSuperseded } from "./conflicts.ts";
+import { ClientError } from "./storage.ts";
 import { ROOT, segment, transport } from "./transport.ts";
 
 const startedAt = "2026-12-29T22:58:00Z";
@@ -10,6 +11,40 @@ const closedAt = "2026-12-29T23:10:00Z";
 const start = { sessionId: "primera", startedAt, startZone: "Europe/Madrid" };
 const slot = { slotId: "serie", ordinal: 1, kind: "work", variant: "press_banca", unit: "reps", loadMode: "total",
   target: { weightKg: 0, reps: 10, seconds: null, rir: 2, restSec: 60 } } as const;
+
+test("una decisión puede perder el borrador 4 sin que avance la propuesta 1", () => {
+  const resource = { baseRev: 1, rev: 1 };
+  const draft = { baseRev: 4, rev: 5 };
+  assert.ok(planSuperseded({ resource, draft }, 5));
+  assert.ok(planSuperseded({ resource, draft }));
+  assert.ok(!planSuperseded({ resource, draft }, 2));
+  assert.ok(!planSuperseded({ resource, draft }, 6));
+  assert.ok(!planSuperseded({ resource, draft: { baseRev: 4, rev: 4 } }));
+});
+
+test("cada avance admite su propio indicio aunque hayan cambiado las dos revisiones", () => {
+  const resource = { baseRev: 1, rev: 2 };
+  const draft = { baseRev: 4, rev: 6 };
+  assert.ok(planSuperseded({ resource, draft }, 2));
+  assert.ok(planSuperseded({ resource, draft }, 5));
+  assert.ok(!planSuperseded({ resource, draft }, 3));
+  assert.ok(planSuperseded({ resource, draft: { baseRev: 4, rev: 4 } }, 2));
+  assert.ok(!planSuperseded({ resource, draft: { baseRev: 4, rev: 4 } }, 4));
+});
+
+test("una lectura atrasada impide decidir aunque otra haya avanzado", () => {
+  const uncertain = (error: unknown) => error instanceof ClientError && error.failure.reason === "uncertain";
+  assert.throws(() => planSuperseded({ resource: { baseRev: 2, rev: 1 }, draft: { baseRev: 4, rev: 5 } }, 5), uncertain);
+  assert.throws(() => planSuperseded({ resource: { baseRev: 3, rev: 4 }, draft: { baseRev: 4, rev: 3 } }, 4), uncertain);
+});
+
+test("el cambio de referencia no identifica el documento de un currentRev", () => {
+  const resource = { baseRev: 0, rev: 0 };
+  assert.ok(planSuperseded({ resource, changedPlan: true }));
+  assert.ok(!planSuperseded({ resource, changedPlan: true }, 3));
+  assert.ok(!planSuperseded({ resource }));
+  assert.ok(planSuperseded({ resource: { baseRev: 3, rev: 4 } }, 4));
+});
 
 test("la libre conserva inicio, carga cero y esfuerzo declarado aunque se cierre al día siguiente", () => {
   const draft = addPosition(addPosition(startSession(start), slot), { ...slot, slotId: "pendiente" });

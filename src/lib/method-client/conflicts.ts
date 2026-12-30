@@ -1,4 +1,4 @@
-import type { ReceiptLookup, SessionClosure, SessionRead } from "../method/contracts.ts";
+import type { PlanRef, ReceiptLookup, SessionClosure, SessionRead } from "../method/contracts.ts";
 import { closeSession, startSession } from "../method/session.ts";
 import { validateSessionRead } from "../method/validation.ts";
 import { checkPrevious, persist, reserve } from "./active.ts";
@@ -22,7 +22,7 @@ type Comparison = {
   value: ConflictComparison;
   permission: number;
   collision?: Recorded["receipt"];
-  dependencies: { key: string; rev: number }[];
+  dependencies: { key: string; rev: number; data: unknown }[];
 };
 type Decision = { prior: Comparison; choice: ConflictChoice; displayed: ConflictComparison };
 
@@ -156,24 +156,65 @@ async function verifyWinner(rows: RowsForOwner, item: Held, winner: SessionRead)
   }
 }
 
-/** Compara también las revisiones de las entradas de una aceptación, independientes de la versión del plan. */
+type Revision = { baseRev: number; rev: number };
+type PlanInputs = { resource: Revision; draft?: Revision; changedPlan?: boolean };
+
+/** currentRev no identifica el documento. Solo puede corroborar un avance desde su propia base. */
+export function planSuperseded({ resource, draft, changedPlan }: PlanInputs, hint?: number) {
+  const inputs = draft ? [resource, draft] : [resource];
+  ensure(inputs.every(input => input.rev >= input.baseRev), "uncertain");
+  if (hint !== undefined) {
+    return Number.isSafeInteger(hint) && inputs.some(input => input.baseRev < hint && hint <= input.rev);
+  }
+  return !!changedPlan || inputs.some(input => input.rev > input.baseRev);
+}
+
+function changedPlan(base: PlanRef, current?: PlanRef) {
+  if (!current) {
+    ensure(base.version === 0, "uncertain");
+    return false;
+  }
+  if (base.planId !== current.planId) return true;
+  ensure(current.version >= base.version, "uncertain");
+  return current.version > base.version;
+}
+
 async function readVersion(item: Held, reader: Reader, fence: Fence) {
   const { envelope: e } = item;
   const dependencies: Comparison["dependencies"] = [];
   const expected = e.command.baseRev;
+  async function readDraft(base: PlanRef, baseRev: number, current?: PlanRef) {
+    const { rev, data } = await reader.draft(base.planId, fence);
+    ensure(data && rev >= baseRev && data.baseVersion >= base.version, "uncertain");
+    if (rev === baseRev) ensure(data.baseVersion === base.version, "uncertain");
+    if (!current || current.planId === base.planId)
+      ensure(data.baseVersion <= (current?.version ?? 0), "uncertain");
+    dependencies.push({ key: "/plans/" + segment(base.planId) + "/draft", rev, data });
+    return { baseRev, rev, baseVersion: data.baseVersion };
+  }
   if (e.kind === "POST /plans/{planId}/versions") {
     const { rev, data, occurrences, agenda } = await reader.current(fence);
     const order = (a: { occurrenceId: string }, b: { occurrenceId: string }) =>
       a.occurrenceId < b.occurrenceId ? -1 : a.occurrenceId === b.occurrenceId ? 0 : 1;
     const current = { rev, data, occurrences: [...occurrences].sort(order),
       agenda: agenda && { ...agenda, states: [...agenda.states].sort(order) } };
-    let superseded = rev > expected;
-    if (e.command.data.action === "accept") {
-      const draft = await reader.draft(e.resourceId, fence);
-      dependencies.push({ key: "/plans/" + segment(e.resourceId) + "/draft", rev: draft.rev });
-      superseded ||= draft.rev > e.command.data.draftRev;
+    const action = e.command.data;
+    const base = { planId: e.resourceId, version: action.baseVersion };
+    const plan: PlanInputs = { resource: { baseRev: expected, rev } };
+    ensure(!changedPlan(base, data?.plan) || rev > expected, "uncertain");
+    if (action.action === "accept") {
+      plan.draft = await readDraft(base, action.draftRev, data?.plan);
+    } else {
+      // El lector de versiones comprueba tanto el plan como la versión inmutable solicitada.
+      ensure(await fence(), "stale");
+      const source = await reader.reads.version({ planId: base.planId, version: action.restoreVersion });
+      ensure(await fence(), "stale");
+      if (!source.ok) throw new ClientError(source.reason, source.code);
+      ensure(source.value.data, "uncertain");
+      dependencies.push({ key: "/plans/" + segment(base.planId) + "/versions/" + action.restoreVersion,
+        rev: source.value.rev, data: source.value.data });
     }
-    return { current, dependencies, superseded };
+    return { current, dependencies, plan };
   }
   if (e.kind === "POST /plans/{planId}/decisions" || e.kind === "POST /plans/{planId}/proposals") {
     const { base } = e.command.data;
@@ -184,17 +225,32 @@ async function readVersion(item: Held, reader: Reader, fence: Fence) {
           !(error instanceof HttpFailure) || error.status !== 404) throw error;
       return { rev: 0, data: null } as const;
     });
-    const plan = await reader.current(fence);
-    const draft = await reader.draft(base.planId, fence);
-    dependencies.push({ key: "/plans/current", rev: plan.rev },
-      { key: "/plans/" + segment(base.planId) + "/draft", rev: draft.rev });
-    const draftRev = e.kind === "POST /plans/{planId}/proposals" ? e.command.data.draftRev : current.data?.draftRev;
-    const superseded = current.rev > expected || (!!plan.data && (plan.data.plan.planId !== base.planId ||
-      plan.data.plan.version > base.version)) || (draftRev !== undefined && draft.rev > draftRev);
-    return { current, dependencies, superseded };
+    const pointer = await reader.current(fence);
+    dependencies.push({ key: "/plans/current", rev: pointer.rev, data: pointer.data });
+    const proposal = current.data;
+    let draftRev: number;
+    if (e.kind === "POST /plans/{planId}/decisions") {
+      ensure(expected > 0 && proposal && sameContent(proposal.base, base) &&
+        e.command.data.decisions.every(d => proposal.changes.some(c => c.changeId === d.changeId)), "uncertain");
+      draftRev = proposal.draftRev;
+    } else {
+      ensure(expected === 0, "uncertain");
+      draftRev = e.command.data.draftRev;
+    }
+    const ref = pointer.data?.plan;
+    const draft = await readDraft(base, draftRev, ref);
+    if (proposal) {
+      ensure(proposal.draftRev <= draft.rev, "uncertain");
+      if (proposal.draftRev === draft.rev) ensure(proposal.base.version === draft.baseVersion, "uncertain");
+      if (ref?.planId === base.planId) ensure(proposal.base.version <= ref.version, "uncertain");
+    }
+    // La orden congela la referencia del plan, no la revisión del puntero.
+    const plan: PlanInputs = { resource: { baseRev: expected, rev: current.rev }, draft,
+      changedPlan: changedPlan(base, ref) };
+    return { current, dependencies, plan };
   }
   const current = await reader.effective(e, fence);
-  return { current, dependencies, superseded: current.rev > expected };
+  return { current, dependencies, plan: null };
 }
 
 export function conflictActions(access: Access, port: Transport, reader: Reader, changed: () => Promise<void>,
@@ -263,18 +319,20 @@ export function conflictActions(access: Access, port: Transport, reader: Reader,
           !proof.current && (!port.scope() || port.scope() === proof.dedupScope), "uncertain");
         ensure(resourceConflict(item), "uncertain");
       }
-      const read = closure ? { current: await readClosure(item, port, fence), dependencies: [], superseded: true } :
+      const read = closure ? { current: await readClosure(item, port, fence), dependencies: [], plan: null } :
         await readVersion(item, reader, fence);
       const version = read.current;
       const session = "sessionId" in version;
       const deleted = session ? version.state === "voided" : "deleted" in version && !!version.deleted;
       const hint = item.conflict?.currentRev;
-      const supersededBase = !version.rev && code === "revision_conflict" && read.superseded &&
+      const inputs = code === "revision_conflict" && read.plan;
+      if (!inputs) ensure(hint === undefined || (hint >= 0 && version.rev >= hint), "uncertain");
+      const superseded = inputs ? planSuperseded(inputs, hint) : closure || version.rev > e.command.baseRev;
+      const supersededBase = !version.rev && code === "revision_conflict" && superseded &&
         (e.kind === "POST /plans/{planId}/proposals" || e.kind === "POST /plans/{planId}/versions");
-      ensure((hint === undefined || (hint >= 0 && version.rev >= hint)) &&
-        (!session || version.state !== "incomplete") && (code !== "resource_deleted" || deleted) &&
+      ensure((!session || version.state !== "incomplete") && (code !== "resource_deleted" || deleted) &&
         (collision ? version.rev >= e.command.baseRev : (version.rev > 0 || supersededBase) &&
-          (read.superseded || deleted)), "uncertain");
+          (superseded || deleted)), "uncertain");
       const choices: ConflictChoice[] = [];
       if (port.scope()) {
         choices.push("account");
@@ -284,6 +342,8 @@ export function conflictActions(access: Access, port: Transport, reader: Reader,
         baseRev: e.command.baseRev, imported: !!e.command.source, local: e.command.data,
         current: version, choices } as ConflictComparison;
       const comparison = { value, held: item, dependencies: read.dependencies, permission, collision };
+      if (prior && e.kind === "POST /plans/{planId}/versions" && e.command.data.action === "restore")
+        ensure(sameContent(prior.dependencies, read.dependencies), "uncertain");
       const different = !prior || !sameContent(prior.value, value) ||
         !sameContent(prior.dependencies, read.dependencies);
       const result = await transaction(guard, "readwrite", async rows => {
