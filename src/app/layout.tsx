@@ -51,7 +51,13 @@ export const viewport: Viewport = {
  * `suppressHydrationWarning` en <html> le dice a React que respete ese atributo.
  * La clave y los valores deben coincidir con los de `ThemeToggle.tsx`.
  */
-const THEME_SCRIPT = `(function(){try{var t=localStorage.getItem("openrep.theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}})()`;
+const THEME_SCRIPT = `(function(){try{
+  var t=localStorage.getItem("openrep.theme"),d=document.documentElement.dataset;
+  if(t==="system"||t==="light"||t==="dark"){
+    d.themeChoice=t;
+    d.theme=t==="system"?(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark"):t;
+  }
+}catch(e){}})()`;
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (

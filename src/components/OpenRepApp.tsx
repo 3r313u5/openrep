@@ -54,7 +54,7 @@ import { readDraft } from "@/lib/live-draft";
 import { MethodHome } from "./method/MethodHome";
 import { MethodPlan } from "./method/MethodPlan";
 import { MethodProfileView } from "./profile/MethodProfileView";
-import { ThemeToggle } from "./ThemeToggle";
+import { ThemeToggle, useThemeSync } from "./ThemeToggle";
 import { closureDetail, sessionMode, sessionSource } from "./navigation/destination";
 import { accountWeek, inspectLegacy } from "./navigation/account-history";
 import { SessionVisit } from "./navigation/SessionVisit";
@@ -89,6 +89,7 @@ interface UndoStep {
 }
 
 export function OpenRepApp({ version }: { version: string }) {
+  useThemeSync();
   const access = useSession();
   if (access.status !== "account" && access.status !== "guest") return <Welcome key={access.generation} access={access} />;
   return <Workspace key={access.generation} version={version} session={access} />;
@@ -126,6 +127,25 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   const sessionView = view === "Sesión";
   const workout = sessionView && !historyOnly && modeOfSession === "method";
   const directProfile = view === "Perfil" && !tools && methodAvailable;
+  // El teclado puede reducir el área visible después de enfocar el campo.
+  useEffect(() => {
+    if (!tools) return;
+    const viewport = window.visualViewport;
+    let height = viewport?.height ?? window.innerHeight;
+    const resize = () => {
+      const previous = height;
+      height = viewport?.height ?? window.innerHeight;
+      const field = document.activeElement;
+      if (height >= previous || !method.current() ||
+          !field?.matches(".workspace main input:is([type=text], [type=number], [type=date])")) return;
+      const overlap = field.getBoundingClientRect().bottom + 8 - (viewport?.offsetTop ?? 0) - height;
+      if (overlap > 0) window.scrollBy({ top: overlap, behavior: "instant" });
+    };
+    const target = viewport ?? window;
+    target.addEventListener("resize", resize);
+    return () => target.removeEventListener("resize", resize);
+  }, [method, tools]);
+
   function go(next: View, anchor?: string) {
     if (method.current()) visit.go(next, anchor);
   }
@@ -387,6 +407,7 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   </>;
   const settings = (
     <section className="workspace-settings panel space-y-3 p-3">
+      <h3 className="font-semibold">Tema de color</h3>
       <ThemeToggle />
       {user ? <>
         <button type="button" className="btn" onClick={() => setDialog("account")}>

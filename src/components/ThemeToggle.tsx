@@ -1,23 +1,29 @@
 "use client";
 
 import { useLayoutEffect, useSyncExternalStore } from "react";
-import { Moon, Sun } from "lucide-react";
+import { Monitor, Moon, Sun } from "lucide-react";
 
-export type Theme = "dark" | "light";
+export type Theme = "dark" | "light" | "system";
 
 /** Misma clave y valores que el script síncrono de `layout.tsx`. */
 const STORAGE_KEY = "openrep.theme";
 const CHANGE_EVENT = "openrep:theme";
 
-const isTheme = (value: unknown): value is Theme => value === "dark" || value === "light";
+const isTheme = (value: unknown): value is Theme => value === "dark" || value === "light" || value === "system";
+const LIGHT = "(prefers-color-scheme: light)";
 
-/** La única fuente de verdad es el atributo `data-theme` de <html>. */
+/** La preferencia puede permanecer en automático aunque cambien los colores efectivos. */
 function readTheme(): Theme {
-  return document.documentElement.dataset.theme === "light" ? "light" : "dark";
+  const { themeChoice, theme } = document.documentElement.dataset;
+  return isTheme(themeChoice) ? themeChoice : theme === "light" ? "light" : "dark";
 }
 
-function applyTheme(theme: Theme) {
-  document.documentElement.dataset.theme = theme;
+function applyTheme(choice: Theme) {
+  const root = document.documentElement;
+  root.dataset.themeChoice = choice;
+  root.dataset.theme = choice === "system" ? (window.matchMedia(LIGHT).matches ? "light" : "dark") : choice;
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (meta) meta.content = getComputedStyle(root).getPropertyValue("--workout-top").trim();
   window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 
@@ -31,47 +37,39 @@ function readStoredTheme(): Theme | null {
 }
 
 function subscribe(onChange: () => void) {
-  // Otra pestaña cambió el tema: se refleja también en esta.
-  const onStorage = (event: StorageEvent) => {
-    if (event.key !== STORAGE_KEY) return;
-    const stored = readStoredTheme();
-    if (stored) applyTheme(stored);
-  };
   window.addEventListener(CHANGE_EVENT, onChange);
-  window.addEventListener("storage", onStorage);
-  return () => {
-    window.removeEventListener(CHANGE_EVENT, onChange);
-    window.removeEventListener("storage", onStorage);
-  };
+  return () => window.removeEventListener(CHANGE_EVENT, onChange);
+}
+
+/** Una única escucha para toda la visita, incluso con Ajustes cerrado. */
+export function useThemeSync() {
+  useLayoutEffect(() => {
+    const media = window.matchMedia(LIGHT);
+    const systemChanged = () => {
+      if (readTheme() === "system") applyTheme("system");
+    };
+    const storageChanged = (event: StorageEvent) => {
+      if (event.key === STORAGE_KEY || event.key === null) applyTheme(readStoredTheme() ?? "dark");
+    };
+    applyTheme(readStoredTheme() ?? readTheme());
+    window.addEventListener("storage", storageChanged);
+    media.addEventListener("change", systemChanged);
+    return () => {
+      window.removeEventListener("storage", storageChanged);
+      media.removeEventListener("change", systemChanged);
+    };
+  }, []);
 }
 
 const OPTIONS = [
   { id: "dark", label: "Oscuro", icon: Moon },
   { id: "light", label: "Claro", icon: Sun },
+  { id: "system", label: "Como el sistema", icon: Monitor },
 ] as const;
 
-/**
- * Conmutador Oscuro / Claro.
- *
- * - Sin error de hidratación: `useSyncExternalStore` hidrata con el valor del servidor
- *   («dark») y, si la visita tenía guardado «light», vuelve a renderizar justo después.
- * - Sin parpadeo: el aspecto «seleccionado» no depende de ese estado de React sino de
- *   `data-theme` (ver `.theme-btn` en globals.css), que ya es correcto antes de hidratar.
- */
+/** La selección visual se resuelve en el documento antes de hidratar el control. */
 export function ThemeToggle() {
   const theme = useSyncExternalStore<Theme>(subscribe, readTheme, () => "dark");
-
-  // En desarrollo, Strict Mode puede reponer <html> con solo los atributos del JSX y borrar
-  // el que puso el script; se restituye antes de pintar. En producción no hace nada.
-  useLayoutEffect(() => {
-    const stored = readStoredTheme();
-    if (stored && stored !== readTheme()) applyTheme(stored);
-  }, []);
-
-  useLayoutEffect(() => {
-    const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-    if (meta) meta.content = getComputedStyle(document.documentElement).getPropertyValue("--workout-top").trim();
-  }, [theme]);
 
   const choose = (next: Theme) => {
     applyTheme(next);
@@ -86,7 +84,7 @@ export function ThemeToggle() {
     <div
       role="group"
       aria-label="Tema de color"
-      className="flex items-center gap-0.5 rounded-full border border-[color:var(--panel-border)] p-0.5"
+      className="theme-options flex items-center gap-0.5 rounded-full border border-[color:var(--panel-border)] p-0.5"
     >
       {OPTIONS.map((option) => {
         const Icon = option.icon;
@@ -96,7 +94,7 @@ export function ThemeToggle() {
             type="button"
             data-option={option.id}
             aria-pressed={theme === option.id}
-            aria-label={`Tema ${option.label.toLowerCase()}`}
+            aria-label={option.id === "system" ? option.label : `Tema ${option.label.toLowerCase()}`}
             onClick={() => choose(option.id)}
             className="theme-btn"
           >
