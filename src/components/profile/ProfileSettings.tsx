@@ -30,22 +30,36 @@ export function ProfileSettings({data: read, failed, retry}: Props) {
   const detailInfo = useId();
   const title = useRef<HTMLHeadingElement>(null);
   const [retried, setRetried] = useState(false);
-  const beforeRetryEnds = useRef<"retry" | Element | null>(null);
+  const beforeRetryEnds = useRef<"retry" | {node: Element; touchTop?: number} | null>(null);
   const captureRetry = useCallback((button: HTMLButtonElement | null) => {
     if (!button) return;
-    let scrollAtFocus = window.scrollY;
+    let scrollAtFocus: number | null = window.scrollY;
+    let tapped: Element | null = null;
+    const main = button.closest("main");
+    // Al deslizar, el navegador puede cancelar el puntero antes de actualizar scrollY.
+    const moving = () => { scrollAtFocus = null; };
+    const rememberTap = (event: MouseEvent) => {
+      tapped = event.isTrusted && "pointerType" in event && event.pointerType === "touch" && event.target instanceof Element
+        ? event.target.closest("button") : null;
+      if (tapped) scrollAtFocus = window.scrollY;
+    };
     const rememberScroll = () => {
+      tapped = null;
       scrollAtFocus = window.scrollY;
       if (button.closest("[hidden]") || document.querySelector("dialog[open]")) setRetried(false);
     };
+    main?.addEventListener("touchmove", moving, {passive:true});
+    main?.addEventListener("click", rememberTap, true);
     document.addEventListener("focusin", rememberScroll);
     return () => {
+      main?.removeEventListener("touchmove", moving);
+      main?.removeEventListener("click", rememberTap, true);
       document.removeEventListener("focusin", rememberScroll);
       const active = document.activeElement;
       if (!document.hasFocus() || document.querySelector("dialog[open]")) return;
       if (active === button) beforeRetryEnds.current = "retry";
-      else if (active && button.closest("main")?.contains(active) && window.scrollY === scrollAtFocus &&
-        bottomOverflow(active) === 0) beforeRetryEnds.current = active;
+      else if (active && main?.contains(active) && window.scrollY === scrollAtFocus && bottomOverflow(active) === 0)
+        beforeRetryEnds.current = {node:active, touchTop:active === tapped ? active.getBoundingClientRect().top : undefined};
     };
   }, []);
   const submitButton = useRef<HTMLButtonElement>(null);
@@ -79,9 +93,12 @@ export function ProfileSettings({data: read, failed, retry}: Props) {
     beforeRetryEnds.current = null;
     if (active && read && client.current()) {
       if (active === "retry" && document.activeElement === document.body) title.current?.focus();
-      else if (active === document.activeElement) {
-        const distance = bottomOverflow(active);
-        if (distance) window.scrollBy({top:distance, behavior:"instant"});
+      else if (active !== "retry" && active.node === document.activeElement) {
+        // Tras un toque, otro en el mismo sitio debe alcanzar el mismo botón.
+        // Con teclado basta con recuperar la parte del contorno que se ocultó.
+        const distance = active.touchTop === undefined ? bottomOverflow(active.node) :
+          Math.round(active.node.getBoundingClientRect().top - active.touchTop);
+        if (distance && distance > 0) window.scrollBy({top:distance, behavior:"instant"});
       }
     }
     const button = submitButton.current;

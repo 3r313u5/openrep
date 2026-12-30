@@ -2,6 +2,7 @@
 
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useMethod } from "@/components/navigation/MethodContext";
+import { useGestureLayout } from "@/components/use-gesture-layout";
 import { Reading, Title, Visit, useBack, useRead, type Back, type Scope } from "./controls";
 import { dateLabel, number, value } from "./readings";
 import { PreferencesPanel, Practice } from "./Practice";
@@ -29,7 +30,11 @@ function Settings({settings, bindBack, profile, close}: Props & {
   const [activated, mark] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
   const top = useRef<number | null>(null);
-  const data = profile.data?.data;
+  const {held, onPointerDownCapture} = useGestureLayout();
+  // Solo una espera ya visible puede aplazar la aparición de ambos paneles.
+  const read = held && !practice && !profile.data?.deleted ? undefined : profile.data;
+  const waiting = !practice && state.status === "ready" && state.readable && !profile.failed && !read;
+  const data = read?.data;
   useLayoutEffect(() => {
     if (!practice && top.current !== null && opener.current) {
       opener.current.focus({preventScroll:true});
@@ -38,11 +43,11 @@ function Settings({settings, bindBack, profile, close}: Props & {
     }
   }, [practice]);
   return <>
-    <div hidden={practice}>
+    <div hidden={practice} onPointerDownCapture={waiting ? onPointerDownCapture : undefined}>
       <section className={css.stack}>
         <Title>Ajustes</Title>
         <button type="button" onClick={close}>Volver al perfil</button>
-        <ProfileSettings {...profile}/>
+        <ProfileSettings {...profile} data={read}/>
         {data && (data.timeBudget || !!data.equipment?.length) && <div className={css.panel}>
             {data.timeBudget && <p>{data.timeBudget.declaredMinutes} min disponibles
               {data.timeBudget.changingRoomMinutes !== null && " · " + data.timeBudget.changingRoomMinutes + " min de vestuario"}</p>}
