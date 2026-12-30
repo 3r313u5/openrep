@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { CurrentPlan, MethodState, Operation } from "../../lib/method-client/types.ts";
+import type { ActiveSession, CurrentPlan, MethodState, Operation } from "../../lib/method-client/types.ts";
 import { addPosition, adjustPosition, closeSession, postponePosition, registerSet, setPositionState,
   startOccurrence, startSession, undoSet } from "../../lib/method/session.ts";
 import { closureDestination, endsPracticeExercise, fieldText, lastRegistered, mayRetry, pendingClosure, positionLabel, practiceVariant,
   progressText, recordedText, reservedDate, reviewWork, showEffort, validateFields } from "./method-session.ts";
+import { editGeneration, forgetEdit, includesInput, matchesBase, pendingEdit, purgeEdit, rememberEdit,
+  type Input } from "./session-edit.ts";
 
 const time = "2026-12-29T18:00:00Z";
 const id = "bbbbbbbb-1111-4000-8000-000000000000";
@@ -54,6 +56,69 @@ const state: MethodState = {
   status: "ready", guest: false, writable: true, readable: true, active: null, summaries: [], pending: [operation],
   preferences: { practice: false, achievements: true, challenges: true },
 };
+
+function pausedEditor() {
+  const selection = { positionId: "s1", field: "weightKg", start: 1, end: 2 } as const;
+  const active: ActiveSession = { rev: 4, selection, openRestAfter: null,
+    draft: adjustPosition(registerSet(sample(), "s0", time, false), "s1", { weightKg: "62," }) };
+  const snapshot = { ...state, active, writable: false };
+  const client = { current: () => true, getSnapshot: () => snapshot };
+  const input: Input = { adjustment: { weightKg: "63," }, selection };
+  const edit = rememberEdit(client, active, input);
+  assert.ok(edit);
+  return { active, snapshot, client, edit, input };
+}
+
+test("una pausa o lectura incierta conserva el ajuste sin autorizarlo para otra revisión", () => {
+  const { active, snapshot, client, edit, input } = pausedEditor();
+  for (const publication of [
+    snapshot, { ...state, status: "loading", readable: false },
+    { ...snapshot, status: "blocked", readable: false, failure: { ok: false, reason: "unavailable" } },
+    { ...snapshot, readable: false, failure: { ok: false, reason: "uncertain" } },
+    { ...snapshot, readable: false, failure: { ok: false, reason: "blocked", code: "dedup_unavailable" } },
+    { ...snapshot, active: { ...active, rev: 5 } },
+  ] satisfies MethodState[]) purgeEdit(client, publication);
+  assert.equal(pendingEdit(client, active), edit);
+  assert.equal(pendingEdit({ ...client }, active), undefined);
+  assert.equal(matchesBase(edit, active), true);
+  assert.equal(matchesBase(edit, { ...active, rev: 5 }), false);
+  assert.equal(matchesBase(edit, { ...active, selection: null }), false);
+  const adjusted = { ...active, draft: adjustPosition(active.draft, "s1", input.adjustment) };
+  assert.equal(matchesBase(edit, adjusted), false);
+  assert.equal(includesInput(active, input), false);
+  assert.equal(includesInput(adjusted, input), true);
+  assert.equal(includesInput({ ...adjusted, selection: null }, input), false);
+});
+
+test("la baja, el cambio de sesión o la pérdida de acceso purgan solo la edición de esa visita", () => {
+  const other = pausedEditor();
+  for (const publication of [
+    state, { ...state, readable: false },
+    { ...state, readable: false, failure: { ok: false, reason: "blocked" } },
+    { ...state, active: { ...other.active, draft: startSession({ sessionId: "otra", startedAt: time }) } },
+  ] satisfies MethodState[]) {
+    const { client, active } = pausedEditor();
+    purgeEdit(client, publication);
+    purgeEdit(client, publication);
+    assert.equal(pendingEdit(client, active), undefined);
+    assert.equal(editGeneration(client), 1);
+    assert.equal(active.draft.positions[1].adjustment?.weightKg, "62,");
+  }
+  assert.equal(pendingEdit(other.client, other.active), other.edit);
+  other.client.current = () => false;
+  purgeEdit(other.client, other.snapshot);
+  assert.equal(editGeneration(other.client), 1);
+});
+
+test("un resultado tardío no retira una edición posterior de la misma sesión", () => {
+  const { active, client, input, edit } = pausedEditor();
+  const newer = rememberEdit(client, active, { ...input, adjustment: { weightKg: "64," } });
+  assert.ok(newer);
+  forgetEdit(client, edit);
+  assert.equal(pendingEdit(client, active), newer);
+  forgetEdit(client, newer);
+  assert.equal(pendingEdit(client, active), undefined);
+});
 
 test("una aproximación no adelanta el trabajo previsto y una libre no tiene denominador", () => {
   const target = { reps: 8, seconds: null, weightKg: 60, rir: null, restSec: 90 };

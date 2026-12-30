@@ -1,8 +1,13 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import type { ActiveSession, Edit, Failure, MethodClient, Selection } from "@/lib/method-client/types";
-import type { PositionAdjustment } from "@/lib/method/contracts";
+import type { ActiveSession, Edit, Failure, MethodClient, MethodState } from "@/lib/method-client/types";
+import { editGeneration, forgetEdit, includesInput, matchesBase, pendingEdit, purgeEdit, readableCopy, rememberEdit,
+  same, type Input } from "./session-edit";
 
-export const memoryWarning = "Tus cambios solo están en esta pantalla. Si la cierras o recargas, se pierden";
+/** P5 ya observa todas las publicaciones, incluso con el editor desmontado en Hoy. */
+export function purgeSessionEdit(client: MethodClient, state: MethodState): void {
+  purgeEdit(client, state);
+}
+
 export const conflictWarning = "La sesión ha cambiado en otra pantalla. Compara los valores antes de continuar.";
 
 export function useVisit(client: MethodClient) {
@@ -14,7 +19,6 @@ export function useVisit(client: MethodClient) {
   }, [client]);
 }
 
-type Input = { adjustment: PositionAdjustment | null; selection: Selection };
 type Task = (active: ActiveSession) => Promise<void> | void;
 
 /**
@@ -24,15 +28,24 @@ type Task = (active: ActiveSession) => Promise<void> | void;
 export function useMethodDraft(client: MethodClient, initial: ActiveSession) {
   const [active, setActive] = useState(initial);
   const saved = useRef(initial);
-  const [typing, setTyping] = useState<Input | null>(null);
-  const wanted = useRef<Input | null>(null);
+  const [generation] = useState(() => editGeneration(client));
+  const [resumed, setResumed] = useState(() => pendingEdit(client, initial));
+  const pending = useRef(resumed);
+  const [typing, setTyping] = useState<Input | null>(resumed?.input ?? null);
+  const wanted = useRef<Input | null>(typing);
   const writing = useRef<Promise<boolean> | null>(null);
   const locked = useRef(false);
   const extensions = useRef<Edit[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [marking, setMarking] = useState(false);
   const [error, setError] = useState("");
-  const [volatile, setVolatile] = useState(false);
+  const [volatile, setVolatile] = useState(!!resumed);
+  const [failed, setFailed] = useState(!!resumed?.failed);
+  const [conflicting, setConflicting] = useState(!!resumed && !matchesBase(resumed, initial));
+  const [checking, setChecking] = useState(false);
+  const [pausedCheck, setPausedCheck] = useState({ snapshot: client.getSnapshot(), count: 0 });
+  const checkingNow = useRef(false);
+  const checkVisit = useVisit(client);
   const visit = useVisit(client);
   const mounted = useRef(false);
   useLayoutEffect(() => {
@@ -44,39 +57,76 @@ export function useMethodDraft(client: MethodClient, initial: ActiveSession) {
     if (!mounted.current || !client.current() || failure.reason === "stale") return;
     if (failure.reason === "conflict") {
       setError(conflictWarning);
-      void client.refresh();
+      if (!checkingNow.current && client.getSnapshot().active?.rev === saved.current.rev) void client.refresh();
     } else setError(message);
+  }
+
+  function current() {
+    return mounted.current && client.current() && generation === editGeneration(client);
+  }
+
+  function clearInput() {
+    forgetEdit(client, pending.current);
+    pending.current = undefined;
+    setResumed(undefined);
+    wanted.current = null;
+    setTyping(null);
+    setVolatile(false);
+    setFailed(false);
+    setConflicting(false);
+  }
+
+  function protect(failure?: Failure) {
+    if (!current()) return false;
+    const edit = pending.current;
+    setActive(saved.current);
+    if (!edit) {
+      // Un cursor sin cambio de valores no convierte lo guardado en texto en riesgo.
+      clearInput();
+    } else {
+      setVolatile(true);
+      if (failure?.reason === "conflict") fail(failure, conflictWarning);
+      else if (failure && failure.reason !== "stale" && failure.reason !== "blocked") {
+        edit.failed = true;
+        setFailed(true);
+      }
+    }
+    return false;
   }
 
   async function drain() {
     while (wanted.current) {
-      const current = wanted.current;
-      const { selection, adjustment } = current;
+      const input = wanted.current;
+      const { selection, adjustment } = input;
       const id = selection.positionId;
       const before = saved.current;
       const row = before.draft.positions.find(p => p.positionId === id);
-      if (!client.current() || !row) return false;
-      const unchanged = JSON.stringify(row.adjustment) === JSON.stringify(adjustment);
-      if (unchanged && JSON.stringify(selection) === JSON.stringify(before.selection)) {
-        wanted.current = null;
-        break;
-      }
+      const state = client.getSnapshot();
+      if (!current() || !row || !state.writable || !same(readableCopy(state), before)) return protect();
+      const unchanged = same(row.adjustment, adjustment);
+      if (unchanged && same(selection, before.selection)) break;
       const result = await client.session.edit(before, unchanged
         ? { type: "select", selection } : { type: "adjust", id, adjustment, selection });
-      if (!result.ok) {
-        fail(result, memoryWarning);
-        if (mounted.current && client.current()) setVolatile(true);
+      if (!result.ok) return protect(result);
+      const next = result.value;
+      if (next.draft.start.sessionId !== before.draft.start.sessionId || next.rev <= before.rev ||
+        !includesInput(next, input) || !client.current() || !same(readableCopy(client.getSnapshot()), next)) return protect();
+      if (!current()) {
+        if (pending.current?.input === input) forgetEdit(client, pending.current);
         return false;
       }
-      saved.current = result.value;
-      if (wanted.current === current) wanted.current = null;
+      saved.current = next;
+      if (wanted.current === input) break;
+      // Una tecla posterior conserva su texto pero parte del resultado recién acreditado.
+      if (pending.current) {
+        pending.current.rev = next.rev;
+        pending.current.selection = next.selection;
+        pending.current.origin.adjustment = adjustment;
+      }
     }
-    if (mounted.current && client.current()) {
-      setActive(saved.current);
-      setTyping(null);
-      setVolatile(false);
-      setError(previous => previous === memoryWarning ? "" : previous);
-    }
+    if (!current()) return false;
+    setActive(saved.current);
+    clearInput();
     return true;
   }
 
@@ -85,10 +135,37 @@ export function useMethodDraft(client: MethodClient, initial: ActiveSession) {
     return writing.current;
   }
 
+  async function recover() {
+    if (checkingNow.current || locked.current || !current() || conflicting) return;
+    const valid = checkVisit();
+    const requested = wanted.current;
+    checkingNow.current = true;
+    setChecking(true);
+    try {
+      if (!client.getSnapshot().writable) {
+        const result = await client.refresh();
+        if (!result.ok || !valid() || !current()) return;
+      }
+      const state = client.getSnapshot();
+      const copy = readableCopy(state);
+      if (!copy || !same(copy, saved.current)) return;
+      if (!state.writable) {
+        setPausedCheck(last => ({ snapshot: state, count: last.count + 1 }));
+        return;
+      }
+      const edit = pending.current;
+      if (!edit || requested !== edit.input || pendingEdit(client, copy) !== edit || !matchesBase(edit, copy)) return;
+      await flush();
+    } finally {
+      checkingNow.current = false;
+      if (valid() && current()) setChecking(false);
+    }
+  }
+
   // Solo al presentar una pregunta tras un registro confirmado. Un toque inmediato espera
   // a que termine esta escritura antes de sustituir la marca por la respuesta explícita.
   function present(action: Extract<Edit, { type: "answer" }>) {
-    if (writing.current || !client.current() || saved.current.rev !== client.getSnapshot().active?.rev) return;
+    if (writing.current || !current() || !client.getSnapshot().writable || !same(saved.current, readableCopy(client.getSnapshot()))) return;
     setMarking(true);
     writing.current = client.session.edit(saved.current, action).then(result => {
       if (result.ok) {
@@ -104,21 +181,40 @@ export function useMethodDraft(client: MethodClient, initial: ActiveSession) {
     });
   }
 
-  function type(input: Input) {
-    if (locked.current || !client.current()) return;
-    const selection = wanted.current?.selection ?? saved.current.selection;
-    const adjustment = wanted.current?.adjustment ?? saved.current.draft.positions
+  function type(input: Input, cursorOnly = false) {
+    const state = client.getSnapshot();
+    if (locked.current || !current() || !readableCopy(state) || conflicting) return;
+    const before = saved.current;
+    const selection = wanted.current?.selection ?? before.selection;
+    const adjustment = wanted.current ? wanted.current.adjustment : before.draft.positions
       .find(p => p.positionId === input.selection.positionId)?.adjustment;
-    if (JSON.stringify(input.selection) === JSON.stringify(selection) &&
-      JSON.stringify(input.adjustment) === JSON.stringify(adjustment)) return;
+    if (same(input.selection, selection) && same(input.adjustment, adjustment)) return;
+    const edit = pending.current;
+    if (cursorOnly) {
+      // Tab a otro campo no edita. Se conserva el rango del campo realmente escrito.
+      if (input.selection.field !== selection?.field || !same(input.adjustment, adjustment) ||
+        (!edit && !state.writable)) return;
+    } else {
+      if (!writing.current && same(readableCopy(state), before) && before.draft.positions.some(p =>
+        p.positionId === input.selection.positionId && same(p.adjustment, input.adjustment))) {
+        clearInput();
+        return;
+      }
+      if (!edit) pending.current = rememberEdit(client, before, input);
+      setError("");
+    }
+    if (edit) edit.input = input;
     wanted.current = input;
     setTyping(input);
-    setError("");
+    if (!state.writable || volatile || edit?.failed) {
+      setVolatile(true);
+      return;
+    }
     void flush();
   }
 
   function perform(task: Task, failureMessage?: string) {
-    if (locked.current || !client.current()) return;
+    if (locked.current || !current() || volatile || !client.getSnapshot().writable) return;
     const valid = visit();
     locked.current = true;
     setBusy(true);
@@ -126,11 +222,12 @@ export function useMethodDraft(client: MethodClient, initial: ActiveSession) {
     void (async () => {
       try {
         if (!await flush()) {
-          if (valid() && failureMessage) setError(failureMessage);
+          if (valid() && failureMessage && !pending.current) setError(failureMessage);
           return;
         }
         if (!valid()) return;
-        if (client.getSnapshot().active?.rev !== saved.current.rev) {
+        if (!current() || !client.getSnapshot().writable) return;
+        if (!same(readableCopy(client.getSnapshot()), saved.current)) {
           setError(conflictWarning);
           return;
         }
@@ -146,6 +243,7 @@ export function useMethodDraft(client: MethodClient, initial: ActiveSession) {
   }
 
   function apply(actions: Edit[], after?: Task, failureMessage = "No se ha podido guardar el cambio. Vuelve a intentarlo.") {
+    if (volatile || !client.getSnapshot().writable) return;
     // Solo +15 s acepta varios toques deliberados durante la transacción anterior.
     if (actions.length === 1 && actions[0].type === "extendRest") {
       if (extensions.current) {
@@ -157,9 +255,9 @@ export function useMethodDraft(client: MethodClient, initial: ActiveSession) {
     perform(async before => {
       let next = before;
       for (const action of actions) {
-        if (!mounted.current || !client.current()) return;
+        if (!current() || !client.getSnapshot().writable) return;
         const result = await client.session.edit(next, action);
-        if (!mounted.current || !client.current()) return;
+        if (!current()) return;
         if (!result.ok) {
           fail(result, failureMessage);
           return;
@@ -176,15 +274,22 @@ export function useMethodDraft(client: MethodClient, initial: ActiveSession) {
     }, failureMessage);
   }
 
-  function adopt(current: ActiveSession) {
-    if (locked.current || client.getSnapshot().active?.rev !== current.rev) return;
+  function adopt(current: ActiveSession, keep?: Input) {
+    if (locked.current || !same(readableCopy(client.getSnapshot()), current)) return;
     saved.current = current;
-    wanted.current = null;
-    setTyping(null);
+    clearInput();
     setActive(current);
-    setVolatile(false);
     setError("");
+    if (keep && !includesInput(current, keep)) {
+      pending.current = rememberEdit(client, current, keep);
+      wanted.current = keep;
+      setTyping(keep);
+      if (client.getSnapshot().writable) void flush();
+      else setVolatile(true);
+    }
   }
 
-  return { active, typing, apply, type, present, busy, marking, perform, error, setError, volatile, adopt };
+  const stillPaused = pausedCheck.snapshot === client.getSnapshot() ? pausedCheck.count : 0;
+  return { active, typing, apply, type, present, busy, marking, perform, error, setError, volatile, adopt,
+    failed, recover, checking, stillPaused, conflicting, resumed };
 }
