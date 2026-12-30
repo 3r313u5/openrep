@@ -38,9 +38,14 @@ function DayContent({ day, detail, references, detailed }: {
       {first && <p>{slotText(first)}</p>}
       {estimate && <p className={s.accent}>1RM estimado · {decimal(estimate.valueKg)} kg (provisional)</p>}
       <details open={detailed}>
-        <summary>{decision ? "Series y motivos" : "Ver series"}</summary>
-        <ol>{block.map(slot => <li key={slot.slotId}>{slot.ordinal} · {slotText(slot)}</li>)}</ol>
-        {estimate && <p>Referencia personal · {estimate.formula} · {estimate.rulesVersion}. No suma actividad.</p>}
+        <summary aria-label={(decision ? "Series y motivos" : "Ver series") + " · " + exerciseName(variant)}>
+          {decision ? "Series y motivos" : "Ver series"}</summary>
+        <ol aria-label={exerciseName(variant)}>{block.map(slot => <li key={slot.slotId}>{slotText(slot, day)}</li>)}</ol>
+        {estimate && ref && <>
+          <p>Estimación a partir de tu referencia de {decimal(ref.figures.weightKg)} kg × {ref.figures.reps} reps
+            {ref.figures.rir !== null && " con RIR " + decimal(ref.figures.rir)}. No suma actividad.</p>
+          <details><summary>Detalle técnico</summary>{estimate.formula} · {estimate.rulesVersion}</details>
+        </>}
         {decision && <Reasons keys={decision.reasons}/>}
       </details>
     </li>;

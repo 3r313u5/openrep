@@ -4,7 +4,7 @@ import type { Interview, PlanDay, PlanSlot } from "../../lib/method/contracts.ts
 import { acceptDraft, blankDay, copyDay, editDay, editSlot, manualPlan } from "../../lib/method/plan.ts";
 import { applyPlanReview, buildPlanReview } from "../../lib/method/review.ts";
 import type { CurrentPlan } from "../../lib/method-client/types.ts";
-import { asDraft, budgetText, changeIntent, formatDate, groups, homeAgenda, moveBlock, priorSteps, restrictions, sameData, setCounts, validAgenda } from "./model.ts";
+import { asDraft, budgetText, changeCaption, changeIntent, formatDate, groups, homeAgenda, moveBlock, positionName, priorSteps, restrictions, sameData, setCounts, validAgenda } from "./model.ts";
 
 const time = { declaredMinutes: 60, changingRoomMinutes: 15 };
 const at = "2027-01-01T10:00:00Z";
@@ -150,6 +150,22 @@ test("Plan · trabajo y aproximaciones conservan su unidad incluso sin objetivo 
   assert.equal(setCounts([warmup, work]), "1 serie de trabajo · 1 aproximación");
   assert.equal(setCounts(Array.from({ length: 4 }, () => [warmup, work, work]).flat()),
     "8 series de trabajo · 4 aproximaciones");
+});
+
+test("Comparación · una serie conserva la etiqueta del día completo de cada lado", () => {
+  const approximation = { ...slot("press_banca", 1), kind: "warmup" as const };
+  const work = slot("press_banca", 2);
+  const day = { ...blankDay("a", "Torso"), slots: [approximation, work] };
+  const base = acceptDraft(editDay(manualPlan("plan"), day), 0, at)!;
+  const changed = { ...work, ordinal: 3, target: { ...work.target, weightKg: 25 } };
+  const next = { ...day, slots: [approximation, { ...work, slotId: "nueva" }, changed] };
+  const review = buildPlanReview(base, { ...asDraft(base), days: [next] }, 2, "p");
+  const change = Object.values(review.changes).find(c => c.kind === "slots" && c.before.length)!;
+  assert.equal(changeCaption(change, base), "Ajustar la serie 1 de Press de banca en Torso");
+  assert.equal(positionName(day, approximation), "Aproximación 1");
+  assert.equal(positionName(day, work), "Serie 1");
+  assert.equal(positionName(next, changed), "Serie 2");
+  assert.equal(positionName(day, { ...work, slotId: "sin-id" }), "Serie");
 });
 
 test("Hoy · el cierre pendiente conserva día, mes y año civiles", () => {

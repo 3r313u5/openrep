@@ -95,7 +95,8 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
   const [issue, setIssue] = useState<{ problem: Problem; notify?: boolean }>();
   const surface = useRef<HTMLElement>(null);
   const [message, setMessage] = useState("");
-  const [other, setOther] = useState(false);
+  const [selecting, setOther] = useState(false);
+  const other = selecting && !state.active;
   const [discard, setDiscard] = useState<ActiveSession>();
   const [limit, setLimit] = useState(4);
   const titleRef = useRef<HTMLHeadingElement>(null);

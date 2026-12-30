@@ -5,7 +5,7 @@ import { scheduleConflict } from "@/lib/method/agenda";
 import { blankDay, copyDay, dayTiming, editDay, editSlot, planRestrictions, removeSlots, reorderSlots,
   type PersonalTiming } from "@/lib/method/plan";
 import { LIVE_LIMITS as limits } from "@/lib/live-session";
-import { budgetText, exerciseName, groups, moveBlock, setCounts, weekdays } from "./model";
+import { budgetText, exerciseName, groups, moveBlock, positionName, setCounts, weekdays } from "./model";
 import { ExerciseForm, GroupForm, slotText } from "./Exercises";
 import { Action, type BindBack, focusField, Sheet, useBack } from "./ui";
 import { BudgetFields, parseBudget, PersonalPace, timeInput, Timing } from "./Timing";
@@ -205,13 +205,18 @@ export function Editor({ draft, advanced, answers, update, save, preview, back, 
             <details>
               <summary>{setCounts(block)} · Editar</summary>
               <div className={s.group}>
-                {block.map(slot => <div key={slot.slotId} className={s.line}>
-                  <p>{slot.ordinal} · {slotText(slot)}</p>
-                  <div className={s.row}>
-                    <Action onClick={() => setModal({ rows: [slot] })}>Editar serie {slot.ordinal}</Action>
-                    <Action onClick={() => remove([slot])}>Quitar serie {slot.ordinal}</Action>
-                  </div>
-                </div>)}
+                {block.map(slot => {
+                  const label = positionName(day, slot).toLowerCase();
+                  return <div key={slot.slotId} className={s.line}>
+                    <p>{slotText(slot, day)}</p>
+                    <div className={s.row}>
+                      <Action aria-label={"Editar " + label + " · " + name}
+                        onClick={() => setModal({ rows: [slot] })}>Editar {label}</Action>
+                      <Action aria-label={"Quitar " + label + " · " + name}
+                        onClick={() => remove([slot])}>Quitar {label}</Action>
+                    </div>
+                  </div>;
+                })}
                 <Action onClick={() => addSet(block)}>Añadir serie</Action>
               </div>
             </details>
@@ -240,7 +245,7 @@ export function Editor({ draft, advanced, answers, update, save, preview, back, 
     <Action primary onClick={preview}>Previsualizar</Action>
     {modal && <Sheet title={modal === "time" ? "Tiempo de la rutina" : modal === "group" ? "Agrupar series" :
       modal === "rename" ? "Cambiar nombre" : modal.replace ? "Sustituir ejercicio" : modal.rows.length ?
-        "Editar serie" : "Añadir ejercicio"} close={close} bindBack={bindBack}>
+        "Editar " + positionName(day, modal.rows[0]).toLowerCase() : "Añadir ejercicio"} close={close} bindBack={bindBack}>
       {modal === "time" ? <TimeEditor budget={draft.timeBudget} save={timeBudget => {
         update({ ...draft, timeBudget }); close(); setMessage("Duración actualizada.");
       }} cancel={close}/> : modal === "rename" ? <form className={s.stack} onSubmit={e => {

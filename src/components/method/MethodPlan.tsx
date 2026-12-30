@@ -332,10 +332,10 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
     }, failure);
   }
 
-  function apply() {
+  function apply(rejectAll = false) {
     if (!comparison) return;
     setProblem(undefined);
-    const shown = comparison;
+    const shown = rejectAll ? { ...comparison, selected: [] } : comparison;
     if (!shown.proposalRev) {
       void run("compare", async v => {
         const proposed = await propose(v, source, shown);
@@ -345,7 +345,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
       }, failure);
       return;
     }
-    void run("decide", async v => {
+    void run(rejectAll ? "reject" : "decide", async v => {
       const result = await decide(v, source, shown, timing);
       v.check();
       setDocs(result);
@@ -476,7 +476,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
         activationFailed={activationFailed} recommendation={rec} references={source.references} issues={issues}/>}
       {page === "review" && current && <Review comparison={comparison} timing={timing} activationFailed={activationFailed} change={selected => {
         if (!writing && comparison) setComparison({ ...comparison, selected });
-      }} apply={apply} useWhole={useWhole} busy={busy} back={back} edit={() => edit(comparison?.draft ?? asDraft(current))}/>}
+      }} apply={() => apply()} reject={() => apply(true)} useWhole={useWhole} busy={busy} back={back} edit={() => edit(comparison?.draft ?? asDraft(current))}/>}
       {page === "conflict" && <>
         <h2 tabIndex={-1}>Tu rutina ha cambiado desde esta propuesta</h2>
         <p>Revisa la versión vigente y el borrador antes de decidir. No se ha aplicado una parte por separado.</p>
