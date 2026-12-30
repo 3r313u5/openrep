@@ -15,10 +15,16 @@ export function workspace(access: Session) {
   const scope: DraftScope = access.user ? `u:${access.user.id}` : "local";
   const request = accountRequest(access);
   const local = scope === "local";
-  const weeks = local ? createLocalStorageRepository(browserStorage) : createApiRepository(request);
   const current = () => isCurrent(access);
-  const store = createTrainingStore(weeks, undefined, local, { scope, current });
   const legacy = () => current() && sessionSource(method.getSnapshot()) === "legacy";
+  const verifyLegacy = async () => legacy() && (await method.refresh()).ok && legacy();
+  const weeks = local ? createLocalStorageRepository(browserStorage) : createApiRepository((path, init) => {
+    if (init?.method === "PUT" && !legacy()) throw new Error("Las anotaciones anteriores son de solo lectura.");
+    return request(path, init);
+  });
+  const store = createTrainingStore(weeks, undefined, local, {
+    scope, current, ...(!local && { editable: legacy, verifyEdit: verifyLegacy }),
+  });
   const repository = local ? createLocalSessionRepository(browserStorage) : createApiSessionRepository(accountRequest(access, legacy));
   const storage = browserLiveStorage();
   let unreadable = false;
@@ -51,7 +57,7 @@ export function workspace(access: Session) {
   const uncertain = () => failure("unavailable", "Falta confirmar si se ha guardado.");
   const controller = createLiveController({
     scope, storage: scopedStorage, current,
-    verifyHistory: local ? undefined : async () => legacy() && (await method.refresh()).ok && legacy(),
+    verifyHistory: local ? undefined : verifyLegacy,
     // Una baja puede invalidar incluso un 401 de una comprobación anterior.
     inspectWeek: (monday, valid) =>
       (local ? repository : createApiSessionRepository(accountRequest(access, () => legacy() && valid()))).loadWeek(monday),

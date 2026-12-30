@@ -6,7 +6,7 @@
  * recibe por parámetro: en la aplicación es la del módulo de sesión y en los tests, una falsa.
  */
 
-import type { LoadResult, SaveResult, TrainingRepository } from "./storage.ts";
+import type { LoadResult, SaveOptions, SaveResult, TrainingRepository } from "./storage.ts";
 import { canonicalSession, parseCompletedSession, parseLiveDraft } from "./live-session.ts";
 import type { CompletedSession } from "./live-session.ts";
 import { createLocalSessionRepository, SESSIONS_KEY } from "./session-repository.ts";
@@ -61,12 +61,13 @@ export function createApiRepository(request: ApiRequest): TrainingRepository {
      * Envía solo las semanas modificadas; el servidor sustituye cada una entera y devuelve todas
      * las de la cuenta. Si falla, no se da nada por guardado y el almacén lo reintenta después.
      */
-    async save(weeks, options = {}): Promise<SaveResult> {
+    async save(weeks, options: SaveOptions & { current?: () => boolean } = {}): Promise<SaveResult> {
       const keys = (options.dirtyWeeks ?? Object.keys(weeks)).filter((key) => Object.hasOwn(weeks, key));
       if (keys.length === 0) return { ok: true, weeks };
       try {
         let saved: Weeks = {};
         for (let start = 0; start < keys.length; start += SAVE_CHUNK) {
+          if (options.current && !options.current()) return { ok: false, reason: "unavailable" };
           const chunk = Object.fromEntries(keys.slice(start, start + SAVE_CHUNK).map((key) => [key, weeks[key]]));
           const reply = await request<{ weeks?: unknown }>(WEEKS_PATH, { method: "PUT", body: { weeks: chunk } });
           saved = readWeeks(reply.weeks);

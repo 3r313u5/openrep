@@ -11,6 +11,40 @@ import { startDraft, type CompletedSession } from "./live-session.ts";
 
 provideTestLocks();
 
+test("Las anotaciones suspendidas nunca se suman a la lectura ni se reenvían al activar el método", async () => {
+  const events = new EventTarget();
+  const weeks = { [monday]: emptyWeek() };
+  let legacy = true, permit = false, writes = 0;
+  const request: ApiRequest = async <T>(_path: string, init?: { method?: string }) => {
+    if (init?.method === "PUT") writes++;
+    return { weeks } as T;
+  };
+  const store = createTrainingStore(createApiRepository(request), events, false, {
+    scope: "u:semana", current: () => true, editable: () => legacy, verifyEdit: async () => permit,
+  });
+  const stop = store.subscribe(check);
+  await store.refresh();
+  assert.equal(await store.setWeek(monday, demoWeek()), false);
+  assert.equal(store.getSnapshot().pending, false);
+  permit = true;
+  const editing = store.subscribe(() => { if (store.getSnapshot().pending) legacy = false; });
+  assert.equal(await store.setWeek(monday, demoWeek()), false);
+  editing();
+  events.dispatchEvent(new Event("online"));
+  await store.reload();
+  assert.deepEqual(store.getSnapshot().weeks, weeks);
+  assert.equal(store.getSnapshot().readOnly, true);
+  assert.equal(store.getSnapshot().pending, true);
+  assert.equal(await store.setWeek(monday, demoWeek()), false);
+  legacy = true;
+  await store.refresh();
+  assert.deepEqual(store.getSnapshot().weeks[monday], demoWeek());
+  permit = false;
+  await store.reload();
+  assert.equal(writes, 0);
+  stop();
+});
+
 const monday = "2026-11-30";
 const both = { weeks: true, sessions: true };
 const weeksOnly = { weeks: true, sessions: false };

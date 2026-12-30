@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { CircleUserRound, Dumbbell, Sparkles, TriangleAlert, Wrench } from "lucide-react";
 
 import { exerciseLogFromSessions } from "@/lib/live-session";
@@ -12,6 +12,7 @@ import {
   demoWeek,
   emptyWeek,
   formatReading,
+  formatSets,
   monday,
   muscleAccounts,
   replaceExercise,
@@ -45,6 +46,7 @@ import { StrengthCalculator } from "./StrengthCalculator";
 import { SummaryStats } from "./SummaryStats";
 import { TechPanel } from "./TechPanel";
 import { WeekBar } from "./WeekBar";
+import { WeeklyNotes } from "./navigation/WeeklyNotes";
 import { Welcome } from "./Welcome";
 import { SessionHistory } from "./live/SessionHistory";
 import { exclusive } from "@/lib/training-store";
@@ -99,7 +101,9 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   const methodState = useSyncExternalStore(method.subscribe, method.getSnapshot, method.getServerSnapshot);
   const source = sessionSource(methodState);
   const legacy = source === "local" || source === "legacy";
-  const state = useSyncExternalStore(source === "blocked" ? subscribeToNothing : store.subscribe,
+  // El cambio de modo revoca la cola anterior y vuelve a leer las semanas del titular.
+  const subscribeNotes = useCallback((listener: () => void) => store.subscribe(listener), [store]);
+  const state = useSyncExternalStore(source === "blocked" ? subscribeToNothing : legacy ? store.subscribe : subscribeNotes,
     store.getSnapshot, store.getServerSnapshot);
   const live = useSyncExternalStore(legacy ? controller.subscribe : controller.subscribeDraft,
     controller.getSnapshot, controller.getServerSnapshot);
@@ -236,7 +240,8 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   const [dialog, setDialog] = useState<AuthMode | "account" | "dev" | null>(null);
 
   const weekKey = pickedWeek ?? currentWeek;
-  const ready = source !== "blocked" && state.ready && !state.offline && !state.conflict && weekKey !== null;
+  const ready = source !== "blocked" && state.ready && !state.offline && !state.conflict &&
+    !!state.readOnly === !legacy && weekKey !== null;
   // Consultar otra semana en Perfil no cambia el contexto de la sesión de Hoy.
   const liveWeek = view === "Hoy" || (view === "Sesión" && target !== "live-history-title") ? currentWeek : weekKey;
   useEffect(() => {
@@ -268,11 +273,11 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   // guardarla. Una semana con sesiones nunca se enseña como demo (I9): hay que haber leído las
   // sesiones y que no haya ninguna.
   const showingDemo =
-    ready &&
+    ready && legacy &&
     !stored &&
     state.firstVisit &&
     weekKey === currentWeek &&
-    (source === "method" ? account?.value?.sessions === 0 : live.sessionsReady && live.weekSessions.length === 0);
+    live.sessionsReady && live.weekSessions.length === 0;
   const week = stored ?? (showingDemo ? DEMO_WEEK : EMPTY_WEEK);
   // Lo que se edita, lo que enseñan los controles que lo editan (inspector, ejercicios y pilares) y
   // lo que restaura «Deshacer» es la semana guardada o una vacía; nunca la demo, que solo se ve en el
@@ -281,7 +286,7 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   const base = stored ?? EMPTY_WEEK;
   // Tres fuentes independientes que se suman al leer: lo anotado a mano, el registro semanal por
   // ejercicio y las sesiones en vivo terminadas. Ninguna escribe en las otras (I5, I6).
-  const sessionCounts = legacy ? exerciseLogFromSessions(live.weekSessions) : account?.value?.counts;
+  const sessionCounts = legacy ? exerciseLogFromSessions(live.weekSessions) : undefined;
   // Los totales son siempre de series directas: cada serie física cuenta una sola vez, se mire
   // el mapa como se mire. La vista «Total contable» solo cambia el mapa.
   const summary = volumeSummary(volumeFor(week, "direct", sessionCounts));
@@ -292,11 +297,15 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   const baseMax = showingDemo ? volumeSummary(volumeFor(base, "direct", sessionCounts)).max : summary.max;
   const muscle = MUSCLES.find((item) => item.id === selected) ?? MUSCLES[0];
 
-  const commit = (next: WeekData, label: string) => {
-    if (!ready || !weekKey || !isCurrent(session)) return Promise.resolve(false);
+  const editingWeek = () => legacy && isCurrent(session) && visit.current() &&
+    sessionSource(method.getSnapshot()) === source;
+  const commit = async (next: WeekData, label: string) => {
+    if (!ready || !weekKey || !editingWeek()) return false;
+    const saved = await store.setWeek(weekKey, next, editingWeek);
+    if (!editingWeek() || (!saved && !store.getSnapshot().pending)) return false;
     setUndo({ weekKey, week: base, label });
-    setAnnouncement(label);
-    return store.setWeek(weekKey, next);
+    if (saved) setAnnouncement(label);
+    return saved;
   };
 
   const setVolume = (id: MuscleId, value: Reading, label: string) =>
@@ -320,10 +329,11 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   const swapExercise = (from: ExerciseId, to: ExerciseId, label: string) =>
     commit({ ...base, exercises: replaceExercise(base.exercises, from, to) }, label);
 
-  const undoLast = () => {
-    if (!undo) return;
-    store.setWeek(undo.weekKey, undo.week);
-    setAnnouncement(`Deshecho: ${undo.label}`);
+  const undoLast = async () => {
+    if (!undo || !editingWeek()) return;
+    const saved = await store.setWeek(undo.weekKey, undo.week, editingWeek);
+    if (!editingWeek()) return;
+    if (saved) setAnnouncement(`Deshecho: ${undo.label}`);
     setUndo(null);
   };
 
@@ -555,6 +565,21 @@ function Workspace({ version, session }: { version: string; session: Session }) 
               view === "Perfil" && (!tools || compatible) && settings}
             {tools && <>
               {!compatible && <button type="button" className="btn" onClick={() => go(view)}>Volver a {view}</button>}
+              {!legacy ? <>
+                {state.pending && <p className="notice p-3">Hay cambios anteriores sin confirmar. Se conserva la copia en esta visita.</p>}
+                {state.offline ? <div className="notice space-y-2 p-3" role="alert">
+                  <p>No se pudieron leer las anotaciones anteriores.</p>
+                  <button type="button" className="btn" onClick={() => void store.refresh()}>Volver a leer anotaciones</button>
+                </div> : !ready && <p role="status">Comprobando las anotaciones…</p>}
+                {view === "Perfil" && weekKey && <WeeklyNotes monday={weekKey} current={currentWeek} onWeek={goToWeek}
+                  ready={ready} notes={ready ? stored : undefined}
+                  activity={account?.value ? <p>{formatSets(account.value.workSets)} de trabajo</p> : weeklyStatus} />}
+                {view === "Plan" && <>
+                  <button type="button" className="btn" onClick={() => go("Perfil", "week-title")}>Consultar anotaciones semanales</button>
+                  <StrengthCalculator />
+                </>}
+                <TechPanel version={version} />
+              </> : <>
               <div className="workspace-tools space-y-4">
                 <WeekBar
                   weekKey={weekKey}
@@ -590,7 +615,7 @@ function Workspace({ version, session }: { version: string; session: Session }) 
                     <p className="mt-1 text-sm">{state.warning || "Hay cambios sin guardar. Siguen en esta pantalla."}</p>
                   </div>
                   {state.offline || (state.pending && !state.blocked) ? (
-                    <button type="button" className="btn" onClick={() => void store.reload()}>
+                    <button type="button" className="btn" onClick={() => void store.reload(editingWeek)}>
                       Reintentar
                     </button>
                   ) : (
@@ -603,8 +628,7 @@ function Workspace({ version, session }: { version: string; session: Session }) 
                 </div>
               )}
 
-              {view === "Perfil" && from && !account?.value && weeklyStatus}
-              {view === "Perfil" && (!from || account?.value) && <div className="workspace-tools space-y-4">
+              {view === "Perfil" && <div className="workspace-tools space-y-4">
                 {showingDemo && (
                   <p className="notice p-4 text-sm">
                     <span className="notice-title font-semibold">Vista de ejemplo.</span> El resumen y el mapa
@@ -653,6 +677,7 @@ function Workspace({ version, session }: { version: string; session: Session }) 
                   <StrengthCalculator />
                 </div>
               </div>}
+              </>}
             </>}
           </>}
         </main>
@@ -688,7 +713,7 @@ function Workspace({ version, session }: { version: string; session: Session }) 
               aria-current={view === item ? "page" : undefined}
               onClick={() => go(item)}>{item}</button>)}
         </nav>}
-        <p className="sr-only" role="status" aria-live="polite">{announcement}</p>
+        <p className="sr-only" role="status" aria-live="polite">{legacy && announcement}</p>
       </div>
     </MethodContext.Provider>
   );
