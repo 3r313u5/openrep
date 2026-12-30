@@ -119,6 +119,9 @@ async function send(a: Account, path: string, method = "GET", bytes?: string, he
   const mod: Record<string, NextRoute> = await import("../../app/api/v2" + file + "/route.ts");
   const reply = await mod[method](request, { params: Promise.resolve(params) });
   assert.equal(reply.headers.get("cache-control"), "no-store");
+  const occurrence = method === "GET" && template === "/history" && reply.status === 200
+    ? url.searchParams.get("occurrenceId") : null;
+  assert.equal(reply.headers.get("x-openrep-occurrence"), occurrence === null ? null : encodeURIComponent(occurrence));
   const body = await reply.json();
   if (typeof status === "number") assert.equal(reply.status, status, method + " " + template + " " + (body.code ?? reply.status));
   else if (reply.status === 409) assert.equal(body.code, status);
@@ -1540,7 +1543,7 @@ test("Historial por cita · selector exclusivo, acceso, ausencia indistinguible 
   }
   const db = ctx.db;
   t.mock.method(console, "error", () => undefined);
-  ctx.db = failing(db, /FROM method_sessions WHERE user_id = \$1 AND occurrence_id/);
+  ctx.db = failing(db, /AND h\.occurrence_id = \$2/);
   try { assert.equal((await send(a, path, "GET", undefined, {}, 500)).code, "internal"); }
   finally { ctx.db = db; }
   await db.query("UPDATE method_policy SET enabled=FALSE");
@@ -1552,6 +1555,72 @@ test("Historial por cita · selector exclusivo, acceso, ausencia indistinguible 
     assert.equal((await post(a, "/closures", scheduled(data, unused, friday), 0, 403)).code, "disabled");
   } finally { await db.query("UPDATE method_policy SET enabled=TRUE"); }
   assert.deepEqual(await planCut(a), cut);
+});
+
+test("Historial por cita · herencia01 recupera ganadora y baja sin sessionId guardado ni reenvío", async t => {
+  clockAt(t);
+  const [a, b] = await browsers();
+  await activatePlan(a);
+  // El carácter reservado permite detectar la falta de codificación y la codificación doble.
+  await ctx.db.query("UPDATE method_agenda SET occurrence_id='cita:' || cycle WHERE user_id=$1", [a.id]);
+  const { data, occurrences: [first, second] } = await readPair(a, b);
+  const winner = scheduled(data, first, friday);
+  const another = scheduled(data, second, friday, true);
+  await post(a, "/closures", winner);
+  await post(a, "/closures", another);
+  const begun = startOccurrence(first, data, { sessionId: randomUUID(), startedAt: friday });
+  const edited = adjustPosition(begun, "s1", { weightKg: "55" });
+  const order = command(b, closeSession(registerSet(edited, "s1", friday, false), { closedAt: friday }));
+  const rejection = await send(b, "/closures", "POST", JSON.stringify(order), {}, 409);
+  assert.equal(rejection.code, "occurrence_conflict");
+  assert.equal(rejection.sessionId, winner.start.sessionId);
+  await initialPlan(a, "sustituta", 1);
+
+  // La operación conservada por la versión anterior carece del identificador de la ganadora.
+  const { opId, data: { start: { occurrenceId } } } = order;
+  assert.ok(occurrenceId);
+  const check = async () => {
+    const before = await planCut(a);
+    const lookup = await send(b, "/closures/" + opId);
+    assert.deepEqual(lookup, {
+      opId, dedupScope: b.scope, status: "absent", retryAllowed: true, receipt: null, current: null,
+    });
+    const read = await byOccurrence(b, occurrenceId);
+    assert.deepEqual(await planCut(a), before);
+    return read;
+  };
+  const found = await check();
+  assert.equal(found.sessionId, winner.start.sessionId);
+  assert.equal(totals(found).tonnageKg, 600);
+  assert.equal(order.data.positions[0].done?.weightKg, 55);
+  assert.equal((await byOccurrence(b, second.occurrenceId)).sessionId, another.start.sessionId);
+  await post(a, "/sessions/" + found.sessionId + "/void", null, found.rev);
+  assert.deepEqual(await check(), { sessionId: found.sessionId, rev: 2, state: "voided", data: null });
+  assert.equal((await send(a, "/history")).items.length, 2);
+  assert.equal((await byOccurrence(b, second.occurrenceId)).state, "completed");
+});
+
+test("Historial por cita · una relación contradictoria no acredita la cabecera de otra sesión o cita", async t => {
+  clockAt(t);
+  const a = await account();
+  await activatePlan(a);
+  const { data, occurrences: [first, second] }: CurrentPlanRead = await send(a, "/plans/current");
+  assert.ok(data);
+  const winner = scheduled(data, first, friday);
+  const another = scheduled(data, second, friday);
+  await post(a, "/closures", winner);
+  await post(a, "/closures", another);
+  t.mock.method(console, "error", () => undefined);
+  for (const [o, closure, field, wrong] of [
+    [first, winner, "occurrenceId", second.occurrenceId],
+    [second, another, "sessionId", winner.start.sessionId],
+  ] as const) {
+    await ctx.db.query(`UPDATE method_closures SET original=jsonb_set(original, ARRAY['start',$3::text], to_jsonb($4::text))
+      WHERE user_id=$1 AND session_id=$2`, [a.id, closure.start.sessionId, field, wrong]);
+    const response = await send(a, "/history?occurrenceId=" + o.occurrenceId, "GET", undefined, {}, 500);
+    assert.equal(response.code, "internal");
+    assert.deepEqual(Object.keys(response).sort(), ["code", "error"]);
+  }
 });
 
 test("Historial por cita · resolver tras sustituir el plan, corregir y anular sin repetir el cierre perdedor", async t => {

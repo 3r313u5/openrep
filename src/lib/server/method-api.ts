@@ -88,8 +88,10 @@ export function methodRead(resource: Read): Handler {
           return json(await readDocument(db, user, "draft", plan()));
         case "proposal":
           return json(await readProposal(db, user, plan(), identifier(params.proposalId)));
-        case "history":
-          return json(await history(db, user, query));
+        case "history": {
+          const { body, occurrenceId } = await history(db, user, query);
+          return occurrenceId === null ? json(body) : json(body, 200, { "X-OpenRep-Occurrence": encodeURIComponent(occurrenceId) });
+        }
         case "habit":
           return json(await readHabit(db, user, query));
         case "references":
