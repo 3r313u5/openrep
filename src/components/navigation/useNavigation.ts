@@ -61,7 +61,7 @@ function focusVisit(page: Page) {
 }
 
 /** Solo claves opacas en el navegador. La selección y las capas viven en este acceso. */
-export function useNavigation(draftId?: string) {
+export function useNavigation(accessCurrent: () => boolean, draftId?: string) {
   const [page, setPage] = useState(initialPage);
   const pages = useRef(new Map<string, Page>());
   const active = useRef<Page | null>(page);
@@ -103,6 +103,25 @@ export function useNavigation(draftId?: string) {
     fieldExit.current = null;
     return focusVisit(page);
   }, [page]);
+
+  useLayoutEffect(() => {
+    if (page.view !== "Hoy") return;
+    const region = document.querySelector("main");
+    if (!region) return;
+    // Hoy retira las acciones de relectura y de historial al resolver el aviso.
+    const recover = (event: FocusEvent) => {
+      const button = event.target;
+      if (event.relatedTarget || !(button instanceof HTMLButtonElement) || button.closest("dialog")) return;
+      queueMicrotask(() => {
+        if (current() && accessCurrent() && region.isConnected && !button.isConnected &&
+            document.activeElement === document.body && !document.querySelector("dialog[open]")) {
+          region.querySelector<HTMLElement>("[data-view-title]")?.focus();
+        }
+      });
+    };
+    region.addEventListener("focusout", recover);
+    return () => region.removeEventListener("focusout", recover);
+  }, [page.view, current, accessCurrent]);
 
   useLayoutEffect(() => {
     const departing = (event: FocusEvent) => {

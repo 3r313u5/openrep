@@ -149,6 +149,7 @@
   min-width: 0;
   padding-inline: 0.3em;
   font-size: 1rem;
+  scroll-margin-block: 8px;
 }
 
 .primary-nav [aria-current] {

@@ -99,7 +99,7 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   const methodState = useSyncExternalStore(method.subscribe, method.getSnapshot, method.getServerSnapshot);
   const adopted = methodState.previous === "adopted";
   const previous = adopted ? null : live.draft;
-  const visit = useNavigation(methodState.active?.draft.start.sessionId ?? previous?.id);
+  const visit = useNavigation(method.current, methodState.active?.draft.start.sessionId ?? previous?.id);
   const { view, target, bindBack } = visit;
   const [transfer, setTransfer] = useState<{ key: string; message: string; busy: boolean }>();
   const transferring = useRef(false);
