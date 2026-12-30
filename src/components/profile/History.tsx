@@ -1,5 +1,6 @@
 import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMethod } from "@/components/navigation/MethodContext";
+import type { Task } from "@/lib/method-client/types";
 import type { SessionRead, StrengthReference, VariantId } from "@/lib/method/contracts";
 import { estimateReference, exerciseHistory, sessionTotals, type ExerciseHistory } from "@/lib/method/metrics";
 import { exerciseById } from "@/lib/training-exercises";
@@ -12,7 +13,7 @@ import { SessionChanges, useSessionCheck } from "./SessionChanges";
 import css from "./profile.module.css";
 
 type Location = { sessionId: string; positionId?: string };
-type Open = (row: Location, button: HTMLButtonElement) => void;
+type Open = (row: Location, button: HTMLButtonElement, recover?: true) => void;
 
 function Trend({group, open, offset, set}: {
   group: ExerciseHistory; open: Open; offset: number; set: (offset: number) => void;
@@ -65,7 +66,7 @@ function ListRow({read, open, firstMissing}: {read: SessionRead; open: Open; fir
   if (read.state === "voided") return null;
   if (read.state !== "completed") return <li className={css.stack}>
     <p>Falta parte de este registro</p>
-    <button className={firstMissing ? css.primary : undefined} type="button" onClick={e => open(read,e.currentTarget)}>Recuperar</button>
+    <button className={firstMissing ? css.primary : undefined} type="button" onClick={e => open(read,e.currentTarget,true)}>Recuperar</button>
   </li>;
   const t = sessionTotals(read.data);
   const {start, positions} = read.data.closure;
@@ -89,7 +90,7 @@ function ListRow({read, open, firstMissing}: {read: SessionRead; open: Open; fir
 
 type Filter = {from?: string; to?: string; variantId?: VariantId};
 export function History({bindBack, timeline = false}: Back & {timeline?: boolean}) {
-  const {go} = useMethod();
+  const {client, go} = useMethod();
   const [filter, setFilter] = useState<Filter>({});
   const [expanded, expand] = useState(false);
   const [filterFocus, keepFilter] = useState(false);
@@ -100,6 +101,7 @@ export function History({bindBack, timeline = false}: Back & {timeline?: boolean
   const [at, move] = useState<Position>(first);
   const [offsets, setOffsets] = useState<Record<string, number>>({});
   const [selected, select] = useState<Location>();
+  const recovery = useRef<Task<SessionRead> | undefined>(undefined);
   const lookup = useSessionCheck(selected);
   const hasChanges = !timeline && lookup.changes.length > 0;
   const [notice, setNotice] = useState("");
@@ -176,7 +178,9 @@ export function History({bindBack, timeline = false}: Back & {timeline?: boolean
     if (target) window.scrollBy({top:target.getBoundingClientRect().top - top, behavior:"instant"});
   }, [data, selected, query.failed]);
 
-  function open(row: Location, button: HTMLButtonElement) {
+  function open(row: Location, button: HTMLButtonElement, recover?: true) {
+    if (!client.current() || !client.records || !client.getSnapshot().readable || recovery.current) return;
+    if (recover) recovery.current = client.records.session(row.sessionId, {recover:true});
     previous.current = null;
     restore.current = {index:Array.from(list.current!.querySelectorAll("li button")).indexOf(button), top:button.getBoundingClientRect().top};
     setNotice("");
@@ -257,6 +261,7 @@ export function History({bindBack, timeline = false}: Back & {timeline?: boolean
         <Pager page={data.page} move={next => {setNotice(""); setOffsets({}); move(next); title.current?.focus();}}/>
       </div>)}
     </div>
-    {selected && <SessionDetails {...selected} lookup={lookup} bindBack={bindBack} back={text => {setNotice(text ?? ""); select(undefined);}}/>}
+    {selected && <SessionDetails {...selected} lookup={lookup} recoveryRef={recovery} bindBack={bindBack}
+      back={text => {recovery.current = undefined; setNotice(text ?? ""); select(undefined);}}/>}
   </>;
 }

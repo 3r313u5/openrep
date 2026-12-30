@@ -1,5 +1,6 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useMethod } from "@/components/navigation/MethodContext";
+import type { Task } from "@/lib/method-client/types";
 import type { EffectiveSession, SessionPosition, SessionRead, SessionTotals, SetCorrection, SetFigures } from "@/lib/method/contracts";
 import { applyCorrection } from "@/lib/method/history";
 import { sessionTimes, sessionTotals } from "@/lib/method/metrics";
@@ -217,8 +218,8 @@ function ChangeSession({bindBack, editing: {read, row}, close, changed, latest, 
   </Sheet>;
 }
 
-function Recovery({incomplete, failed, retry, capture, secondary}: {
-  incomplete: boolean; failed: boolean; retry: () => void; secondary: boolean;
+function Recovery({incomplete, failed, retry, recover, capture, secondary}: {
+  incomplete: boolean; failed: boolean; retry: () => void; recover: () => void; secondary: boolean;
   capture: (node: HTMLButtonElement | null) => void | (() => void);
 }) {
   const [requested, mark] = useState(false);
@@ -227,12 +228,13 @@ function Recovery({incomplete, failed, retry, capture, secondary}: {
   return <div className={css.stack}>
     <p role="status">{failed ? historyError : waiting ? "Cargando tu historial" : "Falta parte de este registro"}</p>
     <button type="button" className={secondary ? undefined : css.primary} ref={capture} aria-disabled={waiting}
-      onClick={() => {if (!waiting) {mark(true); retry();}}}>Recuperar</button>
+      onClick={() => {if (!waiting) {mark(true); recover();}}}>Recuperar</button>
   </div>;
 }
 
-export function SessionDetails({sessionId, positionId, bindBack, back, lookup}: Back & {
+export function SessionDetails({sessionId, positionId, bindBack, back, lookup, recoveryRef}: Back & {
   sessionId: string; positionId?: string; back: (notice?: string) => void; lookup: SessionCheck;
+  recoveryRef: RefObject<Task<SessionRead> | undefined>;
 }) {
   const {state, client} = useMethod();
   const seen = useObserved();
@@ -253,10 +255,19 @@ export function SessionDetails({sessionId, positionId, bindBack, back, lookup}: 
   // lectura del detalle mientras P4 pasa del recibo al estado efectivo.
   const checking = lookup.changes.some(op => op.opId === lookup.busy);
   const query = useRead(useCallback(async ({records, valid, seen, state}: Scope) => {
-    const detail = await value(records.session(sessionId));
+    // Consumir una sola vez la consulta iniciada por el botón, incluida la de la fila.
+    // Las invalidaciones posteriores vuelven siempre a la lectura ordinaria.
+    const request = recoveryRef.current;
+    recoveryRef.current = undefined;
+    const detail = await value(request ?? records.session(sessionId));
     if (!valid() || detail.sessionId !== sessionId) throw new Error();
     return seen.effective([detail], state)[0];
-  }, [sessionId]), !writing, "activity", checking);
+  }, [sessionId, recoveryRef]), !writing, "activity", checking);
+  function recover() {
+    if (recoveryRef.current || checking || !client.current() || !client.records || !client.getSnapshot().readable) return;
+    recoveryRef.current = client.records.session(sessionId, {recover:true});
+    query.retry();
+  }
   const read = query.data;
   const voided = seen.voided(sessionId);
   const pending = state.pending.find(op => blocksEdit(op, sessionId));
@@ -296,7 +307,7 @@ export function SessionDetails({sessionId, positionId, bindBack, back, lookup}: 
       pending.kind === "POST /sessions/{sessionId}/corrections" && <p>Corrección enviada sin recibo.</p>)}
     {voided ? null : read?.state !== "completed" ?
       (read || (!edit && (query.failed || !notice))) &&
-        <Recovery incomplete={read?.state === "incomplete"} failed={query.failed} retry={query.retry} capture={capture}
+        <Recovery incomplete={read?.state === "incomplete"} failed={query.failed} retry={query.retry} recover={recover} capture={capture}
           secondary={lookup.changes.length > 0}/> :
       <section className={css.panel} ref={preserve}>
         <h3>{dateLabel(read.data.closure.start.habitDate)} · {read.data.provenance === "legacy" ? "Sesión anterior" :
