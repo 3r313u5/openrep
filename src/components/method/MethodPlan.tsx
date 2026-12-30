@@ -6,6 +6,8 @@ import type { Operation } from "@/lib/method-client/types";
 import type { Interview, InterviewStep, PlanDraft } from "@/lib/method/contracts";
 import { normalizePlanSchedule, scheduleConflict } from "@/lib/method/agenda";
 import { BlockActions } from "./BlockActions";
+import { conflictNames, importedConflict, isPlanConflict, revisitAnswers, sameBase, type ConflictItem, type PlanConflict } from "./conflicts";
+import { PlanConflictView } from "./PlanConflictView";
 import { answered, blankDay, editDay, manualPlan, nextStep, planRestrictions, recommendPlan,
   type PersonalTiming, type Recommendation } from "@/lib/method/plan";
 import { accept, ActivationFailure, comparisonFor, decide, loadDocuments, persist, prepareProfile, propose, saveAnswers,
@@ -15,10 +17,10 @@ import { Question } from "./Interview";
 import { Editor } from "./Editor";
 import { Contents, Preview } from "./Preview";
 import { Review, type Comparison } from "./Review";
-import { AccessNotice, Action, AgendaProblem, type BindBack, PendingVersion, Problem, Sheet, useBack, useTask } from "./ui";
+import { AccessNotice, Action, AgendaProblem, type BindBack, ImportNotice, PendingConflict, PendingVersion, Problem, Sheet, useBack, useTask } from "./ui";
 import s from "./Method.module.css";
 
-type Page = "plan" | "question" | "answers" | "preview" | "edit" | "review" | "failed" | "conflict";
+type Page = "plan" | "question" | "answers" | "preview" | "edit" | "review" | "failed" | "conflict" | "resolve";
 const empty: Interview = { step: "level", answers: {} };
 
 function recommend(docs: Documents, timing: PersonalTiming): Recommendation {
@@ -55,12 +57,15 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
   const [editingSaved, setEditingSaved] = useState<PlanDraft>();
   const [dayId, select] = useState<string>();
   const [comparison, setComparison] = useState<Comparison>();
+  const [dispute, setDispute] = useState<ConflictItem>();
+  const conflicts = state.pending.filter(isPlanConflict);
   const [rec, setRec] = useState<Recommendation>();
   const [shorter, setShorter] = useState(false);
   const [timing, setTiming] = useState<PersonalTiming>({});
   const [message, setMessage] = useState("");
   const [problem, setProblem] = useState<Problem>();
   const returnTo = useRef<"plan" | "review" | null>(null);
+  const resolution = useRef("");
   const [reload, setReload] = useState(0);
   const [fromEditor, setFromEditor] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -87,8 +92,15 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
       root.current?.querySelector<HTMLElement>("h2");
     (title ?? root.current)?.focus();
   });
+  function compareConflict(op: ConflictItem) {
+    cancel();
+    setDispute(op);
+    visit("resolve");
+  }
   function failure(e: Problem) {
-    if (e instanceof PendingVersion) {
+    if (e instanceof PendingConflict && isPlanConflict(e.operation)) {
+      compareConflict(e.operation);
+    } else if (e instanceof PendingVersion) {
       // La orden ya salió. Leer el puntero deja accesible su consulta sin volver a activar el borrador.
       visit("plan");
       returnTo.current = "plan";
@@ -101,11 +113,11 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
     }
   }
 
-  function edit(value: PlanDraft, start = value) {
-    const next = normalizePlanSchedule(value, docs?.current.data);
+  function edit(value: PlanDraft, start = value, source = docs) {
+    const next = normalizePlanSchedule(value, source?.current.data);
     setDraft(next);
     setOrigin(start);
-    if (docs && sameData(value, docs.drafts.get(value.planId)?.data)) setEditingSaved(value);
+    if (source && sameData(value, source.drafts.get(value.planId)?.data)) setEditingSaved(value);
     setRec(undefined);
     setShorter(false);
     setFromEditor(true);
@@ -136,6 +148,41 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
     visit("review");
   }
 
+  function finishConflict(result: PlanConflict, updated?: Documents) {
+    setDispute(undefined);
+    setComparison(undefined);
+    setRec(undefined);
+    setEditingSaved(undefined);
+    // Un borrador guardado antes de la disputa no es una edición nueva al cambiar la cuenta.
+    if (draft && (sameData(draft, docs?.drafts.get(draft.planId)?.data) ||
+      (result.kind === "PUT /plans/{planId}/draft" && sameData(draft, result.local)))) setDraft(undefined);
+    if (!updated) {
+      resolution.current = "Se ha quitado el intento de este dispositivo. Lo guardado en tu cuenta sigue igual.";
+      returnTo.current = "plan";
+      setDocs(undefined);
+      setReload(n => n + 1);
+      setPage("plan");
+      return;
+    }
+    setDocs(updated);
+    const session = updated.interview.data ?? empty;
+    setInterview(session);
+    if (result.kind === "PUT /interview") {
+      setInterview(revisitAnswers(session, result.local));
+      return visit("question", "Revisa las respuestas de tu cuenta. Tu cambio aún no se ha guardado.");
+    }
+    const base = updated.current.data;
+    if (result.kind === "PUT /plans/{planId}/draft" && sameBase(result.local, base)) {
+      edit(result.local, result.local, updated);
+      setMessage("Estás revisando tu intento. El borrador de la cuenta sigue igual.");
+    } else if (base) {
+      showReview(updated);
+      setMessage("Revisa la rutina vigente. No se ha aplicado ningún cambio.");
+    } else {
+      visit("plan", "No hay una rutina vigente. Revisa los borradores antes de continuar.");
+    }
+  }
+
   const load = useEffectEvent(() => {
     if (!enabled) return;
     cancel();
@@ -152,7 +199,11 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
       setInterview(session);
       const restorePage = returnTo.current;
       returnTo.current = null;
-      if (!writable || restorePage === "plan" || pendingVersions.length) return visit("plan");
+      if (!writable || restorePage === "plan" || pendingVersions.length || conflicts.length) {
+        const notice = resolution.current;
+        resolution.current = "";
+        return visit("plan", notice);
+      }
       if (restorePage === "review") return showReview(value);
       if (target === "plan-entrevista") {
         if (session.step === "done") showRecommendation(value);
@@ -229,11 +280,28 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
     }
     visit("plan");
   }
-  useBack(enabled ? bindBack : undefined, page !== "question" && page !== "edit" && page !== "plan" ? back : undefined);
+  useBack(enabled ? bindBack : undefined, page !== "question" && page !== "edit" && page !== "plan" &&
+    page !== "resolve" ? back : undefined);
 
   if (!enabled) return <AccessNotice />;
   const anchor = target === "plan-entrevista" || target === "plan-manual" || target === "plan-revision" ? target : undefined;
+  const pending = <>{conflicts.map(op => <div key={op.opId} className={s.panel}>
+    <h3>{conflictNames[op.kind]} · En conflicto</h3>
+    <p>Tu intento sigue en este dispositivo. Compáralo con la versión de tu cuenta.</p>
+    <Action aria-label={"Comparar versiones · " + conflictNames[op.kind]} onClick={() => compareConflict(op)}>
+      Comparar versiones</Action>
+  </div>)}{state.pending.some(importedConflict) && <ImportNotice/>}</>;
+  if (page === "resolve" && dispute) return <section id={anchor} tabIndex={-1} className={s.surface} ref={root}>
+    <PlanConflictView key={dispute.opId} operation={dispute} bindBack={bindBack} resolved={finishConflict}
+      back={() => {
+        setDispute(undefined);
+        visit("plan");
+        returnTo.current = "plan";
+        setReload(n => n + 1);
+      }}/>
+  </section>;
   if (!docs) return <section id={anchor} tabIndex={-1} className={s.surface}>
+    {pending}
     {problem ? <><p role="status">{problem.message}</p>
       <Action primary={problem instanceof AgendaProblem} waiting={busy === "read" && "Consultando…"}
         onClick={() => setReload(n => n + 1)}>{problem instanceof AgendaProblem ? "Reintentar" : "Volver a leer"}</Action></> :
@@ -403,6 +471,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
       {!writable && <p>Solo consulta. Tus cambios no se aplicarán.</p>}
       {page === "plan" && <>
         {state.active && <Action primary onClick={() => go("Sesión")}>Reanudar sesión</Action>}
+        {pending}
         {pendingVersions.map(op => <div key={op.opId} className={s.panel}>
           <p>{op.state === "acknowledged" ? "Solicitud recibida. Falta comprobar la versión." :
             "Falta confirmar la solicitud de cambio de rutina."}</p>
@@ -421,7 +490,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
             {formatDate(next.occurrence.date)}</p> : <p>No quedan citas disponibles en esta tanda.</p>}
           {!outdated && entries.filter(row => row.status && row.status !== "Sesión guardada" && row.status !== "Anulada")
             .map(({ occurrence, day, status }) => {
-              const pending = state.pending.find(op => op.kind === "POST /closures" &&
+              const pending = state.pending.find(op => op.kind === "POST /closures" && !importedConflict(op) &&
                 op.frozen?.start.occurrenceId === occurrence.occurrenceId);
               const date = pending?.frozen?.start.habitDate;
               return <p key={occurrence.occurrenceId}>{day.name} · {date ? formatDate(date, true) :
@@ -479,6 +548,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
       }} apply={() => apply()} reject={() => apply(true)} useWhole={useWhole} busy={busy} back={back} edit={() => edit(comparison?.draft ?? asDraft(current))}/>}
       {page === "conflict" && <>
         <h2 tabIndex={-1}>Tu rutina ha cambiado desde esta propuesta</h2>
+        {pending}
         <p>Revisa la versión vigente y el borrador antes de decidir. No se ha aplicado una parte por separado.</p>
         {draft && <details><summary>Lo que estaba editando</summary><Contents plan={draft} timing={timing}/></details>}
         <Action onClick={() => { returnTo.current = "plan"; setReload(n => n + 1); }}>Conservar mi rutina</Action>

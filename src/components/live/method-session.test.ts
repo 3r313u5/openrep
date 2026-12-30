@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ActiveSession, CurrentPlan, MethodState, Operation } from "../../lib/method-client/types.ts";
+import { createMethodClient } from "../../lib/method-client/client.ts";
 import { addPosition, adjustPosition, closeSession, postponePosition, registerSet, setPositionState,
   startOccurrence, startSession, undoSet } from "../../lib/method/session.ts";
 import { closureDestination, endsPracticeExercise, fieldText, lastRegistered, mayRetry, pendingClosure, positionLabel, practiceVariant,
   progressText, recordedText, reservedDate, reviewWork, showEffort, validateFields } from "./method-session.ts";
-import { editGeneration, forgetEdit, includesInput, matchesBase, pendingEdit, purgeEdit, rememberEdit,
+import { editGeneration, forgetEdit, hasPendingEdit, includesInput, matchesBase, pendingEdit, purgeEdit, rememberEdit,
   type Input } from "./session-edit.ts";
 
 const time = "2026-12-29T18:00:00Z";
@@ -68,6 +69,34 @@ function pausedEditor() {
   assert.ok(edit);
   return { active, snapshot, client, edit, input };
 }
+
+test("al salir solo avisa del texto de esta visita que no consta en la copia", () => {
+  const { active, input, snapshot } = pausedEditor();
+  let live = true;
+  let published: MethodState = snapshot;
+  const client = createMethodClient({
+    owner: "local", generation: 1, current: () => live, legacyBlocked: () => false, invalidate() {},
+  });
+  client.getSnapshot = () => published;
+  assert.equal(hasPendingEdit(client), false);
+  const edit = rememberEdit(client, active, input);
+  assert.ok(edit);
+  assert.equal(hasPendingEdit(client), true);
+  assert.equal(hasPendingEdit({ ...client }), false);
+  published = { ...snapshot, readable: false, failure: { ok: false, reason: "uncertain" } };
+  assert.equal(hasPendingEdit(client), true);
+  published = { ...snapshot, active: { ...active, rev: 5, selection: null,
+    draft: adjustPosition(active.draft, "s1", input.adjustment) } };
+  assert.equal(hasPendingEdit(client), false);
+  published = { ...snapshot, active: { ...active, rev: 6 } };
+  assert.equal(hasPendingEdit(client), true);
+  live = false;
+  purgeEdit(client, published);
+  live = true;
+  assert.equal(hasPendingEdit(client), false);
+  published = { ...state, pending: [{ ...operation, state: "conflict" }] };
+  assert.equal(hasPendingEdit(client), false);
+});
 
 test("una pausa o lectura incierta conserva el ajuste sin autorizarlo para otra revisión", () => {
   const { active, snapshot, client, edit, input } = pausedEditor();

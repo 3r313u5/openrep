@@ -13,8 +13,9 @@ import { homeAgenda, completed, exerciseName, formatDate, groups, validAgenda } 
 import { slotText } from "./Exercises";
 import { routineGoal } from "./Preview";
 import { BlockActions } from "./BlockActions";
+import { importedConflict } from "./conflicts";
 import { begin } from "./start";
-import { AccessNotice, Action, AgendaProblem, Problem, Sheet, useBack, useTask, type BindBack, type Visit } from "./ui";
+import { AccessNotice, Action, AgendaProblem, ImportNotice, Problem, Sheet, useBack, useTask, type BindBack, type Visit } from "./ui";
 import { TimeSummary, Timing } from "./Timing";
 import s from "./Method.module.css";
 
@@ -156,8 +157,15 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
   const titleRef = useRef<HTMLHeadingElement>(null);
   const issueRef = useRef<HTMLHeadingElement>(null);
   const returnFocus = useRef(false);
+  const removed = enabled && target === "copia-retirada";
+  const receipt = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (removed && client.current() && receipt.current && !receipt.current.textContent) {
+      receipt.current.textContent = "Se ha quitado la copia de este dispositivo. Se conserva la versión de tu cuenta.";
+    }
+  }, [removed, client]);
   const { active, writable } = state;
-  const pending = state.pending.filter(op => op.kind === "POST /closures")
+  const pending = state.pending.filter(op => op.kind === "POST /closures" && !importedConflict(op))
     .sort((a, b) => (a.frozen?.start.startedAt ?? "").localeCompare(b.frozen?.start.startedAt ?? ""));
   const summaries = state.summaries.filter(op => !!completed(op))
     .sort((a, b) => completed(b)!.start.startedAt.localeCompare(completed(a)!.start.startedAt));
@@ -263,7 +271,7 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
   const canStart = writable && !active && separate && data && !issue;
   const waiting = (!data || outdated) && !issue;
   // Al recuperar un registro, actividad y agenda pueden invalidarse por separado para el mismo resultado.
-  const resultKey = habitReady && !outdated && !issue && !active && !other && !message && !checking
+  const resultKey = habitReady && !outdated && !issue && !active && !other && !message && !checking && !removed
     ? JSON.stringify([data.plan.rev, data.activityRevision, data.today, data.dates.length, next?.occurrence.occurrenceId])
     : undefined;
 
@@ -286,7 +294,8 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
   function detail(op: Operation) {
     const current = client.getSnapshot();
     if ((!busy || busy === "read") && client.current() && current.readable &&
-      current.pending.some(row => row.opId === op.opId && row.rev === op.rev)) onPending(op.opId);
+      current.pending.some(row => row.opId === op.opId && row.rev === op.rev && row.state === op.state &&
+        row.kind === op.kind && row.resourceId === op.resourceId && !importedConflict(row))) onPending(op.opId);
   }
 
   function summary(op: Operation, action: "check" | "retry" | "open") {
@@ -360,7 +369,7 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
   // Con una sesión en curso, la agenda puede llegar después de que ya se esté consultando un cierre.
   const closuresFirst = !!active && pending.length > 0;
   const heading = <>
-    {title && <h2 tabIndex={-1} ref={titleRef}>{title}</h2>}
+    {title && <h2 tabIndex={-1} ref={titleRef} id={removed && mainPending ? target : undefined}>{title}</h2>}
     {active && <p>{activeProgress(active)}</p>}
   </>;
   const resume = active && <Action primary onClick={() => {
@@ -410,24 +419,34 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
   return <section ref={surface} className={s.surface}>
     <HomeContent waiting={waiting} resultKey={resultKey}>
       {closuresFirst ? <>{heading}{resume}</> : agendaContent}
+      {removed && closuresFirst && <h2 id={target} tabIndex={-1}>Cierres por confirmar</h2>}
+      {removed && <p role="status" ref={receipt} className={s.status}/>}
       {!other && pending.slice(0, limit).map(op => {
         const start = op.frozen?.start;
-        const label = start ? sessionName(start, data?.names) + ", " + formatDate(start.habitDate, true) : "Cierre pendiente";
+        const conflict = op.state === "conflict";
+        const time = conflict && start ? new Date(start.startedAt).toLocaleTimeString("es-ES", {
+          timeZone: start.startZone, hour: "2-digit", minute: "2-digit", second: "2-digit",
+        }) : "";
+        const label = start ? sessionName(start, data?.names) + ", " + formatDate(start.habitDate, true) +
+          (time ? " a las " + time : "") : "Cierre pendiente";
         return <div key={op.opId} data-pending-closure className={s.panel}
           onPointerDownCapture={event => {
             setWaitAtPress(waiting ? (outdated ? "refresh" : "initial") : undefined);
             onPointerDownCapture(event);
           }}>
           <h3>{label} · {op.state === "conflict" ? "En conflicto" : op.state === "rejected" ? "Rechazado" : "Por confirmar"}</h3>
-          <Action aria-label={"Ver sus series · " + label} onClick={() => detail(op)}>Ver sus series</Action>
-          {client.operations && <Action primary={mainPending === op} aria-label={"Comprobar ahora · " + label}
+          {conflict ? <Action primary={mainPending === op} aria-label={"Comparar versiones · " + label}
+            onClick={() => detail(op)}>Comparar versiones</Action> :
+            <Action aria-label={"Ver sus series · " + label} onClick={() => detail(op)}>Ver sus series</Action>}
+          {!conflict && client.operations && <Action primary={mainPending === op} aria-label={"Comprobar ahora · " + label}
             aria-disabled={!!checking || (!!busy && busy !== "read")} waiting={checking === op.opId && "Comprobando…"} onClick={() => summary(op, "check")}>Comprobar ahora</Action>}
-          {!active && client.operations && writable && op.canRetry &&
+          {!conflict && !active && client.operations && writable && op.canRetry &&
             <Action aria-label={"Reintentar envío · " + label} aria-disabled={!!busy || !!checking}
               onClick={() => summary(op, "retry")}>Reintentar envío</Action>}
         </div>;
       })}
       {!other && pending.length > limit && <Action onClick={() => setLimit(limit + 4)}>Ver más cierres</Action>}
+      {!other && state.pending.some(importedConflict) && <ImportNotice/>}
       {closuresFirst && agendaContent}
       {!other && !active && pending.length > 0 && canStart && <Action onClick={() => setOther(true)}>Empezar otra sesión</Action>}
       {!other && !active && summaries.slice(0, limit).map((op, index) => {

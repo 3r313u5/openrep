@@ -155,6 +155,27 @@ function Workspace({ version, session }: { version: string; session: Session }) 
     setInterruption({ key: visit.key, sessionId: methodState.active.draft.start.sessionId, rev: methodState.active.rev });
   } else if (interruption) setInterruption(undefined);
   const directProfile = view === "Perfil" && !tools && methodAvailable;
+  const visitCurrent = visit.current;
+  useLayoutEffect(() => {
+    if (view !== "Plan") return;
+    const region = document.querySelector("main");
+    if (!region) return;
+    // Al retirar la lectura, el diálogo puede devolver el foco a un botón que también desaparece.
+    const recoverPlan = (event: FocusEvent) => {
+      const lost = event.target;
+      if (event.relatedTarget || !(lost instanceof HTMLElement) || !document.hasFocus() ||
+          sessionSource(method.getSnapshot()) !== "blocked") return;
+      queueMicrotask(() => {
+        if (visitCurrent() && method.current() && region.isConnected && !lost.isConnected &&
+            document.hasFocus() && document.activeElement === document.body && !document.querySelector("dialog[open]") &&
+            sessionSource(method.getSnapshot()) === "blocked") {
+          region.querySelector<HTMLElement>("[data-view-title]")?.focus();
+        }
+      });
+    };
+    region.addEventListener("focusout", recoverPlan);
+    return () => region.removeEventListener("focusout", recoverPlan);
+  }, [method, view, visitCurrent]);
   // El teclado puede reducir el área visible después de enfocar el campo.
   useEffect(() => {
     if (!tools) return;
@@ -175,12 +196,20 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   }, [method, tools]);
 
   function go(next: View, anchor?: string) {
-    if (method.current()) visit.go(next, anchor);
+    if (!method.current()) return;
+    const recovered = next === "Sesión" && !anchor && visit.detail?.kind === "pending" &&
+      visit.target === "comparar-cierre" && method.getSnapshot().active;
+    visit.go(next, recovered ? "libre-recuperada" : anchor);
   }
   function select(kind: "pending" | "summary", opId: string) {
     if (!method.current() || !visit.current()) return;
-    const detail = closureDetail(method.getSnapshot(), kind, opId);
-    if (detail) visit.go("Sesión", undefined, detail);
+    const snapshot = method.getSnapshot();
+    const detail = closureDetail(snapshot, kind, opId);
+    const conflict = kind === "pending" &&
+      snapshot.pending.find(item => item.opId === opId && item.state === "conflict");
+    if (conflict && conflict.imported) return;
+    const compare = view === "Hoy" && conflict;
+    if (detail) visit.go("Sesión", compare ? "comparar-cierre" : undefined, detail);
   }
   const events = {
     onPending: (id: string) => select("pending", id),
@@ -465,7 +494,7 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   const recovery = <section className="panel space-y-3 p-4">
     {unsafe ? <p>No se pudo verificar la copia anterior. Consérvala y comprueba la sesión.</p> :
       needsAdoption ? <p>Tienes una sesión a medias en el registro anterior.</p> :
-      <p>No se pudo comprobar el acceso a tus sesiones. Conservamos los datos de este navegador.</p>}
+      <p>No se pudo comprobar el acceso a tus sesiones.{view !== "Plan" && " Conservamos los datos de este navegador."}</p>}
     {needsAdoption && !unsafe && methodState.writable ? migration :
       <button type="button" className="btn" onClick={() => { if (legacy) void controller.load(); void method.refresh(); }}>Volver a leer</button>}
   </section>;
@@ -515,7 +544,8 @@ function Workspace({ version, session }: { version: string; session: Session }) 
 
         <main className="space-y-4" aria-busy={!initialized} key={visit.key}>
           {!workout && !blockedEditor && !directProfile && (view !== "Perfil" || initialized) && (
-            <h1 className="workspace-title text-3xl font-bold" data-view-title tabIndex={-1}>
+            <h1 className={`workspace-title text-3xl font-bold ${view === "Plan" && source === "blocked" ?
+              "focus:outline-2 focus:outline-offset-3 focus:outline-[color:var(--focus-ring)]" : ""}`} data-view-title tabIndex={-1}>
               {historyOnly ? "Sesiones de esta semana" : tools && !compatible ?
                 view === "Plan" ? "Herramientas de entrenamiento" : "Resumen semanal" : view}
             </h1>

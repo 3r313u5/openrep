@@ -30,6 +30,9 @@ function capture(focus = document.activeElement): Position {
 
 function focusVisit(page: Page) {
   const old = page.position;
+  // La comparación y el ejercicio recuperado enfocan su propio título en Sesión.
+  if (!old && page.view === "Sesión" &&
+      (page.target === "comparar-cierre" || page.target === "libre-recuperada")) return;
   const region = document.querySelector("main");
   if (!region) return;
   const start = document.activeElement;
@@ -148,6 +151,8 @@ export function useNavigation(accessCurrent: () => boolean, draftId?: string) {
       const saved = pages.current.get(event.state?.visit);
       const next = !event.state?.visit ? initialPage() :
         !saved || (saved.draftId && saved.draftId !== draftId) ? visit("Hoy") : { ...saved };
+      // El aviso de retirada se anuncia en la llegada, nunca al restaurar la visita.
+      if (next.target === "copia-retirada") next.target = undefined;
       pages.current.set(page.key, { ...page, position: capture() });
       active.current = next;
       setPage(next);

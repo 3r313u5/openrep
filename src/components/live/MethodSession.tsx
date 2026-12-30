@@ -18,6 +18,7 @@ import { MethodRecovery, restored, risk } from "./MethodRecovery";
 import { denied, editGeneration, readableCopy, same } from "./session-edit";
 import { MethodRest } from "./MethodRest";
 import { MethodReview } from "./MethodReview";
+import { useUndoGuard, type ReturnFromUndo } from "./use-undo-guard";
 import {
   closureDestination, comparisonText, editText, exerciseName, fieldText, figuresText, lastRegistered, numberText, positionLabel,
   progressText, showEffort, validateFields,
@@ -74,7 +75,7 @@ export function MethodSession(props: Props) {
 
 function SessionVisit({ pendingOpId, bindBack, onPending, onSummary }: Props) {
   const { client, state, go } = useMethod();
-  const gestures = useGestures();
+  const { gestures, beginUndo } = useUndoGuard(useGestures());
   // P4 publica la separación antes de resolver close. Mantener el botón y la visita hasta su respuesta.
   const [closing, setClosing] = useState<ActiveSession | null>(null);
   const active = state.active ?? closing;
@@ -82,7 +83,7 @@ function SessionVisit({ pendingOpId, bindBack, onPending, onSummary }: Props) {
     <div className="ms-session" {...gestures}>
       {pendingOpId !== null ? <MethodPending key={pendingOpId} opId={pendingOpId} bindBack={bindBack} onSummary={onSummary} /> :
         active ? <Active key={`${active.draft.start.sessionId}:${editGeneration(client)}`} initial={active} bindBack={bindBack}
-        onPending={onPending} onSummary={onSummary} hold={setClosing} /> :
+        onPending={onPending} onSummary={onSummary} hold={setClosing} beginUndo={beginUndo} /> :
         <button type="button" onClick={() => go("Hoy")}>Volver a Hoy</button>}
     </div>
   );
@@ -92,10 +93,11 @@ function PositionOption({ text, exercise, onClick }: { text: string; exercise: s
   return <button type="button" aria-label={`${text} · ${exercise}`} onClick={onClick}>{text}</button>;
 }
 
-function Active({ initial, bindBack, hold, onPending, onSummary }: Destination & {
+function Active({ initial, bindBack, hold, onPending, onSummary, beginUndo }: Destination & {
   initial: ActiveSession; bindBack?: Back; hold: (value: ActiveSession | null) => void;
+  beginUndo: () => ReturnFromUndo;
 }) {
-  const { client, state, go } = useMethod();
+  const { client, state, go, target } = useMethod();
   const editor = useMethodDraft(client, initial);
   const { held, onPointerDownCapture } = useGestureLayout();
   const { active, typing, apply, perform, busy, error, setError } = editor;
@@ -158,8 +160,15 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
     return () => { current = false; };
   }, [client]);
 
+  const recovered = useRef(target === "libre-recuperada");
   const restore = useRef(editor.conflicting ? null : editor.resumed?.input.selection ?? initial.selection);
   useLayoutEffect(() => {
+    if (recovered.current) {
+      recovered.current = false;
+      restore.current = null;
+      root.current?.querySelector<HTMLElement>("[data-exercise]")?.focus();
+      return;
+    }
     const selection = restore.current;
     if (!selection?.field) return;
     const frame = requestAnimationFrame(() => {
@@ -251,13 +260,23 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
     }, `${positionLabel(draft, row)} sin guardar. Tus valores siguen aquí`);
   }
 
+  const undone = useRef<{ move: ReturnFromUndo; selector: string } | null>(null);
+  useLayoutEffect(() => {
+    const result = undone.current;
+    if (!result) return;
+    undone.current = null;
+    const target = root.current?.querySelector<HTMLElement>(result.selector);
+    if (target && client.current()) result.move(target);
+  }, [active, client]);
+
   function undo() {
-    if (!last) return;
+    if (!last || mainDisabled) return;
     const adjusted = row && row.positionId !== last.positionId && row.adjustment;
+    const move = beginUndo();
     apply([{ type: "undo", id: last.positionId }], () => {
+      undone.current = { move, selector: last.variant === row?.variant ? "[data-main]" : "[data-exercise]" };
       setPractice(null);
       ready(`${positionLabel(draft, last)} deshecha` + (adjusted ? `. Tu ajuste de la ${positionLabel(draft, row, true)} se conserva` : ""));
-      focus(last.variant === row?.variant ? "[data-main]" : "[data-exercise]");
     });
   }
 
@@ -443,10 +462,11 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
               <span>{busy ? "Guardando cambios" : action}</span>
             </button>
             {!available && following && <p className="ms-next">{positionLabel(draft, following)}</p>}
-            {recovery}
-            <MethodRest key={last?.done?.completedAt} draft={draft} last={last} open={open} other={other} onUndo={undo}
+            <MethodRest key={last?.done?.completedAt} draft={draft} last={last} open={open} other={other}
+              onUndo={undo} undoDisabled={mainDisabled}
               onExtend={() => apply([{ type: "extendRest" }], () => ready("Descanso ampliado"))}
               onFinish={() => setNotice("Descanso terminado")} />
+            {recovery}
             <button type="button" className="ms-options" onClick={() => show("options")}>Opciones</button>
           </div>
           {recover.map(p => <button type="button" key={p.positionId} data-position={p.positionId} data-recover

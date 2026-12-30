@@ -27,6 +27,8 @@ export function Welcome({ access }: { access: Session }) {
       <div className="access-intro">
         <Brand stacked />
         <h1 ref={heading} data-view-title tabIndex={-1}>{titles[status]}</h1>
+        {access.localCopy && (status === "expired" || status === "outdated") &&
+          <p>Lo guardado sigue en este dispositivo</p>}
       </div>
       <div className="grid gap-3">
         {status === "outdated" ? (

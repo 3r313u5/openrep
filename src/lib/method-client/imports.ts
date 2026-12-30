@@ -95,7 +95,7 @@ export function methodImports(access: Access, remote: Account): MethodImports {
       async function consider(category: ImportCategory, id: string, rev: number) {
         const entry = { category, id, rev };
         const link = await local.get("importLink", key(entry));
-        if (link && link.to !== access.owner) return;
+        if (link && (link.to !== access.owner || link.retained)) return;
         if ((link && link.sourceRev !== rev) || !await payload(local, entry)) { preview.excluded++; return; }
         available.push(entry);
         preview.counts[category]++;
@@ -121,7 +121,7 @@ export function methodImports(access: Access, remote: Account): MethodImports {
       const verify = async (local: RowsForOwner, entry: Candidate) => {
         guard();
         const link = await local.get("importLink", key(entry));
-        ensure(!link || (link.to === access.owner && link.sourceRev === entry.rev), "conflict", "revision_conflict");
+        ensure(!link || (!link.retained && link.to === access.owner && link.sourceRev === entry.rev), "conflict", "revision_conflict");
         const data = await payload(local, entry);
         ensure(data, "conflict", "revision_conflict");
         return { link, data };

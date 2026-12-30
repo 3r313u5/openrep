@@ -36,6 +36,13 @@ export interface SavedOperation {
   view: Operation;
   envelope?: AnyOperationEnvelope;
   receipt?: OperationReceipt;
+  /** Solo indicios del rechazo HTTP, nunca sustituyen la lectura autenticada. */
+  conflict?: {
+    sessionId?: string;
+    currentRev?: number;
+    /** Huella de la primera escritura rechazada directamente por colisión de clave. */
+    firstCollision?: string;
+  };
   /** Detalle verificado durante esta revisión del acuse. Nunca se proyecta como resultado pendiente. */
   observed?: SessionRead;
   original?: ActiveSession;
@@ -56,6 +63,7 @@ export interface ImportLink {
   targetId: string;
   sourceRev: number;
   opId?: string;
+  retained?: true;
 }
 
 interface Calendar {
@@ -124,6 +132,7 @@ function result<T>(request: IDBRequest<T>): Promise<T> {
 export class RowsForOwner {
   /** Solo tiene efecto sobre los suscriptores si la transacción llega a completarse. */
   invalidated = false;
+  copy: boolean | undefined;
   private activityChanged = false;
   private readonly table: IDBObjectStore;
   private readonly owner: Owner;
@@ -139,6 +148,16 @@ export class RowsForOwner {
     ensure(this.current() && this.owner !== "local", "unauthorized");
     return new RowsForOwner(this.table, { owner: "local", generation: 0, current: this.current, legacyBlocked: () => true });
   }
+  async importByOperation(opId: string) {
+    ensure(this.owner === "local", "blocked");
+    const range = IDBKeyRange.bound(this.key("importLink", ""), [this.owner, "importLink", []]);
+    const [keys, links] = await Promise.all([result(this.table.getAllKeys(range)), this.all("importLink")]);
+    const index = links.findIndex(link => link.opId === opId);
+    const key = keys[index];
+    ensure(Array.isArray(key) && typeof key[2] === "string" &&
+      links.findLastIndex(link => link.opId === opId) === index, "stale");
+    return { key: key[2], link: links[index] };
+  }
   private key(table: Table, id: string) {
     ensure(this.current(), "stale");
     return [this.owner, table, id];
@@ -151,9 +170,13 @@ export class RowsForOwner {
     return result(this.table.getAll(range));
   }
   put<K extends Table>(table: K, value: Rows[K], id = "") {
+    // Los GET también guardan datos observados. Solo cuentan la edición local, las
+    // preferencias expresas y el cierre separado del activo en esta transacción.
+    if (table === "active" || table === "preferences") this.copy = true;
     return result(this.table.put(value, this.key(table, id)));
   }
   remove(table: Table, id = "") {
+    if (table === "active") this.copy = false;
     return result(this.table.delete(this.key(table, id)));
   }
   async invalidateAgenda() {
@@ -185,9 +208,10 @@ export async function transaction<T>(access: Access, mode: IDBTransactionMode,
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(tx.error ?? new ClientError("unavailable"));
     });
+    const rows = new RowsForOwner(tx.objectStore(STORE), access);
     let value: T;
     try {
-      value = await work(new RowsForOwner(tx.objectStore(STORE), access));
+      value = await work(rows);
       ensure(access.current(), "stale");
     } catch (error) {
       try { tx.abort(); } catch { /* La petición ya pudo abortar la transacción. */ }
@@ -196,6 +220,7 @@ export async function transaction<T>(access: Access, mode: IDBTransactionMode,
     }
     await committed;
     ensure(access.current(), "stale");
+    if (rows.copy !== undefined) access.localCopy?.(rows.copy);
     return value;
   } finally {
     db.close();

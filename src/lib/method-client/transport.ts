@@ -109,6 +109,24 @@ export function receipt(value: unknown, e: AnyOperationEnvelope): OperationRecei
     appliedRev: value.appliedRev, fingerprint: e.fingerprint };
 }
 
+/** Acredita que la clave ya pertenece a otra orden. Nunca se adopta como acuse de la nuestra. */
+export function collisionReceipt(value: unknown, e: AnyOperationEnvelope): OperationReceipt {
+  ensure(object(value) && Object.keys(value).length === 5 && value.opId === e.command.opId &&
+    value.status === "recorded" && value.retryAllowed === false && value.dedupScope === e.command.dedupScope &&
+    object(value.receipt), "uncertain");
+  const other = value.receipt;
+  const kind = OPERATION_KINDS.find(k => k === other.kind);
+  ensure(kind && Object.keys(other).length === 5 && other.opId === e.command.opId &&
+    word(other.fingerprint) && /^[a-f0-9]{64}$/.test(other.fingerprint) && other.fingerprint !== e.fingerprint &&
+    natural(other.appliedRev) && other.appliedRev > 0 && word(other.resourceId), "uncertain");
+  segment(other.resourceId);
+  if (kind === "PUT /profile" || kind === "PUT /interview") ensure(other.resourceId === "self", "uncertain");
+  if (kind === "POST /closures" || kind === "POST /plans/{planId}/proposals")
+    ensure(other.appliedRev === 1, "uncertain");
+  return { opId: e.command.opId, kind, resourceId: other.resourceId,
+    appliedRev: other.appliedRev, fingerprint: other.fingerprint };
+}
+
 export function lookup(value: unknown, e: AnyOperationEnvelope): ReceiptLookup {
   ensure(object(value) && Object.keys(value).length === (e.kind === "POST /closures" ? 6 : 5) &&
     value.opId === e.command.opId && (value.dedupScope === null || word(value.dedupScope)),
@@ -136,9 +154,10 @@ export function lookup(value: unknown, e: AnyOperationEnvelope): ReceiptLookup {
   return { ...base, status: "unknown", receipt: null, retryAllowed: false };
 }
 
-export type Fence = () => Promise<boolean>;
+export type Fence = (() => Promise<boolean>) & { current?: () => boolean };
 export class HttpFailure extends ClientError {
   readonly status: number;
+  conflict?: { sessionId?: string; currentRev?: number };
   constructor(status: number, reason: Failure["reason"], code?: MethodApiErrorCode, retryAfter?: number) {
     super(reason, code);
     this.status = status;
@@ -156,12 +175,22 @@ function failure(response: Response, body: unknown) {
     status === 403 || code === "client_outdated" || code === "dedup_unavailable" ? "blocked" :
     status === 409 && key === "sessions_limit" ? "limit" : status === 409 && code ? "conflict" :
     status === 400 || status === 413 ? "invalid" : status === 404 ? "not_found" : "uncertain";
-  return new HttpFailure(status, reason, code, Number.isFinite(until) ? until : undefined);
+  const error = new HttpFailure(status, reason, code, Number.isFinite(until) ? until : undefined);
+  if (status === 409 && reason === "conflict" && object(body)) {
+    if (code === "operation_conflict" && (!word(body.error) || Object.keys(body).length !== 2)) return error;
+    error.conflict = {};
+    if (Object.hasOwn(body, "sessionId"))
+      error.conflict.sessionId = word(body.sessionId) ? body.sessionId : "";
+    if (Object.hasOwn(body, "currentRev"))
+      error.conflict.currentRev = natural(body.currentRev) ? body.currentRev : -1;
+  }
+  return error;
 }
 
 export function transport(access: Access) {
   const requests = new Map<string, number>();
   let caps: MethodCapabilities | undefined;
+  let accessRevision = 0;
   const readable = () => access.current() && caps?.methodReadable === true;
   const legacy = () => access.current() && caps?.methodReadable === false && caps.methodEnabled === false;
   const scope = () => readable() && caps?.methodEnabled === true && word(caps.dedupScope) ? caps.dedupScope : null;
@@ -198,15 +227,21 @@ export function transport(access: Access) {
     ensure(valid(), "stale");
     if (!response.ok) {
       const error = failure(response, data);
-      if (response.status === 401 || error.failure.code === "session_mismatch") access.invalidate?.("expired");
+      if (response.status === 401 || error.failure.code === "session_mismatch")
+        access.invalidate?.("expired", error.failure.code !== "session_mismatch");
       if (error.failure.code === "client_outdated") access.invalidate?.("outdated");
       throw error;
     }
     ensure(response.status === 200 && object(data), "uncertain");
+    const selector = ROOT + "/history?occurrenceId=";
+    if (path.startsWith(selector)) {
+      ensure(response.headers.get("X-OpenRep-Occurrence") === path.slice(selector.length), "uncertain");
+    }
     return data;
   }
 
   async function capabilities() {
+    const prior = caps;
     try {
       const data = await request("capabilities", ROOT + "/capabilities");
       ensure(natural(data.minClient) && data.minClient > 0, "uncertain");
@@ -224,8 +259,11 @@ export function transport(access: Access) {
     } catch (error) {
       if (!(error instanceof ClientError && error.failure.reason === "stale")) caps = undefined;
       throw error;
+    } finally {
+      if (caps?.methodReadable !== prior?.methodReadable || caps?.methodEnabled !== prior?.methodEnabled ||
+          caps?.dedupScope !== prior?.dedupScope) accessRevision++;
     }
   }
-  return { request, readable, legacy, scope, capabilities };
+  return { request, readable, legacy, scope, capabilities, accessRevision: () => accessRevision };
 }
 export type Transport = ReturnType<typeof transport>;

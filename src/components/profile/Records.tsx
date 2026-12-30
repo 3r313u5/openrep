@@ -9,11 +9,18 @@ import { weekFromInput } from "@/lib/training-model";
 import { decimal, FigureError, FiguresFields, invalid, readFigures, VariantField } from "./Fields";
 import { confirmed, dateLabel, documentKey, entryId, figuresText, first, modes, number, pageAt, today, type Entry } from "./readings";
 import { Pager, Reading, Sheet, Status, Title, useAction, useBack, useObserved, useRead, useReadingFocus, type Back, type Scope } from "./controls";
+import { ConflictReview, importHelp } from "./ConflictReview";
+import type { ConflictComparison } from "@/lib/method-client/types";
 import css from "./profile.module.css";
 
 const types: Record<MeasureType, string> = {body_weight:"Peso", waist:"Cintura", hip:"Cadera", arm:"Brazo"};
 const units = (type: MeasureType) => type === "body_weight" ? "kg" : "cm";
 const missing = "No se ha podido comprobar el registro. Esto no confirma que se haya borrado.";
+
+function isEntry(c: ConflictComparison) {
+  return c.kind === "PUT /measures/{id}" || c.kind === "DELETE /measures/{id}" ||
+    c.kind === "PUT /references/{id}" || c.kind === "DELETE /references/{id}";
+}
 
 // La baja puede estar acreditada aunque falte conciliar su recibo. Una
 // consulta sigue disponible en la lista aunque ya no haya fila que abrir.
@@ -147,16 +154,21 @@ function readForm(form: HTMLFormElement, measure: boolean, id: string, initial?:
 }
 
 type Detail = Back & {measure: boolean; id: string; creating: boolean; close: (text?: string) => void};
-function EntryDetail({measure, id, creating, bindBack, close}: Detail) {
+function EntryDetail({measure, id, creating: adding, bindBack, close}: Detail) {
   const {client, state} = useMethod();
-  const [stage, change] = useState<"detail" | "edit" | "delete" | "verify">(creating ? "edit" : "detail");
+  const [stage, change] = useState<"detail" | "edit" | "delete" | "verify">(adding ? "edit" : "detail");
   const seen = useObserved();
   const action = useAction();
   const [validation, setValidation] = useState<FigureError>();
   const key = documentKey(measure, id);
   const deleted = seen.removed(key);
   const [base, observe] = useState(0);
+  const creating = adding && !base;
   const [draft, setDraft] = useState<Record<string, string>>({});
+  const [attempt, remember] = useState<string>();
+  const [review, setReview] = useState<Entry>();
+  const conflictButton = useRef<HTMLButtonElement>(null);
+  const after = useRef<"compare" | "detail" | "edit" | null>(null);
   const preserve = useReadingFocus();
   // La acción verifica su propio resultado. Otra lectura simultánea del mismo
   // detalle invalidaría esa verificación en el transporte de cuenta.
@@ -165,7 +177,7 @@ function EntryDetail({measure, id, creating, bindBack, close}: Detail) {
   const current = query.data;
   const initial = current?.data ?? undefined;
   const rev = current?.rev ?? 0;
-  const pending = state.pending.some(op => op.resourceId === id && op.state !== "rejected" &&
+  const pending = state.pending.find(op => op.resourceId === id && op.state !== "rejected" &&
     op.kind.endsWith(measure ? "/measures/{id}" : "/references/{id}"));
   const label = measure ? "medida" : "referencia";
   const returnTo = useRef<"edit" | "delete" | null>(null);
@@ -174,11 +186,20 @@ function EntryDetail({measure, id, creating, bindBack, close}: Detail) {
   const formTitle = useRef<HTMLHeadingElement>(null);
   const detail = useRef<HTMLDivElement>(null);
   const transfer = useRef(false);
+  const captureConflict = useCallback((button: HTMLButtonElement | null) => {
+    conflictButton.current = button;
+    if (button) return () => {
+      // Una baja puede retirar el intento y la propia hoja durante la consulta.
+      const active = document.activeElement;
+      if (active === button || (active?.closest("dialog[open]") && detail.current?.contains(active)))
+        transfer.current = true;
+    };
+  }, []);
   const capture = useCallback((panel: HTMLElement | null) => {
     if (!panel) return;
     const cleanup = preserve(panel);
     return () => {
-      transfer.current = panel.contains(document.activeElement);
+      if (panel.contains(document.activeElement)) transfer.current = true;
       cleanup?.();
     };
   }, [preserve]);
@@ -186,6 +207,17 @@ function EntryDetail({measure, id, creating, bindBack, close}: Detail) {
     detail.current?.querySelector("h2")?.focus();
   }
   useLayoutEffect(() => {
+    if (after.current && client.current() && !action.busy) {
+      if (after.current === "compare" && conflictButton.current) {
+        conflictButton.current.focus();
+        after.current = null;
+      } else if (after.current !== "compare" && (current || deleted || query.failed)) {
+        if (after.current === "edit" && formTitle.current) formTitle.current.focus();
+        else restore();
+        after.current = null;
+      }
+      return;
+    }
     if (!transfer.current || (!deleted && !current && !query.failed)) return;
     transfer.current = false;
     if (client.current() && document.activeElement === document.body) restore();
@@ -194,13 +226,14 @@ function EntryDetail({measure, id, creating, bindBack, close}: Detail) {
     if (creating) return close();
     action.cancel();
     setValidation(undefined);
+    setReview(undefined);
     setDraft({});
     if (action.busy) query.retry();
     returnTo.current = stage === "edit" ? "edit" : "delete";
     change("detail");
   }
   useLayoutEffect(() => {
-    if (stage === "edit") formTitle.current?.focus();
+    if (stage === "edit" && !after.current) formTitle.current?.focus();
     if (returnTo.current && stage === "detail") {
       (returnTo.current === "edit" ? editor : remove).current?.focus();
       returnTo.current = null;
@@ -236,6 +269,11 @@ function EntryDetail({measure, id, creating, bindBack, close}: Detail) {
       const accepted = result.ok && confirmed(result.value) && result.value.resourceId === id;
       if (accepted) seen.document(key, rev + 1, false);
       change("verify");
+      if (result.ok && result.value.state === "conflict" && result.value.resourceId === id) {
+        remember(result.value.opId);
+        after.current = "compare";
+        return;
+      }
       if (!accepted) {
         action.setError("No se ha podido confirmar el cambio. Comprueba la revisión vigente.");
         query.retry();
@@ -257,6 +295,49 @@ function EntryDetail({measure, id, creating, bindBack, close}: Detail) {
     <button type="button" onClick={() => close()}>Volver a la lista</button>
     <Status>{deleted ? "Registro eliminado" : action.busy ? "Comprobando el cambio…" : ""}</Status>
     {!action.busy && <DeletionReceipt measure={measure} id={id} restore={restore}/>}
+    <ConflictReview bindBack={bindBack} trigger={captureConflict} operation={action.busy ? undefined : pending}
+      message={"Hay un cambio en conflicto en esta " + label + "."}
+      observed={c => {
+        if (!isEntry(c) || c.resourceId !== id) return;
+        if (c.current.deleted) {
+          seen.document(key, c.current.rev, true);
+          setDraft({});
+          setReview(undefined);
+          remember(undefined);
+          query.retry();
+        }
+      }}
+      versions={c => {
+        if (!isEntry(c) || c.resourceId !== id || c.current.rev < rev) return;
+        if (deleted || c.current.deleted) return {
+          account:"Registro eliminado", local:"El intento ya no se puede aplicar.",
+        };
+        if (!c.current.data) return;
+        return {
+          account:<Row row={c.current.data}/>,
+          local:c.local ? <Row row={c.local}/> : "Solicitaste borrar el registro.",
+          review:c.local ? "Revisa los campos sobre la versión actual. Después podrás guardar." :
+            "Revisa la versión actual antes de volver a confirmar el borrado.",
+        };
+      }}
+      resolved={(c, edit) => {
+        if (!isEntry(c) || c.resourceId !== id) return;
+        const row = c.current.data;
+        const revise = edit && !c.imported && row && !deleted;
+        const keepFields = revise && attempt === c.opId && c.local && (
+          "measureId" in row ? "measureId" in c.local && (draft.type || row.type === c.local.type) :
+          "referenceId" in c.local && (draft.variant || row.variant === c.local.variant) &&
+            (draft.kind || (row.kind === c.local.kind && (row.figures.seconds == null) === (c.local.figures.seconds == null))));
+        setDraft(keepFields ? draft : {});
+        setReview(revise && c.local ? c.local : undefined);
+        remember(undefined);
+        setValidation(undefined);
+        action.setError("");
+        observe(c.current.rev);
+        change(revise ? c.local ? "edit" : "delete" : "detail");
+        after.current = revise ? c.local ? "edit" : null : "detail";
+        query.retry();
+      }}/>
     {!deleted && !action.busy && (current || creating) && action.error && stage !== "delete" && !query.failed &&
       <p className={css.error} role="alert">{action.error}</p>}
     {deleted || action.busy ? null :
@@ -267,12 +348,19 @@ function EntryDetail({measure, id, creating, bindBack, close}: Detail) {
       </div> :
       <section className={css.panel} ref={capture}>
         {initial && <><p className={css.muted}>Revisión {rev}</p><Row row={initial}/></>}
-        {pending && <p>Hay un cambio por confirmar.</p>}
+        {pending && pending.state !== "conflict" && <p>Hay un cambio por confirmar.</p>}
         {state.writable && !pending && (stage === "detail" || stage === "delete") && <>
           <button type="button" ref={editor} onClick={() => {observe(rev); change("edit");}}>Editar {label}</button>
           <button type="button" ref={remove} className={css.danger} onClick={() => {observe(rev); change("delete");}}>Borrar {label}</button>
         </>}
         {state.writable && !pending && stage === "edit" && <form className={css.stack} key={rev}
+          onMouseDown={event => {
+            // Al salir de un campo la barra vuelve a ser fija. Evitar que el
+            // botón se mueva entre pulsar y soltar al final del formulario.
+            const field = document.activeElement;
+            if (event.button === 0 && event.target instanceof HTMLButtonElement &&
+              field?.matches("input, select") && event.currentTarget.contains(field)) event.preventDefault();
+          }}
           onChange={event => {
             setValidation(undefined);
             const field = event.target;
@@ -281,6 +369,7 @@ function EntryDetail({measure, id, creating, bindBack, close}: Detail) {
           }}
           onSubmit={event => {event.preventDefault(); submit(event.currentTarget);}}>
           {!creating && <h3 ref={formTitle} tabIndex={-1}>Editar {label}</h3>}
+          {review && <div><p>Tu propuesta anterior. Revisa qué conservar.</p><Row row={review}/></div>}
           <RecordFields measure={measure} initial={initial} draft={draft} validation={validation}/>
           <button type="button" onClick={cancel}>Cancelar</button>
           <button className={css.primary} type="submit">Guardar {label}</button>
@@ -329,6 +418,9 @@ export function Records({measure, bindBack}: Back & {measure: boolean}) {
     focus.current = null;
   }, [selected, page, query.failed]);
   const label = measure ? "medida" : "referencia";
+  const disputed = state.pending.filter(op => op.state === "conflict" &&
+    op.kind.endsWith(measure ? "/measures/{id}" : "/references/{id}"));
+  const conflicts = disputed.filter(op => !op.imported);
   if (selected) return <EntryDetail measure={measure} bindBack={bindBack} {...selected}
     close={text => {select(undefined); setNotice(text ?? "");}}/>;
   return <section className={css.panel}>
@@ -337,6 +429,11 @@ export function Records({measure, bindBack}: Back & {measure: boolean}) {
       focus.current = -1; select({creating:true, id:crypto.randomUUID()});
     }}>Añadir {label}</button>}
     <Status>{notice}</Status>
+    {disputed.some(op => op.imported) && <p role="status">{importHelp}</p>}
+    {conflicts.map((op, index) => <button key={op.opId} type="button" onClick={() => {
+      focus.current = -1;
+      select({id:op.resourceId, creating:false});
+    }}>Revisar conflicto de {label}{conflicts.length > 1 && " " + (index + 1)}</button>)}
     <DeletionReceipt measure={measure} restore={restore} removed={() => setNotice("Registro eliminado")}/>
     {!page ? <Reading {...query} message="No se ha podido cargar esta lista." pending="Consultando registros…"/> : <>
       <ul className={css.list} ref={capture}>{page.items.map((row,index) =>

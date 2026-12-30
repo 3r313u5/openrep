@@ -159,12 +159,20 @@
 }
 .links button::before { content:"›" / ""; float: right; color: var(--accent); }
 .links span { display:block; font-size: .93rem; font-weight: 450; color:var(--fg-soft); }
-.sr { position: absolute; clip-path: inset(50%); width:1px; height:1px; white-space:nowrap; }
+.sr { position: absolute; clip-path: inset(50%); overflow: clip; width:1px; height:1px; white-space:nowrap; }
 .shape { fill: var(--body-fill); stroke: var(--fg-soft); stroke-width: 1.4; }
-.zone { cursor: pointer; stroke: var(--fg); stroke-width: 1.6; paint-order: stroke fill; }
-.zone path { vector-effect: non-scaling-stroke; stroke-width: 2.4px; }
+.zone { cursor: pointer; stroke: var(--boundary, var(--fg)); paint-order: stroke fill; }
+.zone path, .halo path, .selection path { vector-effect: non-scaling-stroke; stroke-width: 2.4px; }
+.halo path, .selection path { fill: none; pointer-events: none; stroke-linejoin: round; }
+.halo path { stroke: var(--outside, none); stroke-width: 4.4px; }
+.halo[data-active=true] path { stroke-width: 6.8px; }
+.figures [data-level="5"], :global([data-theme=dark]) .figures [data-level="4"] {
+  --outside: var(--fg);
+  --boundary: var(--body-fill);
+}
 .zone[data-selected=true] path { stroke-width: 5px; }
-.zone[data-selected=true] { stroke-width: 4; stroke: var(--fg); stroke-dasharray: 6 2; }
+.selection path { stroke: var(--boundary, var(--fg)); stroke-width: 2.4px; }
+.selection g path { stroke: var(--outside, var(--body-fill)); stroke-width: 1.5px; stroke-dasharray: 4 4; }
 .volume [data-level=unset] { fill: var(--zone-unset-bg); }
 .volume [data-level=zero] { fill: var(--zone-zero); }
 .volume [data-level="1"] { fill: var(--lvl-1); }
@@ -179,7 +187,7 @@
   .status:empty {margin-block:-.35rem}
 }
 .home { gap: .55rem; }
-.training, .training [role="status"] { transition-property: none; }
+.training, .training [role="status"], .check + .status { transition-property: none; }
 .training h3 + [role="status"]:not(:empty) { margin-block-start: .5rem; }
 @media (prefers-reduced-motion: reduce) {
   .home *, .sheet * { transition-property: none; }

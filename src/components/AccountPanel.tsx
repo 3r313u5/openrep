@@ -8,10 +8,13 @@ import { confirmImport, previewImport, type Preview } from "@/lib/api-repository
 import { TIER_LABELS } from "@/lib/quotas";
 import { Modal } from "./Modal";
 import { MethodContext } from "./navigation/MethodContext";
+import { hasPendingEdit } from "./live/session-edit";
 import { inspectLegacy } from "./navigation/account-history";
 import { sessionSource } from "./navigation/destination";
 import type { CompletedSession } from "@/lib/live-session";
-import type { ImportCategory, MethodPreview } from "@/lib/method-client/types";
+import type { ConflictComparison, ImportCategory, MethodPreview, Operation } from "@/lib/method-client/types";
+import { exerciseById } from "@/lib/training-exercises";
+import { dateLabel, figuresText, number } from "./profile/readings";
 import { ApiError, accountRequest, cancelAuthentication, isCurrent, requireCurrent, signIn, signOut, signUp, type Session } from "./use-session";
 
 export type AuthMode = "login" | "register";
@@ -36,6 +39,35 @@ const categories: [ImportCategory, string][] = [
   ["references", "Referencias"], ["measures", "Medidas personales"],
 ];
 
+function importVersion(comparison: ConflictComparison, account: boolean) {
+  switch (comparison.kind) {
+    case "PUT /measures/{id}": {
+      const row = account ? comparison.current.data : comparison.local;
+      return row && dateLabel(row.measuredOn) + " · " + number(row.value) + " " + row.unit;
+    }
+    case "PUT /references/{id}": {
+      const row = account ? comparison.current.data : comparison.local;
+      return row && dateLabel(row.date) + " · " + exerciseById(row.variant)?.name + " · " + figuresText(row.figures);
+    }
+    case "PUT /plans/{planId}/draft": {
+      const draft = account ? comparison.current.data : comparison.local;
+      return draft?.days.map(day => <p key={day.dayId}>{day.name} · {day.slots.map(slot =>
+        exerciseById(slot.variant)?.name).join(", ")}</p>);
+    }
+    case "POST /closures": {
+      const closure = account ? comparison.current.data?.closure : comparison.local;
+      return closure ? <>
+        <p>{dateLabel(closure.start.habitDate)} · {new Date(closure.start.startedAt).toLocaleTimeString("es-ES",
+          { timeZone: closure.start.startZone })}</p>
+        {closure.positions.map(row => row.done && <p key={row.positionId}>
+          {exerciseById(row.variant)?.name} · {figuresText(row.done)}
+        </p>)}
+        {!closure.positions.some(row => row.done) && <p>Sin series registradas</p>}
+      </> : "Sesión anulada";
+    }
+  }
+}
+
 function ImportPanel({ access, onClose, onImported }: Pick<AccountPanelProps, "access" | "onClose" | "onImported">) {
   const context = useContext(MethodContext);
   const client = context?.client;
@@ -49,6 +81,14 @@ function ImportPanel({ access, onClose, onImported }: Pick<AccountPanelProps, "a
   const [error, setError] = useState("");
   const mounted = useRef(false);
   const title = useRef<HTMLHeadingElement>(null);
+  const review = useRef<HTMLHeadingElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [comparison, setComparison] = useState<ConflictComparison>();
+  const conflicts = context?.state.pending.filter(op => op.imported && op.state === "conflict") ?? [];
+  const visible = comparison && conflicts.some(op => op.opId === comparison.opId && op.rev === comparison.rev)
+    ? comparison : undefined;
+  const resolving = useRef(false);
+  useLayoutEffect(() => { if (visible) review.current?.focus(); }, [visible]);
   useLayoutEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
@@ -66,8 +106,49 @@ function ImportPanel({ access, onClose, onImported }: Pick<AccountPanelProps, "a
   if (!context || sessionSource(context.state) === "blocked" || (context.state.readable && !context.state.writable))
     return <p>La importación necesita acceso de escritura. Los originales siguen en este navegador.</p>;
 
+  async function compareImport(op: Operation | ConflictComparison) {
+    const api = client?.operations;
+    if (busy || resolving.current || !api || !client) return;
+    const valid = () => mounted.current && client.current() && isCurrent(access);
+    resolving.current = true;
+    setPreview(null);
+    setMethod(null);
+    setChosen([]);
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      if ("choices" in op) {
+        const result = await api.resolve(op, "account", valid);
+        if (!valid()) return;
+        if (!result.ok) throw new Error();
+        if (result.value.status === "changed") {
+          setComparison(result.value.comparison);
+          setMessage("Los datos de tu cuenta han cambiado. Compáralos de nuevo.");
+        } else {
+          setComparison(undefined);
+          setMessage("Se mantiene la versión de tu cuenta. El original sigue en este navegador.");
+          trigger.current?.focus();
+        }
+      } else {
+        const result = await api.compare(op, valid);
+        if (!valid()) return;
+        if (!result.ok || !result.value.imported) throw new Error();
+        setComparison(result.value);
+      }
+    } catch {
+      if (!valid()) return;
+      setComparison(undefined);
+      setError("No se ha podido comprobar el destino. Se conserva el original. Vuelve a consultar.");
+      trigger.current?.focus();
+    } finally {
+      resolving.current = false;
+      if (valid()) setBusy(false);
+    }
+  }
+
   async function run() {
-    if (busy) return;
+    if (busy || resolving.current) return;
     if (preview && !selected) {
       setError("Marca lo que quieres traer.");
       title.current?.parentElement?.querySelector("input")?.focus();
@@ -144,7 +225,25 @@ function ImportPanel({ access, onClose, onImported }: Pick<AccountPanelProps, "a
 
   return (
     <section className="mt-4 space-y-3">
-      {preview && <>
+      {visible ? <div className="space-y-3">
+        <h3 ref={review} tabIndex={-1} className="font-bold">Comparar la importación</h3>
+        <h4 className="font-bold">En tu cuenta</h4>
+        <div>{importVersion(visible, true)}</div>
+        <h4 className="font-bold">En este dispositivo</h4>
+        <div>{importVersion(visible, false)}</div>
+        <p>Se quitará este intento de importación. El original y los datos de tu cuenta se conservarán.</p>
+        <button type="button" className="btn" aria-disabled={busy} onClick={() => {
+          if (!busy) { setComparison(undefined); trigger.current?.focus(); }
+        }}>Ahora no</button>
+        {visible.choices.includes("account") && <button type="button" className="btn" aria-disabled={busy}
+          onClick={() => compareImport(visible)}>Conservar lo de mi cuenta</button>}
+      </div> : conflicts.map((op, index) => <button key={op.opId} type="button"
+        className="btn w-full" aria-disabled={busy} onClick={() => compareImport(op)}>
+        {error ? "Volver a consultar" : "Comparar importación"} {index + 1} · {
+          op.kind === "POST /closures" ? "Sesión" : op.kind === "PUT /plans/{planId}/draft" ? "Plan" :
+            op.kind === "PUT /measures/{id}" ? "Medida" : "Referencia"}
+      </button>)}
+      {preview && !visible && <>
         <h3 ref={title} tabIndex={-1} className="text-xl font-semibold">Elige qué quieres traer</h3>
         <p>De este navegador a {user.email}. Los originales se conservan.</p>
         <p>Se excluyen los ejemplos, los borradores y las sesiones por confirmar.</p>
@@ -168,8 +267,8 @@ function ImportPanel({ access, onClose, onImported }: Pick<AccountPanelProps, "a
       <p role="status">{message}</p>
       <p role="alert" className={error ? "notice p-3" : ""}>{error}</p>
       {(!preview || available) &&
-        <button type="button" className={preview ? "btn btn-primary w-full" : "btn w-full"}
-          aria-disabled={busy} onClick={run}>
+        <button type="button" ref={trigger} className={preview ? "btn btn-primary w-full" : "btn w-full"}
+          aria-disabled={busy || !!visible} onClick={() => { if (!visible) void run(); }}>
           {busy ? "Comprobando…" : preview ? "Traer " + (selected || "selección") : "Traer datos de este navegador"}
         </button>}
     </section>
@@ -180,6 +279,7 @@ export function AccountPanel({
   access, initialMode = "login", email, onEmail, guestDraft, volatile, onResume, onImported, onClose,
 }: AccountPanelProps) {
   const { user } = access;
+  const client = useContext(MethodContext)?.client;
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [error, setError] = useState("");
   const [uncertain, setUncertain] = useState(false);
@@ -196,8 +296,35 @@ export function AccountPanel({
   const passwordInput = useRef<HTMLInputElement>(null);
   const register = mode === "register";
   const [warnDraft, setWarnDraft] = useState(guestDraft);
-  const stay = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => { if (leaving) stay.current?.focus(); }, [leaving]);
+  const signingOut = useRef(false);
+  const [returning, setReturning] = useState(false);
+
+  function stay() {
+    if (signingOut.current) return;
+    if (!user) return onClose();
+    setError("");
+    setReturning(true);
+    setLeaving(false);
+  }
+
+  async function logout() {
+    if (signingOut.current || !isCurrent(access)) return;
+    if (!leaving && (volatile || (client && hasPendingEdit(client)))) {
+      setLeaving(true);
+      return;
+    }
+    signingOut.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await signOut(leaving ? access : undefined);
+    } catch (reason) {
+      if (isCurrent(access)) setError(errorText(reason));
+    } finally {
+      signingOut.current = false;
+      if (isCurrent(access)) setBusy(false);
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -232,12 +359,13 @@ export function AccountPanel({
   }
 
   if (leaving) return (
-    <Modal title="Hay cambios que solo están en esta pantalla. Si sales, se pierden" onClose={onClose}>
+    <Modal title="Hay cambios que solo están en esta pantalla. Si sales, se pierden" onClose={stay}>
       <div className="mt-4 grid gap-2">
-        <button type="button" className="btn" onClick={() => user ? void signOut() : setLeaving(false)}>
-          {user ? "Cerrar sesión igualmente" : "Continuar igualmente"}
+        {error && <p role="alert" ref={errorNotice} className="notice p-3">{error}</p>}
+        <button type="button" aria-disabled={busy} className="btn" onClick={() => user ? void logout() : setLeaving(false)}>
+          {user ? "Salir y perder los cambios" : "Continuar igualmente"}
         </button>
-        <button type="button" ref={stay} data-autofocus className="btn btn-primary" onClick={onClose}>Seguir aquí</button>
+        <button type="button" aria-disabled={busy} data-autofocus className="btn btn-primary" onClick={stay}>Seguir aquí</button>
       </div>
     </Modal>
   );
@@ -250,7 +378,7 @@ export function AccountPanel({
           {user.role === "developer" ? "Propietario" : TIER_LABELS[user.aiQuotaTier]}
         </span>
         <p>Las semanas de tu cuenta se guardan por separado de las de invitado.</p>
-        <button type="button" className="btn" onClick={() => volatile ? setLeaving(true) : void signOut()}>
+        <button type="button" className="btn" data-autofocus={returning || undefined} onClick={logout}>
           <LogOut aria-hidden className="h-4 w-4" /> Cerrar sesión
         </button>
         <ImportPanel access={access} onClose={onClose} onImported={onImported} />

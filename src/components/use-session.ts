@@ -11,6 +11,7 @@ export type Session = {
   status: "loading" | "access" | "error" | "expired" | "outdated" | "guest" | "account";
   user: SessionUser | null;
   generation: number;
+  localCopy?: true;
 };
 const initial: Session = { status: "loading", user: null, generation: 0 };
 let session = initial;
@@ -19,15 +20,23 @@ let verifyingAccount = false;
 let check = 0;
 const listeners = new Set<() => void>();
 export function getSession() { return session; }
-function change(status: Session["status"], user: SessionUser | null = null) {
+// Esta evidencia caduca con el acceso. Ni una recarga ni la identidad del siguiente titular la heredan.
+let checkCopy: (() => boolean) | undefined;
+export function localCopy(access: Session, check?: () => boolean) {
+  if (isCurrent(access) && access.status === "account") checkCopy = check;
+}
+
+function change(status: Session["status"], user: SessionUser | null = null, sameOwner = true) {
+  const saved = sameOwner && (status === "expired" || status === "outdated") && checkCopy?.();
+  checkCopy = undefined;
   check++;
   if (status !== "loading") verifyingAccount = status === "account";
-  session = { status, user, generation: session.generation + 1 };
+  session = { status, user, generation: session.generation + 1, ...(saved && { localCopy: true }) };
   for (const listener of listeners) listener();
 }
 export const isCurrent = (access: Session) => session === access;
-export function invalidateAccess(access: Session, reason: "expired" | "outdated") {
-  if (isCurrent(access) && access.status === "account") change(reason);
+export function invalidateAccess(access: Session, reason: "expired" | "outdated", sameOwner = true) {
+  if (isCurrent(access) && access.status === "account") change(reason, null, sameOwner);
 }
 export function requireCurrent(access: Session) {
   if (!isCurrent(access)) throw new ApiError(409, "El acceso ha cambiado.", { code: "stale" });
@@ -96,7 +105,7 @@ async function request<T>(
       throw new ApiError(409, "Actualiza la página", data);
     }
     if ((!publicPaths.has(path) || path === "/api/auth/me") && (response.status === 401 || data.code === "session_mismatch")) {
-      change("expired");
+      change("expired", null, data.code !== "session_mismatch");
     }
     throw new ApiError(response.status, typeof data.error === "string" ? data.error : "No se pudo completar la operación.", data);
   }
@@ -197,16 +206,20 @@ export function signUp(email: string, password: string, displayName: string, own
   return authenticate("/api/auth/register", body);
 }
 
-export async function signOut() {
+export async function signOut(protectedVisit?: Session) {
   const owner = session.user?.id;
-  if (!owner) return;
-  // Revocar antes del POST. Ni las colas ni un 401 anterior pueden actuar durante la salida.
-  change("loading");
+  if (!owner || (protectedVisit && !isCurrent(protectedVisit))) return;
+  // Con edición volátil, la confirmación mantiene inerte el formulario. Revocar al recibir
+  // el éxito, no antes de saber si el mismo titular necesitará recuperar su edición.
+  if (!protectedVisit) change("loading");
   const access = session;
   try {
     await request(access, "/api/auth/logout", { method: "POST" }, owner);
     if (isCurrent(access)) { change("access"); announce(); }
   } catch {
-    if (isCurrent(access)) change("error");
+    if (!isCurrent(access)) return;
+    if (!protectedVisit) return change("error");
+    await refreshSession();
+    if (isCurrent(access)) throw new ApiError(0, "No se ha podido salir de la cuenta. Puedes volver a intentarlo.");
   }
 }

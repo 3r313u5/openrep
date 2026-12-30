@@ -66,6 +66,18 @@ test("una sesión libre cambia el historial sin depender de un resumen o de la a
   assert.equal(await rows().get("counter", "agenda"), undefined);
 });
 
+test("una reserva local sin acuse no adjudica su cita a la sesión de cuenta que ocupa el mismo ID", async () => {
+  for (const winner of [read(1), { sessionId, rev: 2, state: "voided", data: null } as const]) {
+    const { rows } = store();
+    const hold = { sessionId, occurrenceId: "cita-local", opId: "intento", phase: "pending" } as const;
+    await rows().put("session", hold, sessionId);
+    await rows().put("occurrence", hold, hold.occurrenceId);
+    assert.ok(await observeSession(rows(), winner));
+    assert.equal(await rows().get("consumed", hold.occurrenceId), undefined);
+    assert.deepEqual(await rows().get("occurrence", hold.occurrenceId), hold);
+  }
+});
+
 test("un puntero no acredita series y la recuperación de la misma revisión se publica una vez", async () => {
   const { rows } = store();
   await observeSession(rows(), { sessionId, rev: 1, state: "completed" });

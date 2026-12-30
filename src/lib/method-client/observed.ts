@@ -63,8 +63,13 @@ export async function observeSession(rows: RowsForOwner, p: SessionPointer | Ses
   }
   const hold = await rows.get("session", id);
   const linked = await rows.get("sessionOccurrence", id);
-  const occurrenceId = hold ? hold.occurrenceId ?? null :
-    linked !== undefined ? linked : "data" in p && p.data ? p.data.closure.start.occurrenceId ?? null : undefined;
+  const item = hold?.opId ? await rows.get("operation", hold.opId) : undefined;
+  // En una colisión de sesión la reserva es del intento local. Solo el detalle de
+  // cuenta o un vínculo ya comprobado identifica la cita de la sesión ganadora.
+  const confirmed = hold && (hold.phase === "completed" || hold.phase === "voided" || item?.receipt);
+  const occurrenceId = linked !== undefined ? linked :
+    "data" in p && p.data ? p.data.closure.start.occurrenceId :
+    confirmed ? hold.occurrenceId ?? null : undefined;
   if (occurrenceId !== undefined && linked === undefined) await rows.put("sessionOccurrence", occurrenceId, id);
   if (occurrenceId) {
     const seen = await rows.get("consumed", occurrenceId);
@@ -85,15 +90,12 @@ export async function observeSession(rows: RowsForOwner, p: SessionPointer | Ses
     if (occurrenceId && (await rows.get("occurrence", occurrenceId))?.sessionId === id)
       await rows.put("occurrence", updated, occurrenceId);
   }
-  if (hold?.opId) {
-    const item = await rows.get("operation", hold.opId);
-    if (item?.view.state === "confirmed") {
-      const current = "data" in p && p.rev === known.rev && (p.state === "voided" || !known.deleted)
-        ? p : undefined;
-      if (current || known.deleted || (item.view.current?.rev ?? 0) < known.rev) {
-        const view = { ...item.view, current };
-        await rows.put("operation", { ...item, view }, hold.opId);
-      }
+  if (hold?.opId && item?.view.state === "confirmed") {
+    const current = "data" in p && p.rev === known.rev && (p.state === "voided" || !known.deleted)
+      ? p : undefined;
+    if (current || known.deleted || (item.view.current?.rev ?? 0) < known.rev) {
+      const view = { ...item.view, current };
+      await rows.put("operation", { ...item, view }, hold.opId);
     }
   }
   return true;
