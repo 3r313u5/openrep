@@ -83,7 +83,8 @@ function Row({row}: {row: Entry}) {
     <p>{row.kind === "tested_max" ? "Máximo probado" : "Referencia"} · {dateLabel(row.date)}</p>
     <p>{figuresText(row.figures)} · {modes[row.loadMode]}
       {row.figures.rir !== null && " · RIR " + number(row.figures.rir)}</p>
-    {estimate && <p className={css.muted}>1RM estimado · {number(estimate.valueKg)} kg · {estimate.formula} · {estimate.rulesVersion}</p>}
+    {estimate && <p className={css.muted}>1RM estimado · {number(estimate.valueKg)} kg.
+      Fórmula de Epley con el peso, las repeticiones y el RIR de esta referencia.</p>}
   </div>;
 }
 

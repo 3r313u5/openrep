@@ -78,7 +78,7 @@ function Explanation({data, mode, selected}: {data: VolumeData; mode: Mode; sele
   return <>
     <p>Contamos series equivalentes. Una serie física puede trabajar varios músculos.
       Las aportaciones indirectas son parciales y el reparto es provisional.</p>
-    <p>Cada fecha de inicio cuenta una vez, aunque entrenes varias veces ese día.</p>
+    <p>Las aproximaciones no suman volumen. Cada fecha de inicio cuenta una vez, aunque entrenes varias veces ese día.</p>
     {map && <div>
       <h3>{muscles.find(m => m.id === selected)?.label} · {mode}</h3>
       <Contributions map={map} selected={selected}/>
@@ -203,13 +203,15 @@ export function Volume({data, bindBack, empty, detailed, recover}: Back & {
       performed && incomplete ? <button type="button" onClick={e => recover(e.currentTarget)}>Recuperar</button> :
       missing ? <button type="button" onClick={() => go("Plan")}>Preparar rutina</button> :
       performed && actual && !actual.physicalSets && <div>
-        <p>{empty ? "Aún no hay sesiones guardadas" : "Sin series en estos 7 días"}</p>
+        <p>{empty ? "Aún no hay sesiones guardadas" : "Sin series de trabajo en estos 7 días"}</p>
         {empty && <button type="button" onClick={() => go("Hoy")}>Ir a Hoy</button>}
       </div>}
     <div className={css.scale}>
       <span>0</span><i/><i/><i/><i/><i/><span>{RULES["volume.weeklySets"].value.max}+ series</span>
     </div>
     <p className={css.muted}>El color indica volumen, no recuperación</p>
+    <p className={css.muted}>0 significa que no hay aporte de trabajo. «Sin clasificar» indica que no podemos atribuir
+      el volumen a ese músculo. «Sin datos» indica que falta una referencia para mostrar la cifra.</p>
     {detailed && map && map.twelfths[selected] !== null && <section className={css.panel}>
       <h3>Aporte a {muscles[index].label} · {periodLabel}</h3>
       <p className={css.muted}>Series equivalentes por ejercicio</p>

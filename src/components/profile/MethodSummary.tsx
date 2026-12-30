@@ -29,22 +29,27 @@ async function summary({records, valid, state, seen}: Scope, opId: string) {
   let name = "Sesión libre";
   if (origin.kind === "routine") {
     const version = await records.version(origin.plan);
-    name = version.ok && version.value.data?.plan.planId === origin.plan.planId &&
+    const day = version.ok && version.value.data?.plan.planId === origin.plan.planId &&
       version.value.data.plan.version === origin.plan.version
-      ? version.value.data.days.find(d => d.dayId === origin.dayId)?.name ?? "Rutina" : "Rutina";
+      ? version.value.data.days.find(d => d.dayId === origin.dayId)?.name : undefined;
+    name = day ? "Rutina · " + day : "Rutina";
   }
   return {read, name, count:habit.ok ? habit.value.count : undefined,
-    beginner:profile.ok && profile.value.data?.level === "beginner",
+    level:profile.ok ? profile.value.data?.level : undefined,
     cause:habit.ok && habit.value.rirInvitationOpId === op.opId};
 }
 
-function Detail({read, bindBack, close}: Back & {read: NonNullable<Awaited<ReturnType<typeof summary>>>["read"]; close: () => void}) {
+function Detail({read, advanced, bindBack, close}: Back & {
+  read: NonNullable<Awaited<ReturnType<typeof summary>>>["read"]; advanced: boolean; close: () => void;
+}) {
   useBack(bindBack, close);
   return <section className={css.panel}>
     <Title>Series de la sesión</Title>
     <button type="button" onClick={close}>Volver al resumen</button>
     <ul className={css.list}>
-      {read.data.closure.positions.map(row => <li key={row.positionId}><PositionText position={row}/></li>)}
+      {read.data.closure.positions.map(row => <li key={row.positionId}>
+        <PositionText session={read.data} position={row} advanced={advanced}/>
+      </li>)}
     </ul>
   </section>;
 }
@@ -63,7 +68,7 @@ function Confirmed({operation, onDone, bindBack}: Omit<Props,"opId"> & {operatio
   const data = query.data;
   const {achievements, challenges, practice} = state.preferences;
   const milestone = !!(data?.cause && data.read.rev === 1 && operation.milestone && achievements && initial.achievements);
-  const invite = milestone && operation.inviteRir && data?.beginner && challenges &&
+  const invite = milestone && operation.inviteRir && data?.level === "beginner" && challenges &&
     initial.challenges && !initial.practice && !practice && state.writable;
 
   function close(active = false) {
@@ -90,11 +95,12 @@ function Confirmed({operation, onDone, bindBack}: Omit<Props,"opId"> & {operatio
   const {read, name, count} = data;
   if (step === "card") return <Card read={read} name={name} count={count} selected={fields}
     set={selectFields} close={() => close()} bindBack={bindBack}/>;
-  if (step === "detail") return <Detail read={read} close={() => close()} bindBack={bindBack}/>;
+  if (step === "detail") return <Detail read={read} advanced={data.level === "advanced"} close={() => close()} bindBack={bindBack}/>;
   return <section className={css.panel} ref={buttons}>
-    <h2 tabIndex={-1}>{state.guest ? "Sesión guardada en este navegador" : "Sesión guardada"} · {name}</h2>
+    <h2 tabIndex={-1}>{state.guest ? "Sesión guardada en este navegador" : "Sesión guardada"}</h2>
+    <p>{name}</p>
     <Totals session={read.data}/>
-    {milestone && <h3>Día {RULES["rir.invitation"].value.day} de entreno</h3>}
+    {milestone && <h3>Llevas {RULES["rir.invitation"].value.day} días de entreno</h3>}
     {activated && practice ? <p tabIndex={-1} data-return="practice">Práctica activada</p> : invite && <>
       <p>¿Cuántas repeticiones más podrías haber hecho? Aprende a estimarlo. Es opcional y no cambia tu nivel</p>
       <button type="button" data-return="practice" onClick={() => open("practice")}>Ver el reto</button>

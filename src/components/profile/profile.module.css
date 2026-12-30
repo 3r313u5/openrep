@@ -79,6 +79,8 @@
 }
 .stack button.danger { color: var(--danger); border-color: currentColor; }
 .stack button[aria-disabled=true] { cursor: progress; }
+.stack button.clearRir { margin-top: .6rem; }
+.stack button.clearRir[aria-disabled=true] { cursor: default; border-style: dashed; color: var(--fg-soft); }
 .stack :focus-visible, .root h2:focus, .sheet h2:focus {
   outline: 3px solid var(--focus-ring);
   outline-offset: 3px;

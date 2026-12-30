@@ -122,8 +122,8 @@ function Profile({settings, bindBack}: Props) {
       section && <section className={css.stack}>
         <Title>{section}</Title>
         <button type="button" onClick={close}>Volver al perfil</button>
-        {section === "Historial" && <History bindBack={bindBack}/>}
-        {section === "Ejercicios" && <History bindBack={bindBack} timeline/>}
+        {section === "Historial" && <History bindBack={bindBack} advanced={level === "advanced"}/>}
+        {section === "Ejercicios" && <History bindBack={bindBack} advanced={level === "advanced"} timeline/>}
         {section === "Medidas" && <Records measure bindBack={bindBack}/>}
         {section === "Referencias" && <Records measure={false} bindBack={bindBack}/>}
         {section === "Revisar mi rutina" && <Review schedule={volume.schedule}/>}

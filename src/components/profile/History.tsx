@@ -5,7 +5,7 @@ import type { SessionRead, StrengthReference, VariantId } from "@/lib/method/con
 import { estimateReference, exerciseHistory, sessionTotals, type ExerciseHistory } from "@/lib/method/metrics";
 import { exerciseById } from "@/lib/training-exercises";
 import { weekFromInput } from "@/lib/training-model";
-import { collect, dateLabel, figuresText, first, modes, number, pageAt, totalText, type Position } from "./readings";
+import { breakdown, collect, dateLabel, figuresText, first, modes, number, pageAt, positionName, totalText, type Position } from "./readings";
 import { Pager, Reading, Status, useRead, useReadingFocus, type Back, type Scope } from "./controls";
 import { VariantField, invalid } from "./Fields";
 import { Series, SessionDetails } from "./SessionDetails";
@@ -15,8 +15,8 @@ import css from "./profile.module.css";
 type Location = { sessionId: string; positionId?: string };
 type Open = (row: Location, button: HTMLButtonElement, recover?: true) => void;
 
-function Trend({group, open, offset, set}: {
-  group: ExerciseHistory; open: Open; offset: number; set: (offset: number) => void;
+function Trend({group, sessions, open, offset, set}: {
+  group: ExerciseHistory; sessions: readonly SessionRead[]; open: Open; offset: number; set: (offset: number) => void;
 }) {
   const {lastMark, bestEstimate, testedMax, references, series} = group;
   const from = bestEstimate?.from;
@@ -34,23 +34,29 @@ function Trend({group, open, offset, set}: {
     {bestEstimate && origin && <div>
       <p className={css.value}>1RM estimado · {number(bestEstimate.valueKg)} kg</p>
       <p className={css.muted}>Mejor estimación · {dateLabel(origin.date)} · {"done" in origin ? "Serie" : "Referencia"}
-        {" · "}{figuresText("done" in origin ? origin.done : origin.figures)} · {bestEstimate.formula} · {bestEstimate.rulesVersion}</p>
+        {" · "}{figuresText("done" in origin ? origin.done : origin.figures)}</p>
+      <p className={css.muted}>Fórmula de Epley con el peso, las repeticiones y el RIR indicado.</p>
     </div>}
     <ol className={css.list}>
       {timeline.slice(start, start + 10).map(({date,key,row,ref}) => {
         const data = row ? row.done : ref.figures;
         const estimate = row ? row.estimate : estimateReference(ref);
+        const session = row && sessions.find(s => s.sessionId === row.sessionId)?.data;
+        const position = session?.closure.positions.find(p => p.positionId === row?.positionId);
+        const label = session && position ? positionName(session, position) : "Serie";
+        const action = "Ver " + label.toLowerCase() + " del " + dateLabel(date, false);
         return <li key={key} className={css.stack}>
           <div>
-            <p>{dateLabel(date)} · {row ? (row.done.rev > 1 ? "Corregida" : "Serie") :
+            <p>{dateLabel(date)} · {row ? label + (row.done.rev > 1 ? " · Corregida" : "") :
               ref.kind === "recent_set" ? "Referencia" : "Máximo probado"}</p>
-            <p>{figuresText(data)}{data.rir !== null && " · RIR " + number(data.rir)}
-              {row?.done.rirSource === "bulk_target" && " · objetivo confirmado"}
-              {row?.done.rirSource === "legacy" && " · sin verificar"}</p>
-            {estimate && <p className={css.muted}>1RM estimado · {number(estimate.valueKg)} kg · {estimate.formula} · {estimate.rulesVersion}</p>}
+            <p>{figuresText(data)}{data.rir !== null && (row?.done.rirSource === "bulk_target"
+              ? " · Objetivo RIR " + number(data.rir) + " · confirmado en bloque"
+              : " · RIR " + number(data.rir) + (row?.done.rirSource === "legacy" ? " sin verificar" : ""))}</p>
+            {estimate && <p className={css.muted}>1RM estimado · {number(estimate.valueKg)} kg</p>}
           </div>
-          {row && <button type="button" onClick={e => open(row,e.currentTarget)}>
-            Ver serie del {dateLabel(date, false)}
+          {row && <button type="button" onClick={e => open(row,e.currentTarget)}
+            aria-label={action + " de " + exerciseById(group.variant)?.name}>
+            {action}
           </button>}
         </li>;
       })}
@@ -74,8 +80,7 @@ function ListRow({read, open, firstMissing}: {read: SessionRead; open: Open; fir
   return <li className={css.stack}>
     <div>
       <h3>{kind} · {dateLabel(start.habitDate)}</h3>
-      <p><Series positions={positions} totals={t}/></p>
-      {t.compliance && t.extras > 0 && <p>{t.extras} extra</p>}
+      <p><Series lines={breakdown(read.data, t).lines}/></p>
       {totalText(t) && <p>{totalText(t)}</p>}
       {!t.compliance && <p>Sin plan previsto</p>}
       {positions.some(p => p.done && p.done.rev > 1) && <p className={css.muted}>Con correcciones</p>}
@@ -89,7 +94,7 @@ function ListRow({read, open, firstMissing}: {read: SessionRead; open: Open; fir
 }
 
 type Filter = {from?: string; to?: string; variantId?: VariantId};
-export function History({bindBack, timeline = false}: Back & {timeline?: boolean}) {
+export function History({bindBack, timeline = false, advanced}: Back & {timeline?: boolean; advanced?: boolean}) {
   const {client, go} = useMethod();
   const [filter, setFilter] = useState<Filter>({});
   const [expanded, expand] = useState(false);
@@ -245,7 +250,7 @@ export function History({bindBack, timeline = false}: Back & {timeline?: boolean
             <p className={css.muted}>Marcas de las sesiones de esta página y referencias del periodo, por unidad y modo de carga.</p>
             {data.groups.map(group => {
               const key = group.unit + group.loadMode;
-              return <Trend key={key} group={group} open={open} offset={offsets[key] ?? 0}
+              return <Trend key={key} group={group} sessions={data.rows} open={open} offset={offsets[key] ?? 0}
                 set={index => setOffsets({...offsets, [key]:index})}/>;
             })}
           </>}
@@ -261,7 +266,7 @@ export function History({bindBack, timeline = false}: Back & {timeline?: boolean
         <Pager page={data.page} move={next => {setNotice(""); setOffsets({}); move(next); title.current?.focus();}}/>
       </div>)}
     </div>
-    {selected && <SessionDetails {...selected} lookup={lookup} recoveryRef={recovery} bindBack={bindBack}
+    {selected && <SessionDetails {...selected} lookup={lookup} recoveryRef={recovery} bindBack={bindBack} advanced={advanced}
       back={text => {recovery.current = undefined; setNotice(text ?? ""); select(undefined);}}/>}
   </>;
 }
