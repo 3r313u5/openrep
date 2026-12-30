@@ -4,7 +4,7 @@ import type { Interview, PlanDay, PlanSlot } from "../../lib/method/contracts.ts
 import { acceptDraft, blankDay, copyDay, editDay, editSlot, manualPlan } from "../../lib/method/plan.ts";
 import { applyPlanReview, buildPlanReview } from "../../lib/method/review.ts";
 import type { CurrentPlan } from "../../lib/method-client/types.ts";
-import { asDraft, budgetText, groups, homeAgenda, moveBlock, priorSteps, restrictions, sameData, validAgenda } from "./model.ts";
+import { asDraft, budgetText, changeIntent, groups, homeAgenda, moveBlock, priorSteps, restrictions, sameData, validAgenda } from "./model.ts";
 
 const time = { declaredMinutes: 60, changingRoomMinutes: 15 };
 const at = "2027-01-01T10:00:00Z";
@@ -54,6 +54,11 @@ test("Revisión · solo el tiempo elegido cambia, incluso con las decisiones en 
   const review = buildPlanReview(base, edited, 4, "prop");
   const changes = Object.values(review.changes);
   assert.equal(changes.length, 3);
+  const movements = changes.filter(c => c.kind === "slots");
+  assert.ok(movements.every(c => c.reasons.includes("selection.priorities")));
+  assert.deepEqual(new Set(movements.map(c => changeIntent({ ...c, summary: "Mismo rótulo" }))), new Set([
+    "cambiar Remo con barra por Remo en polea baja", "añadir 1 serie de Curl de bíceps con barra",
+  ]));
   const decisions = changes.reverse().map(change => ({ changeId: change.changeId,
     decision: change.kind === "time" ? "accepted" as const : "rejected" as const }));
   const choice = { proposalId: "prop", base: base.plan, decisions };

@@ -7,6 +7,7 @@ import { INTERVIEW_STEPS } from "../../lib/method/contracts.ts";
 import { answered, nextStep, reorderSlots, usefulMinutes } from "../../lib/method/plan.ts";
 import { validateCurrentPlanRead, validateSessionRead } from "../../lib/method/validation.ts";
 import { RULES } from "../../lib/method/rules.ts";
+import type { PlanChange } from "../../lib/method/review.ts";
 import { exerciseById } from "../../lib/training-exercises.ts";
 
 // P4 distingue titular y plan. Antes de la primera aceptación aún no hay puntero ni índice de borradores.
@@ -92,6 +93,26 @@ export function sameOccurrence(a: Occurrence, b: Occurrence) {
 }
 
 export const exerciseName = (id: PlanSlot["variant"]) => exerciseById(id)!.name;
+
+// La petición describe el cambio elegido. Las reglas generales no acreditan una causa personal.
+export function changeIntent(change: PlanChange) {
+  switch (change.kind) {
+    case "time": return "reservar " + budgetText(change.after);
+    case "name": return "cambiar el nombre de «" + change.before + "» a «" + change.after + "»";
+    case "order": return change.dayId === null ? "cambiar el orden de los días" : "cambiar el orden de las series";
+    case "day": return change.after ? "añadir el día «" + change.after.name + "»" : "retirar el día «" + change.before!.name + "»";
+    case "slots": {
+      const [old] = change.before;
+      const [next] = change.after;
+      const series = (slots: PlanSlot[]) => slots.length + (slots.length === 1 ? " serie de " : " series de ") +
+        exerciseName(slots[0].variant);
+      if (!old) return "añadir " + series(change.after);
+      if (!next) return "quitar " + series(change.before);
+      if (old.variant === next.variant) return "ajustar la serie " + old.ordinal + " de " + exerciseName(old.variant);
+      return "cambiar " + exerciseName(old.variant) + " por " + exerciseName(next.variant);
+    }
+  }
+}
 
 export function groups(day: PlanDay) {
   const blocks: PlanSlot[][] = [];

@@ -7,11 +7,13 @@ import type { Occurrence, SessionStart } from "@/lib/method/contracts";
 import { habitDateAt } from "@/lib/method/validation";
 import { reviewClosure } from "@/lib/method/session";
 import { dayTiming } from "@/lib/method/time";
-import { homeAgenda, completed, formatDate, validAgenda } from "./model";
+import { homeAgenda, completed, exerciseName, formatDate, groups, validAgenda } from "./model";
+import { slotText } from "./Exercises";
+import { routineGoal } from "./Preview";
 import { BlockActions } from "./BlockActions";
 import { begin } from "./start";
 import { AccessNotice, Action, Problem, Sheet, useBack, useTask, type BindBack } from "./ui";
-import { Timing } from "./Timing";
+import { TimeSummary, Timing } from "./Timing";
 import s from "./Method.module.css";
 
 type HomeProps = {
@@ -126,13 +128,19 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
   if (!enabled) return <AccessNotice />;
   const agenda = data && homeAgenda(data.plan, data.today);
   const available = agenda?.available ?? [];
+  const incomplete = agenda?.entries.filter(row => row.status === "Por recuperar") ?? [];
   const today = agenda?.due;
+  const plan = data?.plan.data;
   const next = active || pending.length || summaries.length ? available[0] : agenda?.next;
   const hasSummary = !!summaries.length;
   const separate = pending.every(op => op.frozen && op.resourceId === op.frozen.start.sessionId);
   const mainPending = !active && !other && pending[0];
   const mainSummary = !active && !other && !pending.length && hasSummary;
   const idle = !active && !pending.length && !hasSummary && !other;
+  const showDay = idle && today && plan && !outdated;
+  const duration = showDay && dayTiming(today.day, plan.timeBudget ?? null);
+  const first = showDay && groups(today.day).flat().find(slot => slot.kind === "work");
+  const goal = showDay && routineGoal(plan);
   const canStart = writable && !active && separate && data && !issue;
 
   function start(occurrence?: Occurrence) {
@@ -230,16 +238,28 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
           setData(undefined); setIssue(""); setReload(n => n + 1);
         }}>Volver a leer</Action></div>}
       {!writable && <p>Solo consulta. Ahora no se pueden guardar cambios.</p>}
+      {duration && <div className={s.group}>
+        {(goal || today.flexible) && <p>{goal} {today.flexible && <>Fecha sugerida · {formatDate(today.occurrence.date)}. Puedes entrenar otro día. </>}
+          {agenda?.repeat && "Día repetible sin objetivo semanal."}</p>}
+        <TimeSummary values={[duration]} budget={plan.timeBudget}/>
+        {duration.fit === "over" && <p className={s.alert}>Supera el tiempo disponible.</p>}
+        {first && <div><strong>{exerciseName(first.variant)}</strong><p>{slotText(first)}</p></div>}
+      </div>}
+      {active ? <Action primary onClick={() => {
+        if (client.current() && client.getSnapshot().active?.draft.start.sessionId === active.draft.start.sessionId) go("Sesión");
+      }}>Reanudar sesión</Action> : idle && canStart && (today ?
+        <Action primary waiting={outdated ? "Consultando…" : busy === today.occurrence.occurrenceId && "Empezando…"}
+          onClick={() => start(today.occurrence)}>{agenda?.repeat ? "Repetir rutina" : "Empezar sesión"}</Action> :
+        !data.plan.data && <Action primary onClick={() => go("Plan", "plan-entrevista")}>Preparar mi rutina</Action>)}
       {active && data && canDiscard(active, data.at) && writable &&
         <Action className={s.danger} onClick={() => setDiscard(active)}>Descartar</Action>}
-      {idle && today && !outdated && <>
-        {today.flexible && <p>Fecha sugerida · {formatDate(today.occurrence.date)}. Puedes entrenar otro día.</p>}
-        {agenda?.repeat && <p>Una ejecución propuesta. Sin objetivo semanal fijado.</p>}
-        <Timing value={dayTiming(today.day, data!.plan.data!.timeBudget ?? null)} />
-      </>}
-      {!other && !outdated && agenda?.entries.filter(row => row.status === "Por recuperar").map(row =>
-        <p key={row.occurrence.occurrenceId} className={s.alert}>{row.day.name} · {formatDate(row.occurrence.date)} ·
-          Registro incompleto. Hay que recuperar esta sesión.</p>)}
+      {duration && <Timing value={duration} budget={plan.timeBudget} detailOnly/>}
+      {!other && !outdated && incomplete.length > 0 && <section className={s.group} aria-label="Registros incompletos">
+        {incomplete.map(row =>
+          <p key={row.occurrence.occurrenceId} className={s.alert}>{row.day.name} · {formatDate(row.occurrence.date)} ·
+            Registro incompleto. Hay que recuperar esta sesión.</p>)}
+        <Action onClick={() => go("Perfil", "perfil-historial")}>Ver historial</Action>
+      </section>}
       {!outdated && !other && next && <div className={s.panel}><p className={s.muted}>Próxima cita · {formatDate(next.occurrence.date)}</p>
         <strong>{next.day.name}</strong>{next.flexible && <p>Fecha sugerida</p>}</div>}
       {!other && pending.slice(0, limit).map(op => {
@@ -283,12 +303,6 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
         {available.length > limit && <Action onClick={() => setLimit(limit + 4)}>Ver más citas</Action>}
         {free}<Action onClick={back}>Atrás</Action></>}
       {messageNode}
-      {active ? <Action primary onClick={() => {
-        if (client.current() && client.getSnapshot().active?.draft.start.sessionId === active.draft.start.sessionId) go("Sesión");
-      }}>Reanudar sesión</Action> : idle && canStart && (today ?
-        <Action primary waiting={outdated ? "Consultando…" : busy === today.occurrence.occurrenceId && "Empezando…"}
-          onClick={() => start(today.occurrence)}>{agenda?.repeat ? "Repetir rutina" : "Empezar sesión"}</Action> :
-        !data.plan.data && <Action primary onClick={() => go("Plan", "plan-entrevista")}>Preparar mi rutina</Action>)}
     </div>
     {discard && active && discard.rev === active.rev && <Sheet title="Descartar sesión" bindBack={bindBack}
       close={() => { cancel(); setDiscard(undefined); }}>
