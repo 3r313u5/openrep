@@ -230,7 +230,7 @@ export function Editor({ draft, advanced, answers, update, save, preview, back, 
         } else setModal({ rows: [] });
       }}>Añadir ejercicio</Action>
       {advanced && day.slots.length > 1 && <Action onClick={() => setModal("group")}>Agrupar series</Action>}
-      {day.slots.length > 0 && <Timing value={dayTiming(day, draft.timeBudget ?? null, timing)}/>}
+      {day.slots.length > 0 && <Timing value={dayTiming(day, draft.timeBudget ?? null, timing)} budget={draft.timeBudget}/>}
     </>}
     <PersonalPace timing={timing} update={setTiming}/>
     {notice}

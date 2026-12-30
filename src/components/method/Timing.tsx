@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { TimeBudget } from "@/lib/method/contracts";
 import { dayTiming, type PersonalTiming, usefulMinutes } from "@/lib/method/time";
 import { validBudget } from "@/lib/method/validation";
+import { budgetText } from "./model";
 import { Action, focusField, numberOf } from "./ui";
 import s from "./Method.module.css";
 
@@ -15,26 +16,45 @@ const timingLabels = {
 type Pace = keyof PersonalTiming;
 const fields = Object.keys(timingLabels) as Pace[];
 
-function span(seconds: number) {
+export function durationText(seconds: number) {
+  if (seconds < 60) return seconds + " s";
   const rest = seconds % 60;
   return Math.floor(seconds / 60) + " min" + (rest ? " " + rest + " s" : "");
 }
 
-export function Timing({ value: v }: { value: ReturnType<typeof dayTiming> }) {
+type Duration = ReturnType<typeof dayTiming>;
+
+export function TimeSummary({ values, budget }: { values: Duration[]; budget?: TimeBudget | null }) {
+  const [first] = values;
+  if (!first) return null;
+  const available = first.usefulMinutes;
+  const unknown = values.some(v => v.missing.length);
+  const estimate = values.length === 1 && first.estimatedSec;
+  return <div className={s.group}>
+    <p className={s.accent}>{available === null ? budgetText(budget) : available + " min disponibles"}
+      {unknown ? " · Falta conocer tu ritmo" : estimate ? " · Duración orientativa de " + durationText(estimate) : null}</p>
+    {values.every(v => v.fit === "fits") && <p>Encaja con los tiempos que has indicado.</p>}
+  </div>;
+}
+
+export function Timing({ value: v, budget, detailOnly }: {
+  value: Duration; budget?: TimeBudget | null; detailOnly?: boolean;
+}) {
   function part(key: Pace) {
     const known = v.parts[key === "openRestSec" ? "restSec" : key];
-    if (!v.missing.includes(key)) return span(known);
-    return known ? span(known) + " conocidos, falta una parte" : "Por estimar";
+    if (!v.missing.includes(key)) return known ? durationText(known) : "Sin tiempo añadido";
+    return known ? durationText(known) + " conocidos, falta una parte" : "Por estimar";
   }
   return <div className={s.group}>
-    <strong>{v.estimatedSec === null ? "Mínimo conocido" : "Duración orientativa"} · {span(v.minimumSec)}</strong>
-    {v.fit === "over" && <p className={s.alert}>Supera el tiempo disponible.</p>}
-    {v.missing.length > 0 && <p className={s.muted}>Falta estimar {v.missing.map(key =>
-      timingLabels[key].toLocaleLowerCase("es")).join(", ")}.</p>}
-    {v.fit === "unknown" && <p>{v.maxMarginSec === null ? "Falta concretar el tiempo útil." :
-      "Margen máximo pendiente de repartir · " + span(v.maxMarginSec)}</p>}
-    {v.fit === "fits" && <p>Encaja con los tiempos que has indicado.</p>}
+    {!detailOnly && <TimeSummary values={[v]} budget={budget}/>}
+    {!detailOnly && v.fit === "over" && <p className={s.alert}>Supera el tiempo disponible.</p>}
     <details><summary>Desglose del tiempo</summary>
+      {budget && <p>{budgetText(budget)}</p>}
+      {v.minimumSec > 0 && <strong>{v.estimatedSec === null ? "Mínimo conocido" : "Duración orientativa"} · {durationText(v.minimumSec)}</strong>}
+      {v.missing.length > 0 && <p className={s.muted}>Falta estimar {v.missing.map(key =>
+        timingLabels[key].toLocaleLowerCase("es")).join(", ")}.</p>}
+      {v.fit === "unknown" && v.maxMarginSec !== null &&
+        <p>Margen máximo pendiente de repartir · {durationText(v.maxMarginSec)}</p>}
       <p>Calentamiento · {part("warmupSec")}<br/>Aproximaciones · {part("warmupSetSec")}<br/>
         Trabajo · {part("workSetSec")}<br/>Cambios · {part("stationChangeSec")}<br/>
         Descansos · {part("openRestSec")}</p>

@@ -7,7 +7,7 @@ import { normalizePlanSchedule, scheduleConflict } from "@/lib/method/agenda";
 import { BlockActions } from "./BlockActions";
 import { answered, blankDay, editDay, manualPlan, nextStep, planRestrictions, recommendPlan,
   type PersonalTiming, type Recommendation } from "@/lib/method/plan";
-import { accept, comparisonFor, decide, loadDocuments, persist, prepareProfile, propose, saveAnswers,
+import { accept, ActivationFailure, comparisonFor, decide, loadDocuments, persist, prepareProfile, propose, saveAnswers,
   type Documents } from "./documents";
 import { agenda, asDraft, firstPlan, formatDate, priorSteps, restrictions, sameData, stepNames, validAgenda } from "./model";
 import { Question } from "./Interview";
@@ -58,7 +58,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
   const [shorter, setShorter] = useState(false);
   const [timing, setTiming] = useState<PersonalTiming>({});
   const [message, setMessage] = useState("");
-  const [problem, setProblem] = useState("");
+  const [problem, setProblem] = useState<Problem>();
   const returnTo = useRef<"plan" | "review" | null>(null);
   const [reload, setReload] = useState(0);
   const [fromEditor, setFromEditor] = useState(false);
@@ -74,7 +74,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
     setPage(next);
     setBlockOpen(false);
     setReplacing(undefined);
-    setProblem("");
+    setProblem(undefined);
     setMessage(notice);
   }
   useLayoutEffect(() => {
@@ -89,7 +89,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
       visit("conflict", e.message === "Tu rutina ha cambiado desde esta propuesta" ? "" : e.message);
     } else {
       setMessage("");
-      setProblem(e.message);
+      setProblem(e);
     }
   }
 
@@ -136,7 +136,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
       v.check();
       const session = value.interview.data ?? empty;
       setDocs(value);
-      setProblem("");
+      setProblem(undefined);
       setInterview(session);
       const restorePage = returnTo.current;
       returnTo.current = null;
@@ -173,7 +173,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
       } else {
         setDocs({ ...docs, current, agendaRevision: v.revision() });
       }
-    }, error => setProblem(error.message));
+    }, setProblem);
   });
   useEffect(() => {
     if (enabled && page === "plan" && outdated && !problem && !busy) reloadAgenda();
@@ -203,7 +203,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
   if (!enabled) return <AccessNotice />;
   const anchor = target === "plan-entrevista" || target === "plan-manual" || target === "plan-revision" ? target : undefined;
   if (!docs) return <section id={anchor} tabIndex={-1} className={s.surface}>
-    {problem ? <><p role="status">{problem}</p>
+    {problem ? <><p role="status">{problem.message}</p>
       <Action onClick={() => setReload(n => n + 1)}>Volver a leer</Action></> : <p>Consultando tu rutina…</p>}
   </section>;
   const source = docs;
@@ -227,7 +227,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
 
   function proceed(value: Interview, action: "manual" | "previous" | "next") {
     if (action === "previous") return previous(value);
-    setProblem("");
+    setProblem(undefined);
     void run(action, async v => {
       let updated = await saveAnswers(v, source, value);
       v.check();
@@ -264,7 +264,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
       return;
     }
     setReplacing(undefined);
-    setProblem("");
+    setProblem(undefined);
     setMessage("");
     const shown = displayed;
     void run(use ? "use" : "save", async v => {
@@ -287,6 +287,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
   }
   function useWhole() {
     if (!comparison) return;
+    setProblem(undefined);
     void run("whole", async v => {
       const result = await accept(v, source, comparison.draft, timing);
       v.check();
@@ -299,7 +300,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
 
   function apply() {
     if (!comparison) return;
-    setProblem("");
+    setProblem(undefined);
     const shown = comparison;
     if (!shown.proposalRev) {
       void run("compare", async v => {
@@ -332,6 +333,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
   }
 
   function updateTiming(value: PersonalTiming) {
+    if (problem instanceof ActivationFailure) setProblem(undefined);
     setTiming(value);
     if (rec) {
       const proposed = recommend(source, value);
@@ -342,9 +344,12 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
     setMessage("Estimación actualizada.");
   }
 
+  const activationFailed = state.guest && problem instanceof ActivationFailure;
   const notice = <>
     <p className={s.status} role="status">{message}</p>
-    {problem && <div className={s.alert}><p role="alert">{problem} Si sales ahora, podrías perder los cambios sin guardar.</p>
+    {problem && !activationFailed && <div className={s.alert}><p role="alert">{problem.message}
+      {(page === "question" || (displayed && !sameData(source.drafts.get(displayed.planId)?.data, displayed))) &&
+        " Si sales ahora, podrías perder los cambios sin guardar."}</p>
       <Action onClick={() => setReload(n => n + 1)}>Volver a leer</Action></div>}
   </>;
   return <section id={anchor} tabIndex={-1} className={s.surface} ref={root}>
@@ -375,12 +380,12 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
             {formatDate(next.occurrence.date)}</p> : <p>No quedan citas disponibles en esta tanda.</p>}
           {!outdated && entries.filter(row => row.status && row.status !== "Sesión guardada" && row.status !== "Anulada")
             .map(row => <p key={row.occurrence.occurrenceId}>{row.day.name} · {formatDate(row.occurrence.date)} · {row.status}</p>)}
-          <Contents plan={current} timing={timing}/>
+          <Contents plan={current} timing={timing}
+            action={<Action primary={!state.active} onClick={() => go("Hoy")}>Volver a Hoy</Action>}/>
           {writable && <div className={s.row}>
             <Action aria-disabled={outdated} onClick={() => edit(savedDraft(source, current.plan.planId) ?? asDraft(current))}>Editar</Action>
             <Action aria-disabled={outdated} onClick={() => showReview(source)}>Revisar rutina</Action>
           </div>}
-          <Action primary={!state.active} onClick={() => go("Hoy")}>Volver a Hoy</Action>
         </> : <>
           {!hasChanges && <h2 tabIndex={-1}>Aún no tienes rutina</h2>}
           {writable && <Action onClick={() => edit(manual(source))}>Crear la mía</Action>}
@@ -421,8 +426,8 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
         if (choice === "answers") visit("answers");
         if (choice === "back") back();
       }} timing={timing} setTiming={updateTiming} busy={busy} shorter={shorter}
-        recommendation={rec} references={source.references} issues={issues}/>}
-      {page === "review" && current && <Review comparison={comparison} change={selected => {
+        activationFailed={activationFailed} recommendation={rec} references={source.references} issues={issues}/>}
+      {page === "review" && current && <Review comparison={comparison} timing={timing} activationFailed={activationFailed} change={selected => {
         if (!writing && comparison) setComparison({ ...comparison, selected });
       }} apply={apply} useWhole={useWhole} busy={busy} back={back} edit={() => edit(comparison?.draft ?? asDraft(current))}/>}
       {page === "conflict" && <>

@@ -1,10 +1,11 @@
 import type { PlanDay, PlanDraft, PlanSlot, PlanVersion } from "@/lib/method/contracts";
 import type { PlanChange, PlanReview } from "@/lib/method/review";
+import type { PersonalTiming } from "@/lib/method/time";
 import { normalizePlanSchedule, scheduleConflict } from "@/lib/method/agenda";
 import { reviewReasons } from "@/lib/method/progression";
-import { budgetText, exerciseName } from "./model";
+import { budgetText, changeIntent, exerciseName } from "./model";
 import { slotText } from "./Exercises";
-import { Contents, Reasons } from "./Preview";
+import { Activate, Contents, Reasons } from "./Preview";
 import { Action } from "./ui";
 import s from "./Method.module.css";
 
@@ -47,16 +48,21 @@ type Props = {
   change: (ids: string[]) => void;
   apply: () => void;
   useWhole: () => void;
+  activationFailed: boolean;
+  timing: PersonalTiming;
   edit: () => void;
   back: () => void;
   busy: string;
 };
 
-export function Review({ comparison, change, apply, useWhole, edit, back, busy }: Props) {
+export function Review({ comparison, change, apply, useWhole, activationFailed, timing, edit, back, busy }: Props) {
   const values = comparison ? Object.values(comparison.review.changes) : [];
   const selected = comparison?.selected ?? [];
   const deciding = !!comparison?.proposalRev;
   const count = selected.length;
+  const contextual = (row: PlanChange) => comparison?.requested.includes(row.changeId) ||
+    row.reasons.includes("selection.priorities");
+  const criteria = [...new Set(values.filter(contextual).flatMap(row => row.reasons))];
   const unmet = values.flatMap(row => selected.includes(row.changeId)
     ? row.dependsOn.filter(id => !selected.includes(id)) : []);
   const candidate = comparison && normalizePlanSchedule(comparison.draft, comparison.base);
@@ -74,9 +80,8 @@ export function Review({ comparison, change, apply, useWhole, edit, back, busy }
       <h3>Cambio de calendario</h3>
       <p>Para cambiar la frecuencia o los días, acepta la rutina completa.
         {!!values.length && " Si eliges solo algunos cambios, conservarás el calendario vigente."}</p>
-      <Contents plan={candidate}/>
-      {conflict ? <p className={s.alert}>{conflict} Corrige el día.</p> :
-        <Action primary={!values.length} waiting={busy === "whole" && "Comprobando…"} onClick={useWhole}>Usar esta rutina</Action>}
+      <Contents plan={candidate} timing={timing} action={conflict ? <p className={s.alert}>{conflict} Corrige el día.</p> :
+        <Activate primary={!values.length} failed={activationFailed} waiting={busy === "whole"} onClick={useWhole}/>}/>
     </div>}
     {comparison && values.length > 0 && <>
       <p>{deciding ? "Elige qué aplicar. El resto de la rutina seguirá igual." :
@@ -94,12 +99,18 @@ export function Review({ comparison, change, apply, useWhole, edit, back, busy }
             <div className={s.group}><strong>Antes</strong>
               <div>{description(row, "before", comparison.base.days)}</div>
               <strong>Después</strong><div>{description(row, "after", comparison.draft.days)}</div>
-              <strong>Motivo</strong><Reasons keys={row.reasons}/></div>
+              <strong>Motivo</strong>{contextual(row) ?
+                <p>{comparison.requested.includes(changeId) ? "Has pedido " : "El borrador propone "}{changeIntent(row)}.</p> :
+                <Reasons keys={row.reasons}/>}</div>
           </>}
           {!!dependsOn.length && <p>Requiere {dependsOn.map(id =>
             comparison.review.changes[id].summary).join(", ")}.</p>}
         </section>;
       })}
+      {deciding && criteria.length > 0 && <details>
+        <summary>Criterios generales del método</summary>
+        <Reasons keys={criteria}/>
+      </details>}
       {unmet.length > 0 && deciding && <p className={s.alert}>Revisa también {Array.from(new Set(unmet)).map(id =>
         comparison.review.changes[id].summary).join(", ")}.</p>}
     </>}

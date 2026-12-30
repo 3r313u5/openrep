@@ -16,8 +16,9 @@ export function slotText(slot: PlanSlot) {
   const { weightKg, rir, restSec, seconds, reps } = slot.target;
   const weight = weightKg === null ? "" : decimal(weightKg) + " kg" +
     (slot.loadMode === "per_side" ? " por lado" : slot.loadMode === "unknown" ? " sin convención" : "") + " × ";
+  const repetitions = reps === null ? "Repeticiones libres" : reps === 1 ? "1 rep" : reps + " reps";
   return (slot.kind === "warmup" ? "Aproximación · " : "") +
-    (slot.unit === "seconds" ? seconds + " s" : weight + (reps ?? "Repeticiones libres")) +
+    (slot.unit === "seconds" ? seconds + " s" : weight + repetitions) +
     (rir !== null ? " · RIR objetivo " + decimal(rir) : "") +
     (restSec === null ? " · Descanso abierto" : " · Descanso " + restSec + " s");
 }

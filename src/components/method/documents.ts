@@ -118,14 +118,24 @@ function checkContent(docs: Documents, draft: PlanDraft, timing: PersonalTiming)
   }
 }
 
+// Solo identifica el fallo de la orden, nunca el guardado previo ni la lectura posterior.
+export class ActivationFailure extends Problem {}
+
 export async function accept(v: Visit, docs: Documents, draft: PlanDraft, timing: PersonalTiming, renew?: true) {
   if (renew && !draft.baseVersion) throw changed();
   checkContent(docs, draft, timing);
   const saved = await verifyBase(v, docs, draft);
   v.check(true);
   if (!sameData(saved.data, draft) || !saved.rev) throw changed();
-  await v.save(() => v.records.accept(draft.planId, { action: "accept", baseVersion: draft.baseVersion,
-    draftRev: saved.rev, ...(renew ? { renewBlock: true } : {}) }, docs.current.rev));
+  try {
+    await v.save(() => v.records.accept(draft.planId, { action: "accept", baseVersion: draft.baseVersion,
+      draftRev: saved.rev, ...(renew ? { renewBlock: true } : {}) }, docs.current.rev));
+  } catch (error) {
+    if (error instanceof Problem && error.failure?.reason === "unavailable") {
+      throw new ActivationFailure(error.message, error.failure);
+    }
+    throw error;
+  }
   v.check();
   const current = await v.readPlan();
   v.check();
