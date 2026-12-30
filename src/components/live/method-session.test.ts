@@ -4,7 +4,7 @@ import type { MethodState, Operation } from "../../lib/method-client/types.ts";
 import { addPosition, adjustPosition, closeSession, postponePosition, registerSet, setPositionState,
   startSession, undoSet } from "../../lib/method/session.ts";
 import { closureDestination, endsPracticeExercise, fieldText, lastRegistered, mayRetry, pendingClosure, practiceVariant,
-  progressText, reviewWork, validateFields } from "./method-session.ts";
+  progressText, recordedText, reviewWork, showEffort, validateFields } from "./method-session.ts";
 
 const time = "2026-12-29T18:00:00Z";
 const id = "bbbbbbbb-1111-4000-8000-000000000000";
@@ -73,6 +73,23 @@ test("una aproximación no adelanta el trabajo previsto y una libre no tiene den
   assert.equal(progressText(partial, partial.positions[3]), "Aproximación · 1 de 8 series hechas");
   const free = registerSet(sample(), "s0", time, true);
   assert.equal(progressText(free, free.positions[1]), "Trabajo · 1 serie hecha");
+});
+
+test("el esfuerzo visible distingue cero, falta de dato, práctica y objetivo confirmado en bloque", () => {
+  const draft = sample();
+  const first = draft.positions[0];
+  assert.equal(showEffort(first, false), false);
+  assert.equal(showEffort(first, true), true);
+  assert.equal(showEffort({ ...first, unit: "seconds", target: null, proposal: null }, true), false);
+  const cleared = registerSet(adjustPosition(draft, "s0", { rir: "" }), "s0", time, true);
+  assert.match(recordedText(cleared.positions[0]), /Objetivo RIR 2 · RIR percibido sin dato/);
+  const zero = registerSet(adjustPosition(cleared, "s1", { rir: "0" }), "s1", time, true);
+  const text = recordedText({ ...zero.positions[1], perceived: { answer: "at_least", rir: 4, answeredAt: time } });
+  assert.match(text, /RIR percibido 0 · Objetivo RIR 2 · Práctica · 4 o más/);
+  const bulk = closeSession(zero, { closedAt: time, confirm: ["s2"] });
+  const target = recordedText(bulk.positions[2]);
+  assert.match(target, /Objetivo RIR 2 · confirmado en bloque/);
+  assert.doesNotMatch(target, /informado|percibido/);
 });
 
 test("elegir un cierre por su ID con otra sesión activa solo permite consultar la copia correspondiente", () => {

@@ -33,8 +33,8 @@ export function MethodRest({ draft, last, other, open, onUndo, onExtend, onFinis
       </span>}
       {timed && <button type="button" data-extend onClick={onExtend}>+15 s</button>}
       {last && <button type="button" className="ms-undo" onClick={onUndo}
-        aria-label={`Deshacer ${positionLabel(last, true)} · ${exerciseName(last)}`}>
-        Deshacer {positionLabel(last, true)}
+        aria-label={`Deshacer ${positionLabel(draft.positions, last, true)} · ${exerciseName(last)}`}>
+        Deshacer {positionLabel(draft.positions, last, true)}
         {other && <span>{exerciseName(last)}</span>}
       </button>}
     </div>

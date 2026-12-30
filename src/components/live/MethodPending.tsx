@@ -4,19 +4,24 @@ import { dateLabel } from "@/components/profile/readings";
 import type { Operation } from "@/lib/method-client/types";
 import type { SessionClosure } from "@/lib/method/contracts";
 import { workPositions } from "@/lib/method/history";
-import { closureDestination, exerciseName, figuresText, mayRetry, pendingClosure, positionLabel, series, type Back } from "./method-session";
+import { approximations, closureDestination, exerciseName, mayRetry, pendingClosure, positionLabel,
+  recordedText, series, type Back } from "./method-session";
 import { useVisit } from "./use-method-draft";
 import { useBack } from "./MethodFields";
 
 function Version({ title, data }: { title: string; data?: SessionClosure }) {
+  const done = data?.positions.filter(p => p.done) ?? [];
+  const work = data ? workPositions(data).length : 0;
+  const warmups = done.length - work;
   return (
     <section className="ms-stack">
       <h3>{title}</h3>
       {data ? <>
         <time dateTime={data.start.habitDate}>{dateLabel(data.start.habitDate)}</time>
-        {data.positions.filter(p => p.done).map(p =>
-          <p key={p.positionId}>{exerciseName(p)} · {positionLabel(p)} · {figuresText(p)}</p>)}
-        {data.mode === "empty" && <p>Sin series de trabajo</p>}
+        {warmups > 0 && <p>{series(work)} de trabajo · {approximations(warmups)}</p>}
+        {done.map(p =>
+          <p key={p.positionId}>{exerciseName(p)} · {positionLabel(data.positions, p)} · {recordedText(p)}</p>)}
+        {!done.length && <p>Sin series de trabajo</p>}
       </> : <p>No se puede consultar esta versión ahora.</p>}
     </section>
   );
