@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { MethodState, Operation } from "../../lib/method-client/types.ts";
+import type { CurrentPlan, MethodState, Operation } from "../../lib/method-client/types.ts";
 import { addPosition, adjustPosition, closeSession, postponePosition, registerSet, setPositionState,
-  startSession, undoSet } from "../../lib/method/session.ts";
+  startOccurrence, startSession, undoSet } from "../../lib/method/session.ts";
 import { closureDestination, endsPracticeExercise, fieldText, lastRegistered, mayRetry, pendingClosure, positionLabel, practiceVariant,
-  progressText, recordedText, reviewWork, showEffort, validateFields } from "./method-session.ts";
+  progressText, recordedText, reservedDate, reviewWork, showEffort, validateFields } from "./method-session.ts";
 
 const time = "2026-12-29T18:00:00Z";
 const id = "bbbbbbbb-1111-4000-8000-000000000000";
@@ -82,6 +82,38 @@ test("la acción y el pendiente usan el inicio de la libre y conservan el tipo s
   assert.equal(positionLabel(draft, row, true), "serie 2");
   assert.equal(positionLabel(closure, row), "Serie 2");
   assert.equal(positionLabel({ ...closure, start: { ...closure.start, rulesVersion: null } }, row), "Serie");
+});
+
+test("la fecha del cierre exige la reserva activa de la misma cita, versión y día", () => {
+  const plan = { planId: "plan", version: 1 };
+  const reserved = { occurrenceId: "segunda", plan, dayId: "a", date: "2027-01-06" };
+  const next = { ...reserved, occurrenceId: "tercera", date: "2027-01-13" };
+  const current: CurrentPlan = {
+    rev: 1, data: {
+      origin: "manual", plan, parentVersion: 0, acceptedAt: time, profileRev: null,
+      rulesVersion: "reglas@2", catalogVersion: "catalogo@1", reasons: [],
+      days: [{ dayId: "a", name: "Día A", slots: [{
+        slotId: "s1", ordinal: 1, kind: "work", variant: "press_banca", unit: "reps", loadMode: "total",
+        target: { reps: 8, seconds: null, weightKg: 60, rir: null, restSec: 90 },
+      }] }],
+    },
+    occurrences: [next, reserved],
+    agenda: { anchorDate: "2026-12-30", states: [
+      { occurrenceId: "segunda", status: "available" }, { occurrenceId: "tercera", status: "available" },
+    ] },
+    reservations: [{ occurrenceId: "segunda", phase: "active" }],
+  };
+  const { start } = startOccurrence(reserved, current.data, { sessionId: id, startedAt: "2026-12-29T23:05:00Z" });
+  assert.equal(start.habitDate, "2026-12-30");
+  assert.equal(reservedDate(start, current), "2027-01-06");
+  assert.equal(reservedDate(sample().start, current), null);
+  assert.equal(reservedDate(start, { ...current, occurrences: [next] }), null);
+  assert.equal(reservedDate(start, { ...current, reservations: [{ occurrenceId: "segunda", phase: "pending" }] }), null);
+  assert.equal(reservedDate(start, { ...current, agenda: { ...current.agenda,
+    states: [{ occurrenceId: "segunda", status: "completed" }] } }), null);
+  for (const other of [{ dayId: "b" }, { plan: { ...plan, version: 2 } }, { plan: { ...plan, planId: "otro" } }]) {
+    assert.equal(reservedDate(start, { ...current, occurrences: [{ ...reserved, ...other }] }), null);
+  }
 });
 
 test("el esfuerzo visible distingue cero, falta de dato, práctica y objetivo confirmado en bloque", () => {

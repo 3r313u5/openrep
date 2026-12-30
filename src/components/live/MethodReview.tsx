@@ -1,8 +1,40 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import type { ActiveSession, Close } from "@/lib/method-client/types";
-import type { SessionPosition } from "@/lib/method/contracts";
-import { approximations, editText, exerciseName, figuresText, positionLabel, recordedText, reviewWork, series, type Back } from "./method-session";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useMethod } from "@/components/navigation/MethodContext";
+import { dateLabel } from "@/components/profile/readings";
+import type { ActiveSession, Close, MethodClient } from "@/lib/method-client/types";
+import type { SessionPosition, SessionStart } from "@/lib/method/contracts";
+import { approximations, editText, exerciseName, figuresText, positionLabel, recordedText, reservedDate,
+  reviewWork, series, type Back } from "./method-session";
 import { useBack } from "./MethodFields";
+
+function ReservedAppointment({ start }: { start: SessionStart }) {
+  const { client, state } = useMethod();
+  const { agendaRevision } = state;
+  const { sessionId, occurrenceId } = start;
+  const [verified, setVerified] = useState<{ client: MethodClient; revision: number; date: string } | null>(null);
+  const current = state.readable && state.status === "ready" && state.active?.draft.start.sessionId === sessionId &&
+    state.active.draft.start.occurrenceId === occurrenceId;
+
+  // La consulta solo precisa el texto. Guardar nunca depende de su respuesta.
+  useEffect(() => {
+    if (!current) return;
+    let visiting = true;
+    void client.records?.currentPlan().then(result => {
+      if (!visiting || !client.current()) return;
+      const live = client.getSnapshot();
+      const activeStart = live.active?.draft.start;
+      if (!live.readable || live.status !== "ready" || live.agendaRevision !== agendaRevision ||
+        activeStart?.sessionId !== sessionId || activeStart.occurrenceId !== occurrenceId) return;
+      const date = result.ok && reservedDate(activeStart, result.value);
+      setVerified(date ? { client, revision: agendaRevision, date } : null);
+    });
+    return () => { visiting = false; };
+  }, [client, current, agendaRevision, sessionId, occurrenceId]);
+
+  const date = current && verified?.client === client && verified.revision === agendaRevision && verified.date;
+  return <p className="ms-appointment">{date ? <>Se cerrará la cita del <time dateTime={date}>{dateLabel(date)}</time>.</> :
+    "Se cerrará esta cita de tu rutina."}</p>;
+}
 
 export function MethodReview({ active, bindBack, onContinue, onClose, onEdit, onDiscard, busy, saving, error, notice, retry }: {
   active: ActiveSession; bindBack?: Back; onContinue: (row?: SessionPosition) => void;
@@ -14,6 +46,7 @@ export function MethodReview({ active, bindBack, onContinue, onClose, onEdit, on
   const [checked, setChecked] = useState<string[] | null>(null);
   const [reason, setReason] = useState("");
   const { draft } = active;
+  const { start } = draft;
   const { pending, edited, done, removed, skipped, work, extra, planned, covered } = reviewWork(draft);
   const unreviewed = edited.find(p => !exclude.includes(p.positionId));
   const warmups = done.length - work.length;
@@ -58,8 +91,13 @@ export function MethodReview({ active, bindBack, onContinue, onClose, onEdit, on
           : <p>{planned === undefined ? "Sesión libre · Sin plan previsto" : "Sin objetivo de trabajo"} · {series(work.length)} de trabajo</p>}
         {!!planned && extra > 0 && <p>Extras · {series(extra)}</p>}
         {warmups > 0 && <p>Aproximaciones · {warmups}</p>}
-        {noWork && <p>{empty ? "Hoy contará como día de entreno, con 0 series" :
-          "Cuenta como día de entreno. Las aproximaciones no suman volumen de trabajo."}</p>}
+        {empty && <p>Cierre vacío</p>}
+        {!empty && noWork && <p>Las aproximaciones no suman volumen de trabajo.</p>}
+        {start.origin.kind === "routine" && start.occurrenceId && <ReservedAppointment start={start} />}
+        <p>Inicio · <time dateTime={start.startedAt}>{dateLabel(start.habitDate)} a las{" "}
+          {new Date(start.startedAt).toLocaleTimeString("es-ES", {
+            timeZone: start.startZone, hour: "2-digit", minute: "2-digit", timeZoneName: "short",
+          })}</time>. Esta fecha contará como día de entreno.</p>
         {done.map(row => (
           <button type="button" key={row.positionId} className="ms-row" onClick={() => onEdit(row)}>
             <strong>{exerciseName(row)} · {positionLabel(draft, row)}</strong>
