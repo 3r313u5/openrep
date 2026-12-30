@@ -46,7 +46,7 @@ function queryString(query: HistoryQuery) {
 type Reads = Pick<MethodRecords, "profile" | "interview" | "currentPlan" | "draft" | "version" | "proposal" |
   "history" | "session" | "habit" | "references" | "reference" | "measures" | "measure">;
 
-export function createReader(access: Access, port: Transport, changed: () => void) {
+export function createReader(access: Access, port: Transport, changed: () => Promise<void>) {
   const cursors = new Map<string, { filter: string; cut: number; seen: Set<string> }>();
   const latest = new Map<string, number>();
   const read = <T>(run: (r: RowsForOwner) => Promise<T>) => transaction(access, "readonly", run);
@@ -78,7 +78,11 @@ export function createReader(access: Access, port: Transport, changed: () => voi
       ensure(latest.get(key) === n, "stale");
       return { result, invalidated: rows.invalidated };
     });
-    if (observed.invalidated) changed();
+    if (observed.invalidated) {
+      const published = changed();
+      // Al comprobar una copia anterior se vincula el aviso a la revisión ya publicada.
+      if (!fence && key.startsWith("/sessions/")) await published;
+    }
     return observed.result;
   }
 

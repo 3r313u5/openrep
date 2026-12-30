@@ -8,6 +8,7 @@ import { createLocalSessionRepository, failure, SESSIONS_KEY } from "@/lib/sessi
 import { browserStorage, createLocalStorageRepository } from "@/lib/storage";
 import { createTrainingStore, exclusive } from "@/lib/training-store";
 import { accountRequest, invalidateAccess, isCurrent, requireCurrent, type Session } from "../use-session";
+import { sessionSource } from "./destination";
 
 /** Se crea solo tras elegir invitado o verificar la cuenta. Las vistas comparten este único par. */
 export function workspace(access: Session) {
@@ -17,7 +18,8 @@ export function workspace(access: Session) {
   const weeks = local ? createLocalStorageRepository(browserStorage) : createApiRepository(request);
   const current = () => isCurrent(access);
   const store = createTrainingStore(weeks, undefined, local, { scope, current });
-  const repository = local ? createLocalSessionRepository(browserStorage) : createApiSessionRepository(accountRequest(access));
+  const legacy = () => current() && sessionSource(method.getSnapshot()) === "legacy";
+  const repository = local ? createLocalSessionRepository(browserStorage) : createApiSessionRepository(accountRequest(access, legacy));
   const storage = browserLiveStorage();
   let unreadable = false;
   const scopedStorage = storage && {
@@ -49,13 +51,14 @@ export function workspace(access: Session) {
   const uncertain = () => failure("unavailable", "Falta confirmar si se ha guardado.");
   const controller = createLiveController({
     scope, storage: scopedStorage, current,
+    verifyHistory: local ? undefined : async () => legacy() && (await method.refresh()).ok && legacy(),
     // Una baja puede invalidar incluso un 401 de una comprobación anterior.
     inspectWeek: (monday, valid) =>
-      (local ? repository : createApiSessionRepository(accountRequest(access, valid))).loadWeek(monday),
+      (local ? repository : createApiSessionRepository(accountRequest(access, () => legacy() && valid()))).loadWeek(monday),
     repository: {
       ...repository,
       async complete(frozen) {
-        if (!current() || (!local && intent !== frozen.id)) return uncertain();
+        if (!current() || (!local && (!legacy() || intent !== frozen.id))) return uncertain();
         intent = undefined;
         const result = await repository.complete(frozen);
         if (!current()) return uncertain();
@@ -72,7 +75,7 @@ export function workspace(access: Session) {
   const submit = async (action: typeof controller.finish, kind: "finish" | "retry" | "replace" | "void") => {
     const changed = { ok: false as const, error: "No se pudo comprobar la copia guardada. Revisa la sesión." };
     if (!current()) return changed;
-    if (kind === "void" && !local) return action();
+    if (kind === "void" && !local) return legacy() ? action() : changed;
     const draft = controller.getSnapshot().draft;
     if (kind === "finish" ? draft?.status !== "active" : !local) return changed;
     try {

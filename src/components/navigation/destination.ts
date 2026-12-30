@@ -18,6 +18,15 @@ export function closureDetail(state: Pick<MethodState, "status" | "active" | "re
 
 type Mode = "method" | "compatible" | "frozen" | "adopt" | "recover" | "unreadable";
 
+/** Un fallo de capacidades o una copia del método sin lector no permiten arrancar v1. */
+export function sessionSource(state: Pick<MethodState,
+  "guest" | "status" | "readable" | "failure" | "active" | "pending" | "summaries" | "previous">) {
+  if (state.guest) return "local";
+  if (state.status !== "ready" || state.failure) return "blocked";
+  if (state.readable) return "method";
+  return state.active || state.pending.length || state.summaries.length || state.previous ? "blocked" : "legacy";
+}
+
 /** La copia original de un activo trasladado nunca vuelve a ser un segundo editor. */
 export function sessionMode(state: Pick<MethodState, "status" | "previous" | "readable" | "active" | "pending" | "failure">,
   draft: LiveDraft["status"] | undefined, unreadable: boolean): Mode {

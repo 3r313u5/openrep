@@ -111,6 +111,8 @@ export type LiveDocument = LiveEvents & { visibilityState?: string };
 export interface LiveControllerOptions {
   scope: DraftScope;
   current?: () => boolean;
+  /** Revalidar la vía de lectura de la cuenta antes de reaccionar a señales externas. */
+  verifyHistory?: () => Promise<boolean>;
   inspectWeek?: (monday: string, valid: () => boolean) => Promise<WeekResult>;
   /** `null` si el navegador no deja usar `localStorage`: el borrador dura solo esta visita. */
   storage: LiveStorage | null;
@@ -125,6 +127,8 @@ export interface LiveControllerOptions {
 export interface LiveController {
   readonly scope: DraftScope;
   subscribe(listener: () => void): () => void;
+  /** Mantiene el borrador anterior sin abrir un segundo lector de cuenta. */
+  subscribeDraft(listener: () => void): () => void;
   getSnapshot(): LiveState;
   getServerSnapshot(): LiveState;
   /** Lee el borrador y carga sesiones y marcas. Idempotente mientras carga. */
@@ -500,11 +504,13 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
 
   const load = (): Promise<void> => {
     if (loading) return loading;
+    const initialWeek = weekSeq;
     const run = (async () => {
       await null; // la primera emisión nunca ocurre dentro de `subscribe`
       syncDraft();
       if (memoryOnly && state.message === "") emit({ message: TEXT_MEMORY });
-      await Promise.all([loadWeekSessions(), loadMarks()]);
+      // showWeek puede haber iniciado ya la lectura durante este mismo montaje.
+      await Promise.all([weekSeq === initialWeek && loadWeekSessions(), loadMarks()]);
     })().finally(() => {
       loading = null;
     });
@@ -512,10 +518,14 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
     return loading;
   };
 
+  const revalidateHistory = async () => {
+    if (options.verifyHistory && !await options.verifyHistory()) return;
+    await refresh();
+  };
   const onStorage = (event: Event) => {
     const key = (event as StorageEvent).key;
     if (key === null || key === draftKey(scope)) syncDraft();
-    if (key === null || key === SESSIONS_KEY || key === signalKey(scope)) void refresh();
+    if (key === null || key === SESSIONS_KEY || key === signalKey(scope)) void revalidateHistory();
   };
 
   /**
@@ -525,7 +535,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
    */
   const onWake = (revalidate: boolean) => {
     if (!state.ready) return;
-    if (revalidate || state.sessionsOffline || !state.marksReady) void refresh();
+    if (revalidate || state.sessionsOffline || !state.marksReady) void revalidateHistory();
   };
   const onOnline = () => onWake(false);
   const onVisibility = () => {
@@ -537,6 +547,20 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
   return {
     scope,
 
+    subscribeDraft(listener) {
+      const read = () => syncDraft();
+      const storageChanged = (event: Event) => {
+        const key = (event as StorageEvent).key;
+        if (key === null || key === draftKey(scope)) read();
+      };
+      listeners.add(listener);
+      events?.addEventListener("storage", storageChanged);
+      queueMicrotask(read);
+      return () => {
+        listeners.delete(listener);
+        events?.removeEventListener("storage", storageChanged);
+      };
+    },
     subscribe(listener) {
       if (listeners.size === 0) {
         events?.addEventListener("storage", onStorage);

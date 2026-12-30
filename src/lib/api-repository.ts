@@ -185,8 +185,19 @@ async function importWeeks(request: ApiRequest, weeks: Weeks) {
   return result;
 }
 
-async function checkSessions(request: ApiRequest, sessions: CompletedSession[], checkAccess: () => void) {
+type SessionDetail = (session: CompletedSession) => Promise<boolean>;
+
+async function checkSessions(request: ApiRequest, sessions: CompletedSession[], checkAccess: () => void,
+  detail?: SessionDetail) {
   const active = new Map<string, CompletedSession>();
+  if (detail) {
+    // En una cuenta activada el listado antiguo puede omitir correcciones y bajas.
+    for (const item of sessions) {
+      checkAccess();
+      if (await detail(item)) active.set(item.id, item);
+    }
+    return active;
+  }
   for (const monday of new Set(sessions.map(s => s.weekMonday))) {
     checkAccess();
     const reply = await request<{ sessions: unknown[] }>("/api/sessions?week=" + encodeURIComponent(monday));
@@ -206,7 +217,7 @@ async function checkSessions(request: ApiRequest, sessions: CompletedSession[], 
 
 /** Solo se llama tras confirmar. La misma exclusión cubre altas de semanas y ediciones normales. */
 export function confirmImport(storage: Storage, request: ApiRequest, checkAccess: () => void,
-  preview: Preview, selected: Record<Kind, boolean>, detail?: (id: string) => Promise<boolean>, eligible?: Eligible) {
+  preview: Preview, selected: Record<Kind, boolean>, detail?: SessionDetail, eligible?: Eligible) {
   return exclusive("weeks", async () => {
     checkAccess();
     const log = journal(storage);
@@ -297,11 +308,11 @@ export function confirmImport(storage: Storage, request: ApiRequest, checkAccess
           // Los índices anteriores sin "sent" también pueden haber perdido el acuse.
           const uncertain = fresh.filter(item => link(item.key).sent !== false);
           if (uncertain.length) {
-            const prior = await checkSessions(request, uncertain.map(({ key }) => data.sessions[key]), checkAccess);
+            const prior = await checkSessions(request, uncertain.map(({ key }) => data.sessions[key]), checkAccess, detail);
             for (const { key } of uncertain) {
               checkAccess();
               if (!prior.has(key)) {
-                if (!detail || await detail(key)) throw new Error(invalid);
+                if (!detail) throw new Error(invalid);
                 link(key).phase = "inactive";
               } else link(key).phase = "confirmed";
             }
@@ -324,11 +335,10 @@ export function confirmImport(storage: Storage, request: ApiRequest, checkAccess
             }
           }
           checkAccess();
-          const active = await checkSessions(request, items.map(({ key }) => data.sessions[key]), checkAccess);
+          const active = await checkSessions(request, items.map(({ key }) => data.sessions[key]), checkAccess, detail);
           for (const { key } of items) {
             checkAccess();
-            const live = !detail || await detail(key);
-            const valid = link(key).phase !== "inactive" && active.has(key) && live;
+            const valid = link(key).phase !== "inactive" && active.has(key);
             link(key).phase = valid ? "confirmed" : "inactive";
             if (!valid) summary.inactive++;
             else if (created.has(key)) summary.created++;

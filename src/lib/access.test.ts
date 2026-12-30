@@ -85,6 +85,27 @@ function server() {
   return { request, batches, weekRequests, weeks, history };
 }
 
+test("T-IMP · una cuenta activada conserva el POST voluntario y comprueba por detalle sin GET v1", async () => {
+  const storage = source(0);
+  const local = createLocalSessionRepository(() => storage);
+  assert.ok((await local.complete(session(1))).ok);
+  const api = server();
+  const paths: string[] = [];
+  const send: ApiRequest = (path, init) => {
+    paths.push(path);
+    return api.request(path, init);
+  };
+  const copy = async (active: boolean) => confirmImport(storage, send, check, await previewImport(storage, "A"),
+    { weeks: false, sessions: true }, async original => {
+      assert.equal(original.id, session(1).id);
+      return active;
+    });
+  assert.equal((await copy(true)).created, 1);
+  assert.equal((await copy(false)).inactive, 1);
+  assert.equal((await copy(true)).inactive, 1);
+  assert.deepEqual(paths, ["/api/sessions"]);
+});
+
 test("T-IMP · conserva origen, excluye muestra, baja y sesión activa, repite sin escrituras y comprueba vigencia", async () => {
   const storage = source(51);
   const local = createLocalSessionRepository(() => storage);
