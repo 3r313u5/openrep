@@ -43,8 +43,27 @@ function canDiscard(active: ActiveSession, now: number) {
 }
 
 export function MethodHome(props: HomeProps) {
-  const { view } = useMethod();
-  return view === "Hoy" ? <HomeVisit {...props}/> : null;
+  const { view, client } = useMethod();
+  const [visit, setVisit] = useState({ client, key: 0 });
+  if (visit.client !== client) setVisit({ client, key: visit.key + 1 });
+  return view === "Hoy" ? <HomeVisit key={visit.key} {...props}/> : null;
+}
+
+// Solo se conserva la medida del bloque de esta visita, nunca los controles de la cita invalidada.
+function AgendaSpace({ waiting, children }: { waiting: "agenda" | "habit" | false; children: React.ReactNode }) {
+  const block = useRef<HTMLDivElement>(null);
+  const height = useRef(0);
+  useLayoutEffect(() => {
+    const node = block.current!;
+    if (waiting) {
+      node.style.minBlockSize = height.current + "px";
+      return () => { node.style.minBlockSize = ""; };
+    }
+    const observer = new ResizeObserver(([entry]) => { height.current = entry.contentRect.height; });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [waiting]);
+  return <div ref={block} className={waiting === "habit" ? `${s.stack} ${s.readingHabit}` : s.stack}>{children}</div>;
 }
 
 function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
@@ -54,7 +73,8 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
   const outdated = !!data && data.agendaRevision !== state.agendaRevision;
   const habitReady = !!data && data.activityRevision === state.activityRevision;
   const refreshAfterAction = useRef(false);
-  const [issue, setIssue] = useState("");
+  const [issue, setIssue] = useState<{ message: string; notify?: boolean }>();
+  const surface = useRef<HTMLElement>(null);
   const [message, setMessage] = useState("");
   const [other, setOther] = useState(false);
   const [discard, setDiscard] = useState<ActiveSession>();
@@ -95,8 +115,13 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
       }
       if (revision() !== agendaRevision || activityRevision !== client.getSnapshot().activityRevision) return;
       setData({ plan, agendaRevision, activityRevision, names, dates: habit.dates, today: habitDateAt(now.toISOString())!, at: now.getTime() });
-      setIssue("");
-    }, error => { setData(undefined); setIssue(error.message); });
+      setIssue(undefined);
+    }, error => {
+      // Una relectura en segundo plano no debe recuperar el foco si la persona ya salió del contenido.
+      const notify = !!data && !surface.current?.contains(document.activeElement);
+      setData(undefined);
+      setIssue({ message: error.message, notify });
+    });
   });
   const [reload, setReload] = useState(0);
   const operations = JSON.stringify([...pending, ...summaries].map(op => [op.opId, op.rev, op.state, op.current?.rev]));
@@ -120,14 +145,15 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
   useBack(enabled ? bindBack : undefined, other ? back : undefined);
   useLayoutEffect(() => {
     if (!enabled) return;
-    if (issue) issueRef.current?.focus();
-    else if (other || returnFocus.current) titleRef.current?.focus();
+    if (issue) {
+      if (!issue.notify) issueRef.current?.focus();
+    } else if (other || returnFocus.current) titleRef.current?.focus();
     returnFocus.current = false;
   }, [enabled, other, issue]);
 
   if (!enabled) return <AccessNotice />;
   const agenda = data && homeAgenda(data.plan, data.today);
-  const available = agenda?.available ?? [];
+  const available = outdated ? [] : agenda?.available ?? [];
   const incomplete = agenda?.entries.filter(row => row.status === "Por recuperar") ?? [];
   const today = agenda?.due;
   const plan = data?.plan.data;
@@ -153,7 +179,7 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
       if (live?.draft.start.sessionId === opened.draft.start.sessionId && live.rev === opened.rev) go("Sesión");
     }, error => {
       setData(undefined);
-      setIssue(error.message);
+      setIssue({ message: error.message });
       setOther(false);
       if (error.failure?.code === "session_conflict") void client.refresh();
     });
@@ -220,48 +246,52 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
   const title = active ? sessionName(active.draft.start, data?.names) :
     other ? "Elige una sesión" : mainPending ? "Cierres por confirmar" :
       mainSummary || (habitReady && data.dates.includes(data.today) && !today) ? "Sesión guardada" :
-        !data ? "" : !data.plan.data ? "Aún no tienes rutina" : today ? today.day.name :
+        !data || outdated ? "" : !data.plan.data ? "Aún no tienes rutina" : today ? today.day.name :
           !available.length ? "No quedan citas disponibles" : "Hoy descansas";
-  const free = canStart && <Action waiting={outdated ? "Consultando…" : busy === "free" && "Empezando…"} onClick={() => start()}>Sesión libre</Action>;
+  const free = canStart && <Action aria-disabled={outdated} waiting={busy === "free" && "Empezando…"} onClick={() => start()}>Sesión libre</Action>;
   const messageNode = <p role="status" className={s.status}>{message}</p>;
 
-  return <section className={s.surface}>
+  return <section ref={surface} className={s.surface}>
     <div className={s.stack}>
-      {habitReady && !outdated && <p className={s.accent}>{formatDate(data.today)} · {data.dates.length} {data.dates.length === 1 ?
-        "día de entrenamiento" : "días de entrenamiento"}</p>}
-      {title && <h2 tabIndex={-1} ref={titleRef}>{title}
-        {active && <> · {reviewClosure(active.draft).done.filter(p => p.kind === "work").length} de {
-          active.draft.positions.filter(p => p.kind === "work").length} series</>}</h2>}
-      {(!data || outdated) && !issue && <p>Consultando tu agenda…</p>}
-      {issue && <div className={s.alert}><h3 tabIndex={-1} ref={issueRef}>{issue}</h3>
-        <Action waiting={busy === "read" && "Consultando…"} onClick={() => {
-          setData(undefined); setIssue(""); setReload(n => n + 1);
-        }}>Volver a leer</Action></div>}
-      {!writable && <p>Solo consulta. Ahora no se pueden guardar cambios.</p>}
-      {duration && <div className={s.group}>
-        {(goal || today.flexible) && <p>{goal} {today.flexible && <>Fecha sugerida · {formatDate(today.occurrence.date)}. Puedes entrenar otro día. </>}
-          {agenda?.repeat && "Día repetible sin objetivo semanal."}</p>}
-        <TimeSummary values={[duration]} budget={plan.timeBudget}/>
-        {duration.fit === "over" && <p className={s.alert}>Supera el tiempo disponible.</p>}
-        {first && <div><strong>{exerciseName(first.variant)}</strong><p>{slotText(first)}</p></div>}
-      </div>}
-      {active ? <Action primary onClick={() => {
-        if (client.current() && client.getSnapshot().active?.draft.start.sessionId === active.draft.start.sessionId) go("Sesión");
-      }}>Reanudar sesión</Action> : idle && canStart && (today ?
-        <Action primary waiting={outdated ? "Consultando…" : busy === today.occurrence.occurrenceId && "Empezando…"}
-          onClick={() => start(today.occurrence)}>{agenda?.repeat ? "Repetir rutina" : "Empezar sesión"}</Action> :
-        !data.plan.data && <Action primary onClick={() => go("Plan", "plan-entrevista")}>Preparar mi rutina</Action>)}
-      {active && data && canDiscard(active, data.at) && writable &&
-        <Action className={s.danger} onClick={() => setDiscard(active)}>Descartar</Action>}
-      {duration && <Timing value={duration} budget={plan.timeBudget} detailOnly/>}
-      {!other && !outdated && incomplete.length > 0 && <section className={s.group} aria-label="Registros incompletos">
-        {incomplete.map(row =>
-          <p key={row.occurrence.occurrenceId} className={s.alert}>{row.day.name} · {formatDate(row.occurrence.date)} ·
-            Registro incompleto. Hay que recuperar esta sesión.</p>)}
-        <Action onClick={() => go("Perfil", "perfil-historial")}>Ver historial</Action>
-      </section>}
-      {!outdated && !other && next && <div className={s.panel}><p className={s.muted}>Próxima cita · {formatDate(next.occurrence.date)}</p>
-        <strong>{next.day.name}</strong>{next.flexible && <p>Fecha sugerida</p>}</div>}
+      <AgendaSpace waiting={outdated ? "agenda" : !!data && !habitReady && "habit"}>
+        {habitReady && !outdated && <p className={s.accent}>{formatDate(data.today)} · {data.dates.length} {data.dates.length === 1 ?
+          "día de entrenamiento" : "días de entrenamiento"}</p>}
+        {title && <h2 tabIndex={-1} ref={titleRef}>{title}
+          {active && <> · {reviewClosure(active.draft).done.filter(p => p.kind === "work").length} de {
+            active.draft.positions.filter(p => p.kind === "work").length} series</>}</h2>}
+        {(!data || outdated) && !issue && <p className={s.reading}>Consultando tu agenda…</p>}
+        {issue && <div className={s.alert}><h3 tabIndex={-1} ref={issueRef}>
+          <span role={issue.notify ? "alert" : undefined}>{issue.message}</span>
+        </h3>
+          <Action waiting={busy === "read" && "Consultando…"} onClick={() => {
+            setData(undefined); setIssue(undefined); setReload(n => n + 1);
+          }}>Volver a leer</Action></div>}
+        {!writable && <p>Solo consulta. Ahora no se pueden guardar cambios.</p>}
+        {duration && <div className={s.group}>
+          {(goal || today.flexible) && <p>{goal} {today.flexible && <>Fecha sugerida · {formatDate(today.occurrence.date)}. Puedes entrenar otro día. </>}
+            {agenda?.repeat && "Día repetible sin objetivo semanal."}</p>}
+          <TimeSummary values={[duration]} budget={plan.timeBudget}/>
+          {duration.fit === "over" && <p className={s.alert}>Supera el tiempo disponible.</p>}
+          {first && <div><strong>{exerciseName(first.variant)}</strong><p>{slotText(first)}</p></div>}
+        </div>}
+        {active ? <Action primary onClick={() => {
+          if (client.current() && client.getSnapshot().active?.draft.start.sessionId === active.draft.start.sessionId) go("Sesión");
+        }}>Reanudar sesión</Action> : idle && !outdated && canStart && (today ?
+          <Action primary waiting={busy === today.occurrence.occurrenceId && "Empezando…"}
+            onClick={() => start(today.occurrence)}>{agenda?.repeat ? "Repetir rutina" : "Empezar sesión"}</Action> :
+          !data.plan.data && <Action primary onClick={() => go("Plan", "plan-entrevista")}>Preparar mi rutina</Action>)}
+        {active && data && canDiscard(active, data.at) && writable &&
+          <Action className={s.danger} onClick={() => setDiscard(active)}>Descartar</Action>}
+        {duration && <Timing value={duration} budget={plan.timeBudget} detailOnly/>}
+        {!other && !outdated && incomplete.length > 0 && <section className={s.group} aria-label="Registros incompletos">
+          {incomplete.map(row =>
+            <p key={row.occurrence.occurrenceId} className={s.alert}>{row.day.name} · {formatDate(row.occurrence.date)} ·
+              Registro incompleto. Hay que recuperar esta sesión.</p>)}
+          <Action onClick={() => go("Perfil", "perfil-historial")}>Ver historial</Action>
+        </section>}
+        {!outdated && !other && next && <div className={s.panel}><p className={s.muted}>Próxima cita · {formatDate(next.occurrence.date)}</p>
+          <strong>{next.day.name}</strong>{next.flexible && <p>Fecha sugerida</p>}</div>}
+      </AgendaSpace>
       {!other && pending.slice(0, limit).map(op => {
         const start = op.frozen?.start;
         const label = start ? sessionName(start, data?.names) + ", " + formatDate(start.habitDate) : "Cierre pendiente";
@@ -288,17 +318,17 @@ function HomeVisit({ onPending, onSummary, bindBack }: HomeProps) {
         <Action onClick={() => go("Plan", "plan-manual")}>Crear la mía</Action>{free}</div>}
       {!active && !other && data?.plan.data && <Action onClick={() => go("Plan")}>Ver plan</Action>}
       {mainSummary && !agenda?.repeat && free}
-      {!active && !other && agenda?.review && <Action onClick={() => go("Plan", "plan-revision")}>Revisar rutina</Action>}
-      <BlockActions place="Hoy" shown={!active && !other && agenda?.review ? data?.plan.data ?? undefined : undefined}
+      {!active && !other && !outdated && agenda?.review && <Action onClick={() => go("Plan", "plan-revision")}>Revisar rutina</Action>}
+      <BlockActions place="Hoy" shown={!active && !other && !outdated && agenda?.review ? data?.plan.data ?? undefined : undefined}
         bindBack={bindBack} done={(_, message) => { setMessage(message); setReload(n => n + 1); }}/>
       {!active && !other && !mainPending && agenda?.repeat && free}
       {idle && today?.flexible && available.length > 1 && !agenda?.repeat &&
         <Action onClick={() => setOther(true)}>Elegir otra cita</Action>}
-      {(mainSummary || (idle && data?.plan.data && !today)) && canStart &&
+      {(mainSummary || (idle && data?.plan.data && !today)) && canStart && !outdated &&
         <Action onClick={() => setOther(true)}>Entrenar igualmente</Action>}
       {other && canStart && <>
         {available.slice(0, limit).map(({ day, occurrence }) => <Action key={occurrence.occurrenceId}
-          waiting={outdated ? "Consultando…" : busy === occurrence.occurrenceId && "Empezando…"} onClick={() => start(occurrence)}>
+          waiting={busy === occurrence.occurrenceId && "Empezando…"} onClick={() => start(occurrence)}>
           {day.name} · {day.weekday == null && "Fecha sugerida · "}{formatDate(occurrence.date)}</Action>)}
         {available.length > limit && <Action onClick={() => setLimit(limit + 4)}>Ver más citas</Action>}
         {free}<Action onClick={back}>Atrás</Action></>}

@@ -83,6 +83,13 @@
   align-content: start;
 }
 .stack { gap: 1.15rem; }
+/* El contador ocupa el principio de la agenda. Su hueco debe quedar en ese mismo extremo. */
+.readingHabit { align-content: end; }
+.reading:only-child {
+  position: sticky;
+  inset-block-start: 1rem;
+  align-self: start;
+}
 .group, .panel, .alert { gap: .68rem; }
 .panel, .alert {
   padding: clamp(8px, 4%, 1.2rem);
