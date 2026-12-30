@@ -8,6 +8,7 @@ import { collect, dateLabel, figuresText, first, modes, number, pageAt, seriesTe
 import { Pager, Reading, Status, useRead, useReadingFocus, type Back, type Scope } from "./controls";
 import { VariantField, invalid } from "./Fields";
 import { SessionDetails } from "./SessionDetails";
+import { SessionChanges, useSessionCheck } from "./SessionChanges";
 import css from "./profile.module.css";
 
 type Location = { sessionId: string; positionId?: string };
@@ -93,6 +94,8 @@ export function History({bindBack, timeline = false}: Back & {timeline?: boolean
   const [at, move] = useState<Position>(first);
   const [offsets, setOffsets] = useState<Record<string, number>>({});
   const [selected, select] = useState<Location>();
+  const lookup = useSessionCheck(selected);
+  const hasChanges = !timeline && lookup.changes.length > 0;
   const [notice, setNotice] = useState("");
   const list = useRef<HTMLDivElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
@@ -152,6 +155,8 @@ export function History({bindBack, timeline = false}: Back & {timeline?: boolean
 
   return <>
     <div className={css.stack} hidden={!!selected}>
+      {!timeline && !selected && <SessionChanges lookup={lookup} rows={data?.rows} restore={() => title.current?.focus()}
+        retry={history.failed ? history.retry : undefined}/>}
       <form className={css.panel} onSubmit={event => {event.preventDefault(); apply(event.currentTarget);}}>
         <VariantField all={!timeline} variant={variant} change={setVariant}/>
         <div className={css.row}>
@@ -176,16 +181,16 @@ export function History({bindBack, timeline = false}: Back & {timeline?: boolean
           </>}
           <ul className={css.list}>{data.rows.filter(row => !timeline || row.state === "incomplete").map(row =>
             <ListRow key={row.sessionId} read={row} open={open}
-              firstMissing={row === data.rows.find(item => item.state === "incomplete")}/>)}</ul>
+              firstMissing={!hasChanges && row === data.rows.find(item => item.state === "incomplete")}/>)}</ul>
           {timeline && !data.groups.length && data.rows.length > 0 && data.rows.every(r => r.state === "completed") &&
             <p>Sin series de trabajo de esta variante en la página.</p>}
           {!data.rows.length && !data.groups.length && (filter.variantId || filter.from || filter.to || data.page.cursors.length > 1
             ? <p>Sin registros en esta página con estos filtros.</p>
-            : <><p>Aún no hay sesiones guardadas</p><button className={css.primary} type="button" onClick={() => go("Hoy")}>Ir a Hoy</button></>)}
+            : <><p>Aún no hay sesiones guardadas</p><button className={hasChanges ? undefined : css.primary} type="button" onClick={() => go("Hoy")}>Ir a Hoy</button></>)}
         </div>
         <Pager page={data.page} move={next => {setNotice(""); setOffsets({}); move(next); title.current?.focus();}}/>
       </div>)}
     </div>
-    {selected && <SessionDetails {...selected} bindBack={bindBack} back={text => {setNotice(text ?? ""); select(undefined);}}/>}
+    {selected && <SessionDetails {...selected} lookup={lookup} bindBack={bindBack} back={text => {setNotice(text ?? ""); select(undefined);}}/>}
   </>;
 }
