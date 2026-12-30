@@ -7,6 +7,7 @@ import { exerciseById } from "@/lib/training-exercises";
 import { confirmed, dateLabel, figuresText, modes, number, seriesText, totalText, value, type Completed } from "./readings";
 import { historyError, Reading, Sheet, Status, Title, useAction, useBack, useObserved, useRead, useReadingFocus, type Back, type Scope } from "./controls";
 import { FigureError, FiguresFields, readFigures } from "./Fields";
+import { blocksEdit, SessionChanges, type SessionCheck } from "./SessionChanges";
 import css from "./profile.module.css";
 
 export function Totals({session}: {session: EffectiveSession}) {
@@ -63,6 +64,16 @@ function ChangeSession({bindBack, editing: {read, row}, close, changed, latest, 
   const {sessionId, rev} = read;
   const conflict = latest && (latest.state !== "completed" || latest.rev !== rev);
   const outdated = !action.busy && (writing || conflict || failed);
+  const reread = useRef<HTMLButtonElement>(null);
+  const fromSubmit = useRef(false);
+  const captureSubmit = useCallback((button: HTMLButtonElement | null) => {
+    if (button) return () => { fromSubmit.current = document.activeElement === button; };
+  }, []);
+  useLayoutEffect(() => {
+    if (outdated && fromSubmit.current && client.current() && document.activeElement === document.body)
+      reread.current?.focus();
+    fromSubmit.current = false;
+  }, [client, outdated]);
   const date = read.data.closure.start.habitDate;
   const other = useRead(useCallback(async ({records, valid, state, seen}: Scope) => {
     const page = await value(records.history({from:date, to:date}));
@@ -75,7 +86,7 @@ function ChangeSession({bindBack, editing: {read, row}, close, changed, latest, 
   function save(form?: HTMLFormElement) {
     const records = client.records;
     if (!records || !state.writable || state !== client.getSnapshot() || !latest || outdated || action.busy ||
-      state.pending.some(item => item.resourceId === sessionId)) return;
+      state.pending.some(item => blocksEdit(item, sessionId))) return;
     let correction: SetCorrection | undefined;
     if (row && row.done && form) {
       const changes: Partial<SetFigures> = {};
@@ -110,7 +121,9 @@ function ChangeSession({bindBack, editing: {read, row}, close, changed, latest, 
         return;
       }
       if (!result.ok || result.value.resourceId !== sessionId || !confirmed(result.value)) {
-        action.setError("No se ha podido confirmar el cambio. Vuelve a leer la sesión antes de editar.");
+        action.setError(result.ok && result.value.state === "rejected" ? "Se ha rechazado el cambio. Revisa la sesión." :
+          result.ok && result.value.state === "conflict" ? "El cambio está en conflicto. Revisa la sesión." :
+          "No se ha podido confirmar el cambio. Vuelve a leer la sesión antes de editar.");
         return;
       }
       seen.observe({sessionId, rev:rev+1, state:correction ? "incomplete" : "voided"});
@@ -145,21 +158,21 @@ function ChangeSession({bindBack, editing: {read, row}, close, changed, latest, 
       <FiguresFields unit={row.unit} initial={row.done ?? undefined} validation={validation}/>
       <button type="button" onClick={cancel}>Cancelar</button>
       {action.error && <p className={css.error} role="alert">{action.error}</p>}
-      {state.writable && !outdated && <button className={css.primary} aria-disabled={action.busy || !latest} type="submit">
+      {state.writable && !outdated && <button ref={captureSubmit} className={css.primary} aria-disabled={action.busy || !latest} type="submit">
         {action.busy ? "Guardando…" : "Guardar corrección"}</button>}
     </form> : <>
       <p>Se quitará del historial.{other.data && " Es la única del " + dateLabel(date, false) + ", así que ese día dejará de contar"}</p>
       <button type="button" data-initial onClick={cancel}>Conservar sesión</button>
       {action.error && <p role="alert" className={css.error}>{action.error}</p>}
-      {state.writable && !outdated && <button className={css.danger} type="button" aria-disabled={action.busy || !latest}
+      {state.writable && !outdated && <button ref={captureSubmit} className={css.danger} type="button" aria-disabled={action.busy || !latest}
         onClick={() => save()}>{action.busy ? "Anulando…" : "Confirmar anulación"}</button>}
     </>}
-    {outdated && <button type="button" onClick={cancel}>Volver a leer</button>}
+    {outdated && <button ref={reread} type="button" onClick={cancel}>Volver a leer</button>}
   </Sheet>;
 }
 
-function Recovery({incomplete, failed, retry, capture}: {
-  incomplete: boolean; failed: boolean; retry: () => void;
+function Recovery({incomplete, failed, retry, capture, secondary}: {
+  incomplete: boolean; failed: boolean; retry: () => void; secondary: boolean;
   capture: (node: HTMLButtonElement | null) => void | (() => void);
 }) {
   const [requested, mark] = useState(false);
@@ -167,13 +180,13 @@ function Recovery({incomplete, failed, retry, capture}: {
   const waiting = !incomplete && !failed;
   return <div className={css.stack}>
     <p role="status">{failed ? historyError : waiting ? "Cargando tu historial" : "Falta parte de este registro"}</p>
-    <button type="button" className={css.primary} ref={capture} aria-disabled={waiting}
+    <button type="button" className={secondary ? undefined : css.primary} ref={capture} aria-disabled={waiting}
       onClick={() => {if (!waiting) {mark(true); retry();}}}>Recuperar</button>
   </div>;
 }
 
-export function SessionDetails({sessionId, positionId, bindBack, back}: Back & {
-  sessionId: string; positionId?: string; back: (notice?: string) => void;
+export function SessionDetails({sessionId, positionId, bindBack, back, lookup}: Back & {
+  sessionId: string; positionId?: string; back: (notice?: string) => void; lookup: SessionCheck;
 }) {
   const {state, client} = useMethod();
   const [edit, setEdit] = useState<Editing>();
@@ -182,26 +195,30 @@ export function SessionDetails({sessionId, positionId, bindBack, back}: Back & {
   const preserve = useReadingFocus();
   const detail = useRef<HTMLDivElement>(null);
   const transfer = useRef(false);
+  const fromEditor = useRef(false);
   const capture = useCallback((button: HTMLButtonElement | null) => {
     if (button) return () => { transfer.current = document.activeElement === button; };
   }, []);
   const focus = useRef(positionId);
   const buttons = useRef(new Map<string, HTMLButtonElement>());
   useBack(bindBack, () => back());
+  // La conciliación ya consulta este mismo recurso. No adelantar otra
+  // lectura del detalle mientras P4 pasa del recibo al estado efectivo.
+  const checking = lookup.changes.some(op => op.opId === lookup.busy);
   const query = useRead(useCallback(async ({records, valid, seen, state}: Scope) => {
     const detail = await value(records.session(sessionId));
     if (!valid() || detail.sessionId !== sessionId) throw new Error();
     return seen.effective([detail], state)[0];
-  }, [sessionId]), !writing);
+  }, [sessionId]), !writing, "activity", checking);
   const read = query.data;
-  const pending = state.pending.some(op => op.resourceId === sessionId);
+  const pending = state.pending.find(op => blocksEdit(op, sessionId));
   useLayoutEffect(() => {
     const fromRecovery = transfer.current;
     transfer.current = false;
-    if (fromRecovery && read?.sessionId === sessionId && (read.state === "completed" || read.state === "voided") &&
+    const closed = fromEditor.current;
+    fromEditor.current = false;
+    if ((closed || (fromRecovery && read?.sessionId === sessionId && (read.state === "completed" || read.state === "voided"))) &&
         client.current() && document.activeElement === document.body) {
-      // El título del detalle permanece tanto al revalidar el registro
-      // recuperado como al confirmar su baja en otra pestaña.
       detail.current?.querySelector("h2")?.focus();
       return;
     }
@@ -212,7 +229,8 @@ export function SessionDetails({sessionId, positionId, bindBack, back}: Back & {
   }, [client, edit, read, sessionId]);
   function close(result?: Update, reload = false) {
     if (result && !result.id) return back(result.text);
-    focus.current = result?.id ?? edit?.row?.positionId;
+    fromEditor.current = reload && !!pending;
+    focus.current = fromEditor.current ? undefined : result?.id ?? edit?.row?.positionId;
     setWriting(false);
     setEdit(undefined);
     setNotice(result ? {text:result.text, revision:client.getSnapshot().activityRevision} : undefined);
@@ -221,15 +239,19 @@ export function SessionDetails({sessionId, positionId, bindBack, back}: Back & {
   return <div ref={detail} className={css.stack}>
     <Title>Detalle de la sesión</Title>
     <button type="button" onClick={() => back()}>Volver a la lista</button>
+    {!edit && <SessionChanges lookup={lookup} rows={read && [read]} restore={() => detail.current?.querySelector("h2")?.focus()}
+      retry={query.failed ? query.retry : undefined}/>}
+    {pending?.state === "conflict" && <p>Hay un conflicto con el cambio. Puedes consultar la sesión guardada.</p>}
+    {pending?.state === "queued" && <p>Enviando el cambio…</p>}
     <Status>{read?.state === "completed" && notice?.revision === state.activityRevision && notice.text}</Status>
     {read?.state === "voided" ? <p>Sesión anulada</p> : read?.state !== "completed" ?
       (read || (!edit && (query.failed || !notice))) &&
-        <Recovery incomplete={read?.state === "incomplete"} failed={query.failed} retry={query.retry} capture={capture}/> :
+        <Recovery incomplete={read?.state === "incomplete"} failed={query.failed} retry={query.retry} capture={capture}
+          secondary={lookup.changes.length > 0}/> :
       <section className={css.panel} ref={preserve}>
         <h3>{dateLabel(read.data.closure.start.habitDate)} · {read.data.provenance === "legacy" ? "Sesión anterior" :
           read.data.closure.start.origin.kind === "free" ? "Sesión libre" : "Rutina"}</h3>
         <Totals session={read.data}/>
-        {pending && <p>Hay un cambio por confirmar. Puedes consultar la sesión guardada.</p>}
         <ul className={css.list}>
           {read.data.closure.positions.map(row => <li key={row.positionId} className={css.stack}>
             <PositionText position={row}/>
