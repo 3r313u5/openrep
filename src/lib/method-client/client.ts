@@ -1,3 +1,4 @@
+import { draftKey } from "../live-draft.ts";
 import { activeSession, beginSession, changeSession, checkPrevious, discardSession, freeze } from "./active.ts";
 import { adopt } from "./adoption.ts";
 import { methodImports } from "./imports.ts";
@@ -45,6 +46,9 @@ export function createMethodClient(access: Access): MethodClient {
     const turn = ++sequence;
     const result = await read(async rows => {
       const active = await activeSession(rows);
+      const marker = await rows.get("previous");
+      const previous = marker && (access.previous?.()?.getItem(draftKey(access.owner)) === marker.raw
+        ? marker.phase : "changed" as const);
       const agendaRevision = await rows.get("counter", "agenda") ?? 0;
       const activityRevision = await rows.get("counter", "activity") ?? 0;
       const preferences = await rows.get("preferences") ?? DEFAULT_PREFERENCES;
@@ -63,7 +67,7 @@ export function createMethodClient(access: Access): MethodClient {
           if (view.current?.state === "completed") summaries.push(view);
         } else pending.push(view);
       }
-      return { active, agendaRevision, activityRevision, pending, summaries: summaries.map(summary => ({ ...summary,
+      return { active, previous, agendaRevision, activityRevision, pending, summaries: summaries.map(summary => ({ ...summary,
         inviteRir: awarded.has(summary.opId) && preferences.challenges && preferences.achievements && !preferences.practice,
       })), preferences };
     });
