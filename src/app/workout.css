@@ -763,7 +763,8 @@
 
 .ms-session button:hover { background-color: var(--hover-bg); }
 .ms-session button[aria-disabled="true"] { cursor: progress; }
-.ms-session :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
+.ms-session :focus-visible,
+.ms-session .ms-review > h2:focus { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
 .ms-session :is(input:not([type="checkbox"]), select) { display: block; width: 100%; font-size: 1rem; }
 .ms-session input[type="checkbox"] { width: 1.25rem; height: 1.25rem; accent-color: var(--accent); margin-right: 0.5rem; }
 .ms-session label { display: block; font-size: 0.9375rem; font-weight: 600; }
@@ -870,6 +871,8 @@
 .ms-undo span { display: block; }
 .ms-practice p { width: 100%; }
 .ms-practice button { min-width: 44px; }
+/* La fecha puede llegar después de que se enfoque la primera serie de la revisión. */
+.ms-appointment { min-block-size: 2lh; }
 .ms-row { padding: 0.75rem; text-align: left; gap: 0.25rem; border-bottom: 1px solid var(--field-border); }
 .ms-row span { font-weight: 500; }
 .ms-row span:last-child { color: var(--accent); }
@@ -915,12 +918,15 @@
 }
 
 @container method-session (width < 17rem) {
+  .ms-appointment { min-block-size: 3lh; }
   .ms-rest { min-height: 6.5rem; }
   .ms-session .ms-rest .ms-undo { width: 100%; }
 }
 
 /* El aviso y la acción de una aproximación pueden necesitar dos líneas. */
 @container method-session (width < 13rem) {
+  .ms-appointment { min-block-size: 4lh; }
+  .ms-review button.ms-row { padding: 3cqw; }
   .ms-dock > .ms-note { min-height: 2lh; }
   .ms-dock button.ms-primary { min-height: calc(2lh + 0.75rem); }
 }

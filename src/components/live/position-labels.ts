@@ -1,26 +1,25 @@
-import type { PlanSlot, SessionPosition } from "../../lib/method/contracts.ts";
+import type { PlanSlot, SessionPosition, SessionStart } from "../../lib/method/contracts.ts";
 
 type Position = PlanSlot | SessionPosition;
 
-function category(row: Position) {
+function category(row: Position, start?: SessionStart) {
   if (row.kind !== "warmup" && row.kind !== "work") return null;
   if ("positionId" in row) {
-    // Las filas v1 reconstruidas como extras no acreditan el origen de la serie.
+    // Dominio usa «extra» también para las posiciones ordinarias de una libre.
     if (row.origin === "extra") {
-      if (row.slotId !== null || (!row.target && !row.proposal)) return null;
-      return row.kind === "warmup" ? "Aproximación extra" : "Extra";
-    }
-    if (row.origin !== "planned" || !row.slotId) return null;
+      if (!start || row.slotId !== null || row.plannedVariant !== null || (!row.target && !row.proposal)) return null;
+      if (start.origin.kind === "routine") return row.kind === "warmup" ? "Aproximación extra" : "Extra";
+    } else if (row.origin !== "planned" || !row.slotId || start?.origin.kind === "free") return null;
   }
   return row.kind === "warmup" ? "Aproximación" : "Serie";
 }
 
 // Recibir siempre el día completo. El ordinal original sobrevive a los cambios de orden y estado.
-function label(rows: readonly Position[], id: string): string | null {
+function label(rows: readonly Position[], id: string, start?: SessionStart): string | null {
   const key = (row: Position) => "positionId" in row ? row.positionId : row.slotId;
   const selected = rows.find(row => key(row) === id);
   if (!selected || !id.trim()) return null;
-  const name = category(selected);
+  const name = category(selected, start);
   if (!name) return null;
   const keys = new Set<string>();
   const ordinals = new Set<number>();
@@ -32,7 +31,7 @@ function label(rows: readonly Position[], id: string): string | null {
     keys.add(rowId);
     ordinals.add(row.ordinal);
     if (row.ordinal < selected.ordinal) {
-      const previous = category(row);
+      const previous = category(row, start);
       if (!previous) return null;
       if (previous === name) number++;
     }
@@ -44,6 +43,12 @@ export function planPositionLabel(slots: readonly PlanSlot[], slotId: string): s
   return label(slots, slotId);
 }
 
-export function sessionPositionLabel(positions: readonly SessionPosition[], positionId: string): string | null {
-  return label(positions, positionId);
+export function sessionPositionLabel(
+  positions: readonly SessionPosition[], positionId: string, start?: SessionStart,
+): string | null {
+  // El legado carece de reglas. Solo el inicio original distingue una libre de una ampliación del plan.
+  if (start && !start.rulesVersion) return null;
+  if (start?.origin.kind === "free" && start.plannedAtStart !== null) return null;
+  if (start?.origin.kind === "routine" && !start.plannedAtStart) return null;
+  return label(positions, positionId, start);
 }

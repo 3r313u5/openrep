@@ -20,7 +20,7 @@ function Version({ title, data }: { title: string; data?: SessionClosure }) {
         <time dateTime={data.start.habitDate}>{dateLabel(data.start.habitDate)}</time>
         {warmups > 0 && <p>{series(work)} de trabajo · {approximations(warmups)}</p>}
         {done.map(p =>
-          <p key={p.positionId}>{exerciseName(p)} · {positionLabel(data.positions, p)} · {recordedText(p)}</p>)}
+          <p key={p.positionId}>{exerciseName(p)} · {positionLabel(data, p)} · {recordedText(p)}</p>)}
         {!done.length && <p>Sin series de trabajo</p>}
       </> : <p>No se puede consultar esta versión ahora.</p>}
     </section>

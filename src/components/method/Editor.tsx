@@ -66,6 +66,13 @@ export function Editor({ draft, advanced, answers, update, save, preview, back, 
   const close = () => setModal(undefined);
   useBack(bindBack, modal ? undefined : back);
   useLayoutEffect(() => {
+    // Los avisos de límite y de guardado crecen por encima del control que los originó.
+    const current = document.activeElement;
+    if (!saving && current?.matches("[data-add], [data-save]") && root.current?.contains(current)) {
+      current.scrollIntoView({ block: "nearest", behavior: "instant" });
+    }
+  }, [message, saving]);
+  useLayoutEffect(() => {
     if (!focus.current || modal) return;
     const node = Array.from(root.current!.querySelectorAll<HTMLElement>("[data-block]"))
       .find(el => el.dataset.block === focus.current);
@@ -240,7 +247,7 @@ export function Editor({ draft, advanced, answers, update, save, preview, back, 
     <PersonalPace timing={timing} update={setTiming}/>
     {notice}
     <div className={s.row}>
-      <Action onClick={back}>Atrás</Action><Action waiting={saving && "Guardando…"} onClick={save}>Guardar borrador</Action>
+      <Action onClick={back}>Atrás</Action><Action data-save waiting={saving && "Guardando…"} onClick={save}>Guardar borrador</Action>
     </div>
     <Action primary onClick={preview}>Previsualizar</Action>
     {modal && <Sheet title={modal === "time" ? "Tiempo de la rutina" : modal === "group" ? "Agrupar series" :

@@ -3,7 +3,7 @@ import { useMethod } from "@/components/navigation/MethodContext";
 import type { Operation } from "@/lib/method-client/types";
 import type { SessionRead } from "@/lib/method/contracts";
 import { useAction, useObserved } from "./controls";
-import { dateLabel } from "./readings";
+import { sessionWhen } from "./readings";
 import css from "./profile.module.css";
 
 const correction = "POST /sessions/{sessionId}/corrections";
@@ -61,17 +61,16 @@ export type SessionCheck = ReturnType<typeof useSessionCheck>;
 
 export function SessionChanges({lookup, rows, restore, retry, onVoided}: {
   lookup: SessionCheck; rows?: readonly SessionRead[]; restore: () => void; retry?: () => void;
-  onVoided?: () => void;
+  onVoided?: (sessionId: string) => void;
 }) {
   const {client} = useMethod();
-  const seen = useObserved();
   const {changes, check, busy, error} = lookup;
   const [chosen, choose] = useState<string>();
   const change = changes.find(item => item.opId === chosen) ?? changes[0];
   const description = useId();
   const message = useRef<HTMLParagraphElement>(null);
   const transfer = useRef(false);
-  const result = useRef<{retry?: () => void; onVoided?: () => void}>(null);
+  const result = useRef<{retry?: () => void; onVoided?: typeof onVoided}>(null);
   useLayoutEffect(() => {
     result.current = {retry, onVoided};
     return () => { result.current = null; };
@@ -91,27 +90,24 @@ export function SessionChanges({lookup, rows, restore, retry, onVoided}: {
   if (!change || !client.operations) return null;
   const label = (op: Operation) => {
     const row = rows?.find(item => item.sessionId === op.resourceId);
-    if (seen.voided(op.resourceId)) return op.kind === correction ? "Recibo de la corrección" : "Recibo de la anulación";
-    const date = row?.state === "completed" ? " · " + dateLabel(row.data.closure.start.habitDate) : "";
-    return (op.kind === correction ? "Corrección" : "Anulación") + " por confirmar" + date;
+    const when = row && sessionWhen(row);
+    return (op.kind === correction ? "Recibo de la corrección" : "Recibo de la anulación") + (when ? " · " + when : "");
   };
   const waiting = busy === change.opId;
   return <section className={css.panel}>
-    {changes.length > 1 ? <label>Cambios por confirmar
+    {changes.length > 1 ? <label>Recibos de cambios
       <select ref={capture} id={description} value={changes.indexOf(change)} onChange={e => choose(changes[e.target.selectedIndex].opId)}>
         {changes.map((op,index) => <option key={op.opId} value={index}>{index+1} · {label(op)}</option>)}
       </select>
     </label> : <h3 id={description}>{label(change)}</h3>}
     <p ref={message} role={failed ? "alert" : undefined} className={failed ? css.error : undefined}>
-      {seen.voided(change.resourceId) ?
-        (failed || change.failure ? "No se ha podido completar la comprobación del recibo." : "Puedes consultar el recibo sin repetir el envío.") :
-        failed ? error.text : change.state === "acknowledged" ? "Falta comprobar el estado de la sesión." :
-          "Puedes consultar el resultado sin volver a enviar el cambio."}
+      {failed || change.failure ? "No se ha podido completar la comprobación del recibo. Tu copia sigue aquí." :
+        "Puedes consultar el recibo sin repetir el envío."}
     </p>
-    <button key={change.opId} type="button" className={css.primary} ref={capture}
+    <button key={change.opId} type="button" ref={capture}
       aria-describedby={description} aria-disabled={!!busy} onFocus={() => choose(change.opId)}
       onClick={() => check(change, (voided, refresh) => {
-        if (voided) result.current?.onVoided?.();
+        if (voided) result.current?.onVoided?.(change.resourceId);
         if (refresh) result.current?.retry?.();
       })}>
       {waiting ? "Comprobando…" : "Comprobar ahora"}

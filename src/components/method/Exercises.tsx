@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { LIVE_LIMITS as limits } from "@/lib/live-session";
 import { EXERCISES, exerciseById } from "@/lib/training-exercises";
@@ -8,7 +8,7 @@ import { canGroupManually } from "@/lib/method/progression";
 import { RULES } from "@/lib/method/rules";
 import { validDay, validSlot } from "@/lib/method/validation";
 import { ExerciseChoices, toggle } from "./Interview";
-import { exerciseName, positionName } from "./model";
+import { exerciseName, positionName, replaceExercise } from "./model";
 import { Action, decimal, focusField, numberOf } from "./ui";
 import s from "./Method.module.css";
 
@@ -42,6 +42,13 @@ function loadMode(id: VariantId): LoadMode {
 export function ExerciseForm({ day, edit, advanced, answers, update, cancel }: Props) {
   const [variant, setVariant] = useState(edit.replace ? undefined : edit.variant);
   const [error, setError] = useState("");
+  const formRef = useRef<HTMLFormElement>(null);
+  useLayoutEffect(() => {
+    const submit = formRef.current?.querySelector("button[type=submit]");
+    if (error && submit && submit === document.activeElement) {
+      submit.scrollIntoView({ block: "nearest", behavior: "instant" });
+    }
+  }, [error]);
   const first = edit.rows[0];
   const initial = first && !edit.replace ? first.target : null;
   const seconds = variant === "plancha";
@@ -79,17 +86,22 @@ export function ExerciseForm({ day, edit, advanced, answers, update, cancel }: P
         target.restSec % limits.restStepSec !== 0)) return fail("restSec", "Usa descansos de 0 a 600 segundos en pasos de 15.");
     }
     try {
+      const unit = seconds ? "seconds" : "reps";
+      if (edit.replace) {
+        if (edit.rows.some(row => row.unit !== unit)) return fail("search", "La unidad cambia. Añade este ejercicio por separado.");
+        const next = replaceExercise(day, edit.rows, variant, mode);
+        if (!next) return setError("Las series han cambiado. Cancela y vuelve a elegir el ejercicio.");
+        return update(next, first.slotId);
+      }
       let next = day;
       let focus = "";
       for (let i = 0; i < count; i++) {
         const original = edit.rows[i];
-        const timed = seconds ? "seconds" : "reps";
-        if (edit.replace && original.unit !== timed) return fail("search", "La unidad cambia. Añade este ejercicio por separado.");
         const slot: PlanSlot = {
           slotId: original?.slotId ?? crypto.randomUUID(), variant,
           ordinal: original?.ordinal ?? Math.max(0, ...next.slots.map(row => row.ordinal)) + 1,
-          kind: edit.replace ? original.kind : values.get("warmup") ? "warmup" : "work",
-          loadMode: mode, unit: timed, target: edit.replace ? { ...original.target, weightKg: null } : target,
+          kind: values.get("warmup") ? "warmup" : "work",
+          loadMode: mode, unit, target,
         };
         if (!validSlot(slot)) return fail("reps", "Revisa los valores de la serie.");
         next = editSlot(next, slot);
@@ -98,7 +110,7 @@ export function ExerciseForm({ day, edit, advanced, answers, update, cancel }: P
       update(next, focus);
     } catch { setError("Se admiten hasta " + limits.planMax + " ejercicios y " + limits.setsPerExerciseMax + " series por ejercicio."); }
   }
-  return <form className={s.stack} onSubmit={submit}
+  return <form ref={formRef} className={s.stack} onSubmit={submit}
     onChange={event => (event.target as HTMLElement).removeAttribute("aria-invalid")}>
     {!first || edit.replace ? <ExerciseChoices choices={choices} selected={variant ? [variant] : []}
       update={ids => setVariant(ids[0])} one/> : <strong>{exerciseName(first.variant)}</strong>}
@@ -122,8 +134,8 @@ export function ExerciseForm({ day, edit, advanced, answers, update, cancel }: P
         <label className={s.choice}><input type="checkbox" name="warmup" defaultChecked={first?.kind === "warmup"}/>Aproximación</label>
       </>}
     </div>}
-    <p role="status" className={s.danger}>{error}</p>
     <Action onClick={cancel}>Cancelar</Action>
+    <p role="status" className={s.danger}>{error}</p>
     <Action primary type="submit">{edit.replace ? "Sustituir ejercicio" : first ? first.kind === "warmup" ? "Aplicar a la aproximación" : "Aplicar a la serie" : "Añadir al día"}</Action>
   </form>;
 }

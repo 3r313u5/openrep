@@ -7,7 +7,7 @@ import { RULES } from "@/lib/method/rules";
 import { Card } from "./Card";
 import { Practice } from "./Practice";
 import { PositionText, Totals } from "./SessionDetails";
-import { summaryOperation, value } from "./readings";
+import { sessionWhen, summaryOperation, value } from "./readings";
 import { Reading, Title, Visit, useBack, useRead, type Back, type Scope } from "./controls";
 import css from "./profile.module.css";
 
@@ -98,7 +98,7 @@ function Confirmed({operation, onDone, bindBack}: Omit<Props,"opId"> & {operatio
   if (step === "detail") return <Detail read={read} advanced={data.level === "advanced"} close={() => close()} bindBack={bindBack}/>;
   return <section className={css.panel} ref={buttons}>
     <h2 tabIndex={-1}>{state.guest ? "Sesión guardada en este navegador" : "Sesión guardada"}</h2>
-    <p>{name}</p>
+    <p>{name} · {sessionWhen(read)}</p>
     <Totals session={read.data}/>
     {milestone && <h3>Llevas {RULES["rir.invitation"].value.day} días de entreno</h3>}
     {activated && practice ? <p tabIndex={-1} data-return="practice">Práctica activada</p> : invite && <>

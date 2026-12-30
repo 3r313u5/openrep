@@ -65,7 +65,7 @@ export function useNavigation(accessCurrent: () => boolean, draftId?: string) {
   const [page, setPage] = useState(initialPage);
   const pages = useRef(new Map<string, Page>());
   const active = useRef<Page | null>(page);
-  const removingLayer = useRef(false);
+  const removingLayer = useRef<{ navigate?: () => void } | null>(null);
   const fieldExit = useRef<Position | null>(null);
   const layers = useRef(new Set<() => void>());
   const current = useCallback(() => active.current === page, [page]);
@@ -76,7 +76,7 @@ export function useNavigation(accessCurrent: () => boolean, draftId?: string) {
     if (!current() || history.state?.visit !== page.key) return;
     if (layers.current.size && !history.state.layer) history.pushState({ visit: page.key, layer: true }, "");
     else if (!layers.current.size && history.state.layer && !removingLayer.current) {
-      removingLayer.current = true;
+      removingLayer.current = {};
       history.back();
     }
   }, [page.key, current]);
@@ -97,7 +97,7 @@ export function useNavigation(accessCurrent: () => boolean, draftId?: string) {
   }, []);
   useLayoutEffect(() => {
     active.current = page;
-    removingLayer.current = false;
+    removingLayer.current = null;
     pages.current.set(page.key, page);
     if (history.state?.visit !== page.key) history.replaceState({ visit: page.key }, "");
     fieldExit.current = null;
@@ -133,8 +133,10 @@ export function useNavigation(accessCurrent: () => boolean, draftId?: string) {
       if (!current()) return;
       if (page.key === event.state?.visit) {
         if (removingLayer.current) {
-          removingLayer.current = false;
-          sync();
+          const { navigate } = removingLayer.current;
+          removingLayer.current = null;
+          if (navigate) navigate();
+          else sync();
           return;
         }
         if (!event.state.layer) {
@@ -169,7 +171,13 @@ export function useNavigation(accessCurrent: () => boolean, draftId?: string) {
   }, [page, current, draftId, sync, bindBack]);
 
   function go(view: View, target?: string, detail?: Detail) {
-    if (!current()) return;
+    if (!current() || !accessCurrent()) return;
+    // Al crear el activo puede desaparecer antes su selector. Esperar al popstate
+    // de esa capa evita que el Atrás ya solicitado deshaga la visita nueva.
+    if (removingLayer.current) {
+      removingLayer.current.navigate ??= () => go(view, target, detail);
+      return;
+    }
     const next = visit(view, target, detail);
     const previous: Page = { ...page, position: fieldExit.current ?? capture() };
     if (page.view === "Sesión" && !page.detail && !page.target) previous.draftId = draftId;

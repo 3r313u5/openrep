@@ -1,5 +1,5 @@
-import type { LoadMode, PositionAdjustment, SessionPosition, SetFigures } from "../../lib/method/contracts.ts";
-import type { MethodState, Operation } from "../../lib/method-client/types.ts";
+import type { LoadMode, PositionAdjustment, SessionPosition, SessionStart, SetFigures } from "../../lib/method/contracts.ts";
+import type { CurrentPlan, MethodState, Operation } from "../../lib/method-client/types.ts";
 import { previewSet, reviewClosure, type MethodDraft } from "../../lib/method/session.ts";
 import { exerciseById } from "../../lib/training-exercises.ts";
 import { sessionPositionLabel } from "./position-labels.ts";
@@ -17,8 +17,19 @@ export const numberText = (n?: number | null) => n == null ? "" : String(n).repl
 export const series = (n: number) => n === 1 ? "1 serie" : `${n} series`;
 export const approximations = (n: number) => n === 1 ? "1 aproximación" : `${n} aproximaciones`;
 
-export function positionLabel(positions: MethodDraft["positions"], row: SessionPosition, lower = false) {
-  const text = sessionPositionLabel(positions, row.positionId) ?? (row.kind === "warmup" ? "Aproximación" : "Serie");
+// P4 valida el calendario. Una versión posterior puede conservar el ID y mover la fecha.
+export function reservedDate({ origin, occurrenceId }: SessionStart, plan: CurrentPlan) {
+  if (!occurrenceId || origin.kind !== "routine" || !plan.data ||
+    plan.data.plan.planId !== origin.plan.planId || plan.data.plan.version !== origin.plan.version) return null;
+  const active = plan.reservations.some(r => r.occurrenceId === occurrenceId && r.phase === "active");
+  if (!active || !plan.agenda.states.some(s => s.occurrenceId === occurrenceId && s.status === "available")) return null;
+  const item = plan.occurrences.find(o => o.occurrenceId === occurrenceId);
+  return item?.dayId === origin.dayId && item.plan.planId === origin.plan.planId &&
+    item.plan.version === origin.plan.version ? item.date : null;
+}
+
+export function positionLabel(session: Pick<MethodDraft, "start" | "positions">, row: SessionPosition, lower = false) {
+  const text = sessionPositionLabel(session.positions, row.positionId, session.start) ?? (row.kind === "warmup" ? "Aproximación" : "Serie");
   return lower ? text.toLocaleLowerCase("es") : text;
 }
 
@@ -38,7 +49,7 @@ export function progressText(draft: MethodDraft, row: SessionPosition) {
     return `${warmup ? "Aproximación" : "Trabajo"} · ${series(work.length)} ${work.length === 1 ? "hecha" : "hechas"}`;
   }
   if (planned === draft.positions.length) {
-    return `${positionLabel(draft.positions, row)} de ${planned} · ${covered} ${covered === 1 ? "hecha" : "hechas"}`;
+    return `${positionLabel(draft, row)} de ${planned} · ${covered} ${covered === 1 ? "hecha" : "hechas"}`;
   }
   const kind = warmup ? "Aproximación" : row.origin === "extra" ? "Extra" : "Trabajo";
   const extras = extra ? ` · ${extra} ${extra === 1 ? "extra" : "extras"}` : "";
