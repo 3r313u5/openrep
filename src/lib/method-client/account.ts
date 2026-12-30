@@ -1,4 +1,5 @@
-import type { AnyOperationEnvelope, OperationReceipt, SessionPointer } from "../method/contracts.ts";
+import type { AnyOperationEnvelope, OperationReceipt, SessionPointer, SessionRead } from "../method/contracts.ts";
+import { validateSessionRead } from "../method/validation.ts";
 import { checkPrevious, freeze, reopenSession, reserve, separate } from "./active.ts";
 import { award } from "./guest.ts";
 import { floor, observeSession } from "./observed.ts";
@@ -41,9 +42,34 @@ async function checkBase(rows: RowsForOwner, e: AnyOperationEnvelope) {
 
 async function store(rows: RowsForOwner, item: Held, patch: Partial<Operation>): Promise<Held> {
   const view = { ...item.view, canRetry: false, failure: undefined, ...patch, rev: item.view.rev + 1 };
-  const saved = { ...item, view };
+  const saved = { ...item, view, observed: undefined };
   await rows.put("operation", saved, view.opId);
   return saved;
+}
+
+function verifiedSession(e: AnyOperationEnvelope, appliedRev: number, read: SessionRead) {
+  ensure(e.kind === "POST /closures" || e.kind === "POST /sessions/{sessionId}/corrections" ||
+    e.kind === "POST /sessions/{sessionId}/void", "uncertain");
+  ensure(validateSessionRead(read) && read.sessionId === e.resourceId && read.rev >= appliedRev &&
+    read.state !== "incomplete", "uncertain");
+  if (read.state !== "completed") return read;
+  const { provenance, closure } = read.data;
+  if (e.kind === "POST /closures") {
+    const { start } = e.command.data;
+    ensure(provenance === "method" && closure.start.occurrenceId === start.occurrenceId &&
+      closure.start.startedAt === start.startedAt && closure.start.habitDate === start.habitDate, "uncertain");
+  } else {
+    ensure(e.kind === "POST /sessions/{sessionId}/corrections", "uncertain");
+    const { positionId, baseSetRev, changes } = e.command.data;
+    const done = closure.positions.find(p => p.positionId === positionId)?.done;
+    ensure(done && done.rev > baseSetRev && done.rev - baseSetRev - 1 <= read.rev - appliedRev, "uncertain");
+    if (done.rev === baseSetRev + 1) {
+      for (const key of Object.keys(changes) as (keyof typeof changes)[]) {
+        ensure(done[key] === changes[key], "uncertain");
+      }
+    }
+  }
+  return read;
 }
 
 function fail(error: unknown): Failure {
@@ -114,33 +140,46 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
   async function reconcile(item: Held): Promise<Operation> {
     const { envelope: e, view } = item;
     ensure(item.receipt, "blocked");
-    receipt(item.receipt, e);
+    const { appliedRev } = receipt(item.receipt, e);
     const guard = fence(item);
+    async function acknowledged(rows: RowsForOwner) {
+      const saved = await match(rows, view, e);
+      ensure(saved.view.state === "acknowledged" && receipt(saved.receipt, e).appliedRev === appliedRev &&
+        await rows.get("inflight", resourceKey(e)) === view.opId, "stale");
+      return saved;
+    }
     try {
-      const read = await reader.effective(e, guard);
+      const read = await reader.effective(e, guard).catch(async error => {
+        // El cambio de incomplete a completed también invalida el GET anterior.
+        // Solo una lectura efectiva asociada a este mismo acuse puede sustituirlo.
+        if (!(error instanceof ClientError) || error.failure.reason !== "stale" || !access.current()) throw error;
+        const observed = await transaction(access, "readonly", async rows => (await acknowledged(rows)).observed);
+        if (!observed || !validateSessionRead(observed)) throw error;
+        return observed;
+      });
       const deleted = "deleted" in read && read.deleted;
-      const current = "sessionId" in read ? read : undefined;
-      ensure(read.rev >= item.receipt.appliedRev && current?.state !== "incomplete", "uncertain");
-      if (current?.state === "completed" && e.kind === "POST /closures") {
-        ensure(current.data.provenance === "method" && current.data.closure.start.occurrenceId ===
-          e.command.data.start.occurrenceId && current.data.closure.start.startedAt === e.command.data.start.startedAt,
-        "uncertain");
-      }
-      if (e.kind === "POST /sessions/{sessionId}/void") ensure(current?.state === "voided", "uncertain");
+      const detail = "sessionId" in read ? verifiedSession(e, appliedRev, read) : undefined;
+      ensure(read.rev >= appliedRev, "uncertain");
       if (e.verb === "DELETE") ensure(deleted, "uncertain");
       let invited = false;
-      if (e.kind === "POST /closures" && !e.command.source && current?.state === "completed") {
+      if (e.kind === "POST /closures" && !e.command.source && detail?.state === "completed") {
         const habit = await reader.habit({}, guard);
-        ensure(habit.dates.includes(current.data.closure.start.habitDate), "uncertain");
+        ensure(habit.dates.includes(detail.data.closure.start.habitDate), "uncertain");
         invited = habit.rirInvitationOpId === view.opId;
         if (invited) await reader.profile(guard);
       }
       const result = await write(async rows => {
-        const pending = await match(rows, view, e);
+        const pending = await acknowledged(rows);
         const key = resourceKey(e);
         const minimum = await rows.get("floor", key);
-        ensure(minimum && read.rev >= minimum.rev && (!minimum.deleted || deleted || current?.state === "voided"), "uncertain");
-        const milestone = invited ? await award(rows, view.opId) : {};
+        const current = detail && pending.observed ? verifiedSession(e, appliedRev, pending.observed) : detail;
+        ensure(minimum && (current ?? read).rev === minimum.rev &&
+          (!minimum.deleted || deleted || current?.state === "voided"), "uncertain");
+        if (current) {
+          const pointer = await rows.get("pointer", current.sessionId);
+          ensure(pointer?.rev === current.rev && pointer.state === current.state, "uncertain");
+        }
+        const milestone = invited && current?.state === "completed" ? await award(rows, view.opId) : {};
         const confirmed: Operation = { ...view, ...milestone, rev: view.rev + 1, state: "confirmed", current,
           canRetry: false, frozen: undefined, failure: undefined };
         if (e.kind === "POST /closures" && current && !e.command.source) {

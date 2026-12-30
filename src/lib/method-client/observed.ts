@@ -27,6 +27,17 @@ export async function observeSession(rows: RowsForOwner, p: SessionPointer | Ses
     prior?.rev === p.rev ? prior.state : "incomplete";
   if (prior?.rev === p.rev && prior.state === state) return true;
   await rows.put("pointer", { sessionId: id, rev: p.rev, state }, id);
+  // La consulta de otra pestaña puede completar antes el mismo acuse. Guardar el
+  // detalle solo en esa orden, sin convertir un puntero en prueba del contenido.
+  const inflight = await rows.get("inflight", key);
+  if (inflight) {
+    const item = await rows.get("operation", inflight);
+    if (item?.view.state === "acknowledged" && item.view.resourceId === id &&
+        item.receipt?.opId === inflight && item.receipt.appliedRev <= p.rev) {
+      const observed = "data" in p && state !== "incomplete" ? p : undefined;
+      if (observed || item.observed) await rows.put("operation", { ...item, observed }, inflight);
+    }
+  }
   // Las filas antes desconocidas de la página siguiente pertenecen al mismo corte.
   // Sí importa una revisión nueva de una fila conocida, incluso si ya no hay resumen.
   if (prior || (state !== "incomplete" && (!continuation || minimum))) {
