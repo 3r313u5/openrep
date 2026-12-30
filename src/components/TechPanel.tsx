@@ -7,7 +7,7 @@ const CONTRACT = `interface TrainingRepository {
 
 function Card({ title, children }: { title: React.ReactNode; children: React.ReactNode }) {
   return (
-    <article className="min-w-0 rounded-2xl border border-[color:var(--panel-border)] p-4">
+    <article className="min-w-0 rounded-2xl border border-[color:var(--panel-border)] p-[min(1rem,5vw)]">
       <h3 className="text-base font-semibold">{title}</h3>
       <div className="mt-2 space-y-2 text-sm leading-relaxed text-fg-soft">{children}</div>
     </article>
@@ -28,85 +28,102 @@ export function TechPanel({ version }: { version: string }) {
         <ChevronDown aria-hidden className="tech-chevron h-5 w-5 flex-none text-fg-soft" />
       </summary>
 
-      <div className="grid gap-3 px-4 pb-4 sm:px-5 sm:pb-5 md:grid-cols-2">
-        <Card
-          title={
-            <>
-              <code className="code">null !== 0</code> como regla de dominio
-            </>
-          }
-        >
+      <div className="grid gap-3 px-[min(1rem,5vw)] pb-4 sm:px-5 sm:pb-5 md:grid-cols-2">
+        <Card title="Método actual en Hoy, Plan y Perfil">
           <p>
-            «Sin registrar» y «cero» son datos distintos. <code className="code">null</code> es
-            «nadie lo ha anotado»; <code className="code">0</code> es «descanso anotado». El modelo
-            nunca convierte uno en otro: ni al validar, ni al guardar, ni al sumar una sesión.
+            El navegador guarda tu actividad de invitado en <code className="code">IndexedDB</code>.
+            Con o sin cuenta, también guarda ahí el borrador de sesión y los cambios pendientes.
           </p>
           <p>
-            Por eso el total de una semana vacía es «—» y no 0, y el mapa pinta tres estados:
-            trama discontinua, gris sólido y escala de color.
-          </p>
-        </Card>
-
-        <Card title="SVG accesible, sin runtime 3D">
-          <p>
-            El maniquí son dos SVG dibujados a mano: media silueta reflejada y 15 zonas. No hay
-            WebGL ni librería 3D que descargar; pesa unos pocos kB y se imprime nítido a cualquier
-            tamaño.
+            La API del método (<code className="code">/api/v2</code>) separa los permisos de
+            lectura y escritura. Guardar en el servidor requiere conexión y el permiso de
+            escritura activo tanto en el servidor como en tu cuenta.
           </p>
           <p>
-            Cada zona es un <code className="code">role=&quot;button&quot;</code> con{" "}
-            <code className="code">aria-pressed</code> y un nombre que incluye sus series. Se
-            recorre con Tab y se activa con Enter o Espacio; la lista de grupos ofrece lo mismo
-            sin depender de la puntería.
-          </p>
-        </Card>
-
-        <Card
-          title={
-            <>
-              Contrato <code className="code">TrainingRepository</code>
-            </>
-          }
-        >
-          <pre className="num whitespace-pre-wrap break-words rounded-xl border border-[color:var(--panel-border)] bg-[color:var(--field-bg)] p-3 text-xs leading-relaxed text-fg">
-            <code>{CONTRACT}</code>
-          </pre>
-          <p>
-            La interfaz solo conoce este contrato. Lo cumplen dos repositorios: sin cuenta,{" "}
-            <code className="code">localStorage</code> (clave{" "}
-            <code className="code">openrep.v2</code>); con sesión iniciada, la API de la cuenta.
-            Cada guardado solo escribe las semanas que has tocado, así que dos pestañas no se
-            pisan. Si lo guardado en el navegador está dañado, el repositorio se bloquea: avisa y
-            no escribe nada hasta que pulsas «Guardar y sustituir», y antes conserva una copia
-            verificada del original.
+            Iniciar sesión no copia tus datos de invitado. Con escritura activa, en «Traer datos
+            de este navegador» eliges qué registros compatibles copiar y confirmas la selección.
+            Los originales se conservan.
           </p>
         </Card>
 
         <Card title="Cuentas y servidor">
-          <ul className="list-disc space-y-1.5 pl-5">
+          <ul className="list-disc space-y-1.5 pl-[min(1.25rem,7vw)]">
             <li>
-              <strong className="font-semibold text-fg">PostgreSQL</strong>: una fila por cuenta,
-              semana y grupo. «Sin dato» es que no hay fila y el <code className="code">0</code>{" "}
-              se guarda como <code className="code">0</code>: la misma semántica que en el
-              navegador.
+              <strong className="font-semibold text-fg">PostgreSQL</strong> separa los datos por
+              cuenta. Sin base de datos solo hay modo invitado.
             </li>
             <li>
-              <strong className="font-semibold text-fg">Sesiones</strong>: un token opaco en una
-              cookie <code className="code">HttpOnly</code>. La base guarda solo su huella y cada
-              petición se valida contra PostgreSQL, sin caché de sesión.
+              El token de sesión viaja en una cookie <code className="code">HttpOnly</code>.
+              En cada petición autenticada, el servidor comprueba su huella en la base de datos,
+              sin caché de sesión.
             </li>
             <li>
-              <strong className="font-semibold text-fg">Redis</strong>: freno de intentos de acceso
-              y reflejo de la cuota semanal. Si falta, se usa la memoria del proceso.
+              <strong className="font-semibold text-fg">Redis o Valkey</strong> cuentan los
+              intentos de acceso y mantienen una copia de la cuota semanal consumida. Si no se
+              configuran, se usa la memoria del proceso.
             </li>
           </ul>
+        </Card>
+
+        <Card title="Mapa muscular de Perfil">
           <p>
-            Un despliegue sin base de datos configurada funciona entero en modo local: no ofrece
-            cuentas y nada sale del navegador.
+            «Realizada» muestra por defecto el volumen de las sesiones de los últimos siete días.
+            «Planificada» muestra el de la rutina. Se excluyen las aproximaciones y las
+            anotaciones manuales del registro semanal.
           </p>
           <p>
-            Dominio puro en TypeScript con tests en <code className="code">node:test</code>, que
-            también verifican el contraste AA de la paleta en ambos temas.
+            Puedes tocar el mapa, recorrer los 15 grupos con «Anterior» y «Siguiente» o elegir
+            uno en «Ver todos los músculos». Las etiquetas distinguen «0 series», «Sin datos»
+            y «Sin clasificar».
+          </p>
+        </Card>
+
+        <Card title="Historial y correcciones">
+          <p>
+            En Perfil → Historial puedes corregir una serie hecha si tienes permiso de escritura
+            y la sesión no tiene cambios pendientes. El método comprueba las versiones de la sesión
+            y de la serie y conserva el cierre original.
+          </p>
+          <p>
+            Si falta la confirmación del servidor, «Comprobar ahora» consulta el recibo sin
+            repetir el envío.
+          </p>
+          <p>
+            En el registro anterior, «Sesiones de esta semana» solo permite anular sesiones.
+          </p>
+        </Card>
+
+        <Card title="Registro semanal anterior">
+          <p>
+            <code className="code">TrainingRepository</code> gestiona las anotaciones semanales.
+            Como invitado las guardas en <code className="code">localStorage</code> con la clave{" "}
+            <code className="code">openrep.v2</code>. Con cuenta se consultan en{" "}
+            <code className="code">/api/weeks</code> y son de solo lectura si tienes acceso al método.
+          </p>
+          <pre className="num whitespace-pre-wrap break-words rounded-xl border border-[color:var(--panel-border)] bg-[color:var(--field-bg)] p-[min(0.75rem,4vw)] text-xs leading-relaxed text-fg">
+            <code>{CONTRACT}</code>
+          </pre>
+          <p>
+            El guardado habitual solo actualiza las semanas modificadas. Si los datos locales
+            están dañados, se bloquea. «Guardar y sustituir» crea y verifica una copia del original
+            antes de reemplazarlo.
+          </p>
+        </Card>
+
+        <Card title="Mapa del registro semanal">
+          <p>
+            En cada músculo, <code className="code">null</code> significa «sin registrar»
+            (trama) y <code className="code">0</code>, «descanso anotado» (gris). Las series
+            se muestran en color. El total de una semana vacía es «—».
+          </p>
+          <p>
+            Los dos SVG, de frente y de espalda, reflejan media silueta para dibujar el cuerpo.
+            Tab recorre las zonas principales y Enter o Espacio seleccionan la zona. Cada una
+            anuncia el músculo y sus series. También puedes usar la lista «Los 15 grupos».
+          </p>
+          <p>
+            Las pruebas de <code className="code">node:test</code> comprueban el contraste AA de
+            los textos en ambos temas.
           </p>
         </Card>
       </div>
