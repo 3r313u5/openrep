@@ -163,6 +163,7 @@ export function transport(access: Access) {
   const requests = new Map<string, number>();
   let caps: MethodCapabilities | undefined;
   const readable = () => access.current() && caps?.methodReadable === true;
+  const legacy = () => access.current() && caps?.methodReadable === false && caps.methodEnabled === false;
   const scope = () => readable() && caps?.methodEnabled === true && word(caps.dedupScope) ? caps.dedupScope : null;
 
   async function request(channel: string, path: string, envelope?: AnyOperationEnvelope,
@@ -208,14 +209,23 @@ export function transport(access: Access) {
   async function capabilities() {
     try {
       const data = await request("capabilities", ROOT + "/capabilities");
-      ensure(natural(data.minClient) && data.minClient <= 2 && data.minClient > 0, "blocked", "client_outdated");
-      caps = { minClient: data.minClient, methodReadable: data.methodReadable === true,
-        methodEnabled: data.methodEnabled === true, dedupScope: word(data.dedupScope) ? data.dedupScope : null };
+      ensure(natural(data.minClient) && data.minClient > 0, "uncertain");
+      if (data.minClient > 2) {
+        access.invalidate?.("outdated");
+        throw new ClientError("blocked", "client_outdated");
+      }
+      // E0 declara explícitamente methodEnabled: false y no conoce methodReadable.
+      // Una respuesta truncada o contradictoria no autoriza el repositorio anterior.
+      caps = { minClient: data.minClient,
+        methodReadable: data.methodReadable === true ? true :
+          data.methodReadable === false || data.methodReadable === undefined ? false : undefined,
+        methodEnabled: typeof data.methodEnabled === "boolean" ? data.methodEnabled : undefined,
+        dedupScope: word(data.dedupScope) ? data.dedupScope : null };
     } catch (error) {
       if (!(error instanceof ClientError && error.failure.reason === "stale")) caps = undefined;
       throw error;
     }
   }
-  return { request, readable, scope, capabilities };
+  return { request, readable, legacy, scope, capabilities };
 }
 export type Transport = ReturnType<typeof transport>;

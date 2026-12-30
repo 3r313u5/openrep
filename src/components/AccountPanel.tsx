@@ -8,6 +8,9 @@ import { confirmImport, previewImport, type Preview } from "@/lib/api-repository
 import { TIER_LABELS } from "@/lib/quotas";
 import { Modal } from "./Modal";
 import { MethodContext } from "./navigation/MethodContext";
+import { inspectLegacy } from "./navigation/account-history";
+import { sessionSource } from "./navigation/destination";
+import type { CompletedSession } from "@/lib/live-session";
 import type { ImportCategory, MethodPreview } from "@/lib/method-client/types";
 import { ApiError, accountRequest, cancelAuthentication, isCurrent, requireCurrent, signIn, signOut, signUp, type Session } from "./use-session";
 
@@ -34,7 +37,8 @@ const categories: [ImportCategory, string][] = [
 ];
 
 function ImportPanel({ access, onClose, onImported }: Pick<AccountPanelProps, "access" | "onClose" | "onImported">) {
-  const client = useContext(MethodContext)?.client;
+  const context = useContext(MethodContext);
+  const client = context?.client;
   const [method, setMethod] = useState<MethodPreview | null>(null);
   const [chosen, setChosen] = useState<ImportCategory[]>([]);
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -59,6 +63,9 @@ function ImportPanel({ access, onClose, onImported }: Pick<AccountPanelProps, "a
   const available = !!preview && (preview.weeks.length + preview.sessions.length > 0 ||
     !!method && Object.values(method.counts).some(count => count > 0));
 
+  if (!context || sessionSource(context.state) === "blocked" || (context.state.readable && !context.state.writable))
+    return <p>La importación necesita acceso de escritura. Los originales siguen en este navegador.</p>;
+
   async function run() {
     if (busy) return;
     if (preview && !selected) {
@@ -68,6 +75,10 @@ function ImportPanel({ access, onClose, onImported }: Pick<AccountPanelProps, "a
     }
     const check = () => {
       requireCurrent(access);
+      const state = client?.getSnapshot();
+      if (!state || sessionSource(state) === "blocked" || state.readable !== context?.state.readable ||
+        (state.readable && !state.writable))
+        throw new Error("Falta comprobar el acceso de escritura.");
       if (preview && preview.to !== user.id) throw new Error("Ha cambiado la cuenta.");
       if (!mounted.current) throw new Error("Se ha cerrado la copia.");
     };
@@ -93,11 +104,11 @@ function ImportPanel({ access, onClose, onImported }: Pick<AccountPanelProps, "a
         setPreview(next);
       } else {
         const records = client?.records;
-        const detail = records ? async (id: string) => {
-          const result = await records.session(id);
+        const detail = records ? async (session: CompletedSession) => {
+          const result = await inspectLegacy(records, session);
           check();
-          if (!result.ok || result.value.state === "incomplete") throw new Error("Falta comprobar una sesión.");
-          return result.value.state === "completed";
+          if (result === "unknown") throw new Error("Falta comprobar una sesión.");
+          return result === "found";
         } : undefined;
         const result = weeks || sessions
           ? await confirmImport(localStorage, accountRequest(access), check, preview, { weeks, sessions }, detail, eligible)
