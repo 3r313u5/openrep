@@ -49,11 +49,26 @@ function checkLocalDelta(from, to, op, created) {
   const id = op.resourceId, slot = op.frozen.start.occurrenceId;
   const changed = new Set(["counter:agenda", "operation:" + op.opId, "session:" + id, "occurrence:" + slot,
     "inflight:/sessions/" + id]);
-  if (created) for (const key of ["counter:activity", "counter:cut", "current:", "consumed:" + slot,
-    "floor:/sessions/" + id, "pointer:" + id, "sessionOccurrence:" + id]) changed.add(key);
+  const owner = "u:" + from.view.owner;
+  const get = (type, key) => to.rows.find(([[u, t, k]]) => u === owner && t === type && k === key)?.[1];
+  const expected = structuredClone(from.rows);
+  if (created) {
+    for (const key of ["counter:activity", "counter:cut", "consumed:" + slot,
+      "floor:/sessions/" + id, "pointer:" + id, "sessionOccurrence:" + id]) changed.add(key);
+    // Solo la lectura de la nueva ocupación actualiza la marca de agenda de este titular.
+    const prior = (type, key) => expected.find(([[u, t, k]]) => u === owner && t === type && k === key);
+    const entry = prior("current", "")[1].agenda.states.find(o => o.occurrenceId === slot);
+    assert.equal(entry.status, "available");
+    entry.status = "completed";
+    assert.equal(get("consumed", slot), entry.status);
+    assert.equal(get("sessionOccurrence", id), slot);
+    const agenda = get("counter", "agenda");
+    assert.ok(Number.isSafeInteger(agenda) && agenda > prior("counter", "agenda")[1]);
+    assert.equal(get("counter", "observedAgenda"), agenda, "Marca de agenda desfasada");
+    prior("counter", "observedAgenda")[1] = agenda;
+  }
   const unaffected = list => list.filter(([[, type, key]]) => !changed.has(type + ":" + key));
-  same(unaffected(from.rows), unaffected(to.rows), "Cambio local ajeno al cierre");
-  const get = (type, key) => to.rows.find(([[, t, k]]) => t === type && k === key)?.[1];
+  same(unaffected(expected), unaffected(to.rows), "Cambio local ajeno al cierre");
   assert.equal(get("inflight", "/sessions/" + id), undefined);
   assert.equal(get("session", id).phase, "completed");
   assert.deepEqual(get("occurrence", slot), get("session", id));
