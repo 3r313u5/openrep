@@ -1,8 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { ActiveSession, Close } from "@/lib/method-client/types";
 import type { SessionPosition } from "@/lib/method/contracts";
-import { reviewClosure } from "@/lib/method/session";
-import { editText, exerciseName, figuresText, series, type Back } from "./method-session";
+import { editText, exerciseName, figuresText, positionLabel, reviewWork, series, type Back } from "./method-session";
 import { useBack } from "./MethodFields";
 
 export function MethodReview({ active, bindBack, onContinue, onClose, onEdit, onDiscard, busy, saving, error, retry }: {
@@ -15,12 +14,9 @@ export function MethodReview({ active, bindBack, onContinue, onClose, onEdit, on
   const [checked, setChecked] = useState<string[] | null>(null);
   const [reason, setReason] = useState("");
   const { draft } = active;
-  const { pending, edited, done, removed, skipped } = reviewClosure(draft);
+  const { pending, edited, done, removed, skipped, work, extra, planned, covered } = reviewWork(draft);
   const unreviewed = edited.find(p => !exclude.includes(p.positionId));
-  const work = done.filter(p => p.kind === "work");
-  const extra = work.filter(p => p.origin === "extra").length;
-  const planned = draft.start.plannedAtStart?.length;
-  const covered = work.length - extra;
+  const warmups = done.length - work.length;
   const complete = planned !== undefined && covered === planned && !!planned;
   const eligible = pending.filter(p => p.kind === "work");
   const ids = eligible.filter(p => checked?.includes(p.positionId)).map(p => p.positionId);
@@ -43,35 +39,36 @@ export function MethodReview({ active, bindBack, onContinue, onClose, onEdit, on
   }
 
   const action = saving ? "Guardando sesión" : retry ? "Reintentar" :
-    unreviewed ? `Volver a la serie ${unreviewed.ordinal}` : ids.length ? `Añadir ${ids.length} y guardar` :
-    empty ? "Cerrar sin series" : complete || planned === undefined ? "Guardar sesión" : `Guardar ${series(work.length)}`;
+    unreviewed ? `Volver a la ${positionLabel(unreviewed, true)}` : ids.length ? `Añadir ${ids.length} y guardar` :
+    empty ? (warmups ? "Cerrar sin series de trabajo" : "Cerrar sin series") :
+    complete || planned === undefined ? "Guardar sesión" : `Guardar ${series(work.length)}`;
 
   return (
     <section className="ms-stack ms-review">
       <h2 tabIndex={-1} ref={title} aria-describedby={retry ? "ms-close-error" : undefined}>
-        {retry ? "Error de guardado" : unreviewed ? `La serie ${unreviewed.ordinal} tiene valores sin registrar` :
+        {retry ? "Error de guardado" : unreviewed ? `La ${positionLabel(unreviewed, true)} tiene valores sin registrar` :
           bulk ? "Revisa las series pendientes" : "Revisar sesión"}
       </h2>
       {unreviewed ? <>
         <p>{exerciseName(unreviewed)} · {editText(unreviewed)}</p>
         <button type="button" onClick={() => setExclude([...exclude, unreviewed.positionId])}>Guardar sin esos valores</button>
       </> : <>
-        {planned !== undefined ? <p>{complete ? "" : "Has registrado "}{covered} de {planned} series</p>
-          : <p>Sesión libre · Sin plan previsto · {series(work.length)}</p>}
-        {planned !== undefined && extra > 0 && <p>Extras · {series(extra)}</p>}
-        {done.length > work.length && <p>Aproximaciones · {done.length - work.length}</p>}
-        {empty && <p>Hoy contará como día de entreno, con 0 series</p>}
+        {planned ? <p>{complete ? "" : "Has registrado "}{covered} de {series(planned)} de trabajo</p>
+          : <p>{planned === undefined ? "Sesión libre · Sin plan previsto" : "Sin objetivo de trabajo"} · {series(work.length)} de trabajo</p>}
+        {!!planned && extra > 0 && <p>Extras · {series(extra)}</p>}
+        {warmups > 0 && <p>Aproximaciones · {warmups}</p>}
+        {empty && <p>Hoy contará como día de entreno, con 0 series{warmups ? " de trabajo" : ""}</p>}
         {done.map(row => (
           <button type="button" key={row.positionId} className="ms-row" onClick={() => onEdit(row)}>
-            <strong>{exerciseName(row)} · Serie {row.ordinal}</strong>
-            <span>{row.kind === "warmup" ? "Aproximación · " : ""}{figuresText(row)}</span>
+            <strong>{exerciseName(row)} · {positionLabel(row)}</strong>
+            <span>{figuresText(row)}</span>
             <span>Corregir</span>
           </button>
         ))}
         {[...skipped, ...removed].map(row => <p key={row.positionId}>
-          {exerciseName(row)} · Serie {row.ordinal} · {row.state === "skipped" ? "Omitida" : "Quitada"}
+          {exerciseName(row)} · {positionLabel(row)} · {row.state === "skipped" ? "Omitida" : "Quitada"}
         </p>)}
-        {edited.map(row => <p key={row.positionId}>Serie {row.ordinal} · Ajustes excluidos · {editText(row)}</p>)}
+        {edited.map(row => <p key={row.positionId}>{positionLabel(row)} · Ajustes excluidos · {editText(row)}</p>)}
         {eligible.length > 0 && !bulk && <button type="button" onClick={() => setChecked(eligible.map(p => p.positionId))}>
           {eligible.length === 1 ? "También hice la pendiente" : `También hice las ${eligible.length} pendientes`}
         </button>}
