@@ -33,11 +33,12 @@ import { BalancePanel } from "./BalancePanel";
 import { BodyMap } from "./BodyMap";
 import { DevPanel } from "./DevPanel";
 import { ExercisePanel } from "./ExercisePanel";
-import { Header, PORTFOLIO_URL } from "./Header";
+import { PORTFOLIO_URL } from "./Header";
 import { LiveSession } from "./LiveSession";
 import { useSessionTaps } from "./live/session-tap";
 import type { LiveSessionState } from "./live/types";
 import { MuscleInspector } from "./MuscleInspector";
+import { Modal } from "./Modal";
 import { QuickSession, hasPendingQuick } from "./QuickSession";
 import { StrengthCalculator } from "./StrengthCalculator";
 import { SummaryStats } from "./SummaryStats";
@@ -45,7 +46,15 @@ import { TechPanel } from "./TechPanel";
 import { WeekBar } from "./WeekBar";
 import { Welcome } from "./Welcome";
 import { SessionHistory } from "./live/SessionHistory";
-import { useNavigation } from "./navigation/useNavigation";
+import { exclusive } from "@/lib/training-store";
+import { readDraft } from "@/lib/live-draft";
+import { MethodHome } from "./method/MethodHome";
+import { MethodPlan } from "./method/MethodPlan";
+import { MethodProfileView } from "./profile/MethodProfileView";
+import { ThemeToggle } from "./ThemeToggle";
+import { closureDetail, sessionMode } from "./navigation/destination";
+import { SessionVisit } from "./navigation/SessionVisit";
+import { useNavigation, type View } from "./navigation/useNavigation";
 import { MethodContext } from "./navigation/MethodContext";
 import { workspace } from "./navigation/workspace";
 import { isCurrent, useSession, type Session } from "./use-session";
@@ -88,7 +97,58 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
   const live = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot);
   const methodState = useSyncExternalStore(method.subscribe, method.getSnapshot, method.getServerSnapshot);
-  const { view, target, go } = useNavigation(methodState.active?.draft.start.sessionId ?? live.draft?.id);
+  const adopted = methodState.previous === "adopted";
+  const previous = adopted ? null : live.draft;
+  const visit = useNavigation(method.current, methodState.active?.draft.start.sessionId ?? previous?.id);
+  const { view, target, bindBack } = visit;
+  const [transfer, setTransfer] = useState<{ key: string; message: string; busy: boolean }>();
+  const transferring = useRef(false);
+  const initialized = live.ready && methodState.status !== "loading";
+  const methodAvailable = methodState.readable && methodState.status === "ready";
+  const modeOfSession = sessionMode(methodState, previous?.status, live.draftUnreadable);
+  const compatible = modeOfSession === "compatible";
+  const needsAdoption = modeOfSession === "adopt";
+  const unsafe = methodState.previous === "changed" || live.draftUnreadable;
+  const legacySession = modeOfSession === "frozen" || compatible || modeOfSession === "unreadable";
+  const tools = (view === "Plan" && (!!target && !target.startsWith("plan-") || compatible)) ||
+    (view === "Perfil" && (!!target && target !== "perfil-historial" || compatible));
+  const historyOnly = target === "live-history-title" || (target === "previous-session" && !legacySession);
+  const sessionView = view === "Sesión";
+  const workout = sessionView && !historyOnly && modeOfSession === "method";
+  const directProfile = view === "Perfil" && !tools && methodAvailable;
+  function go(next: View, anchor?: string) {
+    if (method.current()) visit.go(next, anchor);
+  }
+  function select(kind: "pending" | "summary", opId: string) {
+    if (!method.current() || !visit.current()) return;
+    const detail = closureDetail(method.getSnapshot(), kind, opId);
+    if (detail) visit.go("Sesión", undefined, detail);
+  }
+  const events = {
+    onPending: (id: string) => select("pending", id),
+    onSummary: (id: string) => select("summary", id),
+  };
+  async function adopt() {
+    if (transferring.current || !methodState.writable || !method.current() || !visit.current()) return;
+    transferring.current = true;
+    setTransfer({ key: visit.key, message: "Comprobando la copia…", busy: true });
+    try {
+      const result = await exclusive("live-v1", async () => {
+        if (!method.current() || !visit.current()) return;
+        const source = readDraft(localStorage, scope);
+        if (source.unreadable || JSON.stringify(source.draft) !== JSON.stringify(live.draft)) return;
+        return method.adoptPrevious();
+      });
+      if (!method.current() || !visit.current()) return;
+      if (!result?.ok || result.value === "finishing") throw new Error();
+      const active = method.getSnapshot().active;
+      if (previous && active?.draft.start.sessionId === previous.id) go("Sesión");
+      else setTransfer({ key: visit.key, message: "Historial comprobado. Conservamos el original.", busy: false });
+    } catch {
+      if (method.current() && visit.current()) setTransfer({ key: visit.key,
+        message: "No se pudo comprobar la copia. Conservamos el original. Vuelve a intentarlo.", busy: false });
+    } finally { transferring.current = false; }
+  }
   const [editing, setEditing] = useState<{ id: string; sets: number } | null>(null);
   const [quickPending, setQuickPending] = useState(() => hasPendingQuick(scope));
   const [email, setEmail] = useState("");
@@ -156,7 +216,7 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   const [mode, setMode] = useState<VolumeMode>("direct");
   const [undo, setUndo] = useState<UndoStep | null>(null);
   const [announcement, setAnnouncement] = useState("");
-  // Ventana abierta desde la barra: entrar, crear cuenta, la ficha de la cuenta o el Panel Dev.
+  // Ventana abierta desde Ajustes: entrar, crear cuenta, la ficha de la cuenta o el Panel Dev.
   const [dialog, setDialog] = useState<AuthMode | "account" | "dev" | null>(null);
 
   const weekKey = pickedWeek ?? currentWeek;
@@ -237,12 +297,20 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   };
 
   // El formulario heredado conserva en memoria el texto todavía sin registrar.
-  const inputPending = live.draft?.status === "active" && editing?.id === live.draft.id &&
-    editing.sets === live.draft.sets.length;
+  const inputPending = previous?.status === "active" && editing?.id === previous.id &&
+    editing.sets === previous.sets.length;
+  const [leaving, setLeaving] = useState(false);
+  useLayoutEffect(() => {
+    if (sessionView && legacySession && inputPending) return bindBack(() => setLeaving(true));
+  }, [sessionView, legacySession, inputPending, bindBack]);
+  function exitLegacy() {
+    if (inputPending) setLeaving(true);
+    else go("Hoy");
+  }
   const unsaved = state.pending || quickPending || inputPending || (volatile && !!live.draft);
   function training() {
     setDialog(null);
-    go("Sesión");
+    go("Sesión", uncertain ? "previous-session" : undefined);
   }
   const liveState: LiveSessionState = { ...live, message: live.message === "" ? null : live.message };
 
@@ -263,245 +331,320 @@ function Workspace({ version, session }: { version: string; session: Session }) 
                 ? { text: `Guardado en ${place}`, tone: "ok" }
                 : { text: `Datos de ${place}`, tone: "soft" };
 
+  const adopting = transfer?.key === visit.key && transfer.busy;
+  const migration = <>
+    <p>Conservaremos los originales en este navegador.</p>
+    <button className="btn btn-primary" type="button" aria-disabled={adopting} onClick={adopt}>
+      {previous ? "Trasladar y reanudar sesión" : "Incorporar historial anterior"}
+    </button>
+    <p role="status">{transfer?.key === visit.key && transfer.message}</p>
+  </>;
+  const settings = (
+    <section className="workspace-settings panel space-y-3 p-3">
+      <ThemeToggle />
+      {user ? <>
+        <button type="button" className="btn" onClick={() => setDialog("account")}>
+          <CircleUserRound aria-hidden className="h-4 w-4" /> Tu cuenta · {user.displayName}
+        </button>
+        {user.role === "developer" && <button type="button" className="btn" onClick={() => setDialog("dev")}>
+          <Wrench aria-hidden className="h-4 w-4" /> Panel Dev
+        </button>}
+      </> : <>
+        <p>Invitado · Tus datos se quedan en este navegador</p>
+        <button type="button" className="btn" onClick={() => setDialog("login")}>Iniciar sesión</button>
+        <button type="button" className="btn" onClick={() => setDialog("register")}>Crear cuenta</button>
+      </>}
+      <button type="button" className="btn" onClick={() => go("Sesión", "live-history-title")}>
+        Sesiones de esta semana
+      </button>
+      {methodAvailable && <>
+        <button type="button" className="btn" onClick={() => go("Perfil", "week-title")}>Resumen y anotaciones semanales</button>
+        <button type="button" className="btn" onClick={() => go("Plan", "session-title")}>Herramientas de entrenamiento</button>
+        {!user && !previous && !adopted && !unsafe && methodState.writable && <details>
+          <summary>Historial de la versión anterior</summary>
+          {migration}
+        </details>}
+      </>}
+    </section>
+  );
+  const recovery = <section className="panel space-y-3 p-4">
+    {unsafe ? <p>No se pudo verificar la copia anterior. Consérvala y comprueba la sesión.</p> :
+      needsAdoption ? <p>Tienes una sesión a medias en el registro anterior.</p> :
+      <p>No se pudo comprobar el acceso a tus sesiones. Conservamos los datos de este navegador.</p>}
+    {needsAdoption && !unsafe && methodState.writable ? migration :
+      <button type="button" className="btn" onClick={() => { void controller.load(); void method.refresh(); }}>Volver a leer</button>}
+  </section>;
+
   return (
-    <MethodContext.Provider value={{ client: method, state: methodState, view, target,
-      go: (next, anchor) => { if (method.current()) go(next, anchor); } }}>
-    <div className="workspace mx-auto w-full max-w-6xl px-3 pb-16 pt-3 sm:px-6 sm:pt-5"
-      onClick={event => {
-        if (event.target instanceof Element && event.target.closest('a[href="#inicio"]')) {
-          event.preventDefault();
-          go("Hoy");
-        }
-      }}>
-      <Header onHome={() => go("Hoy")} />
-      <nav className="primary-nav" aria-label="Principal">
-        {(["Hoy", "Plan", "Perfil"] as const).map(item =>
-          <button type="button" className="btn" key={item}
-            aria-current={(view === "Sesión" ? "Hoy" : view) === item ? "page" : undefined}
-            onClick={() => go(item)}>{item}</button>)}
-      </nav>
-      {dialog && dialog !== "dev" && <AccountPanel
-        access={session} email={email} onEmail={setEmail} volatile={unsaved}
-        initialMode={dialog === "register" ? "register" : "login"}
-        guestDraft={!user && !!live.draft} onResume={training} onClose={() => setDialog(null)}
-        onImported={() => { void store.refresh(); void controller.load(); }}
-      />}
-      {dialog === "dev" && user?.role === "developer" && (
-        <DevPanel selfId={user.id} onClose={() => setDialog(null)} />
-      )}
-
-      <main className="mt-5 space-y-4 sm:mt-8 sm:space-y-5">
-        <h1 className="text-3xl font-bold" data-view-title tabIndex={-1}>{view}</h1>
-        <section hidden={view !== "Hoy"} className="panel space-y-4 p-4 sm:p-6">
-          <p className="label">{user ? "Tu cuenta" : "Invitado · en este navegador"}</p>
-          <p>{!live.ready ? "Cargando la sesión…" : uncertain ? pendingTitle
-            : live.draftUnreadable ? "Hay una sesión guardada que no se puede leer"
-            : live.draft ? "Tienes una sesión a medias" : "Elige tus ejercicios y registra cada serie."}</p>
-          {uncertain && <button type="button" className="btn btn-primary w-full" aria-disabled={busy}
-            onClick={check}>{busy ? "Comprobando…" : "Comprobar ahora"}</button>}
-          <p role="status">{uncertain && result}</p>
-          <a className={`btn live-touch w-full ${uncertain ? "" : "btn-primary"}`} href="#entrenamiento" onClick={event => {
+    <MethodContext.Provider value={{ client: method, state: methodState, view, target, go, bindBack }}>
+      <div className="workspace mx-auto w-full max-w-6xl" data-workspace={sessionView ? "session" : "tabs"}
+        onKeyDownCapture={event => {
+          // En un buscador, Chromium consume el primer Escape para vaciar la consulta.
+          // La hoja conserva su propio manejador de cancelación y decide si puede salir.
+          const field = event.target;
+          if (event.key !== "Escape" || event.nativeEvent.isComposing || !(field instanceof HTMLInputElement) || field.type !== "search") return;
+          const sheet = field.closest<HTMLDialogElement>("dialog[open]");
+          if (sheet?.requestClose) {
             event.preventDefault();
-            sessionTaps.onEntry(event);
-            training();
-          }}>
-            <Dumbbell aria-hidden className="h-5 w-5" />
-            {uncertain ? "Ver sus series" : live.draft ? "Reanudar sesión" : "Ver entrenamiento"}
-          </a>
-        </section>
-
-        <div hidden={view !== "Sesión"} className="space-y-4" onChange={event => {
-          if (event.target instanceof HTMLInputElement && live.draft?.status === "active") {
-            setEditing({ id: live.draft.id, sets: live.draft.sets.length });
+            sheet.requestClose();
+          }
+        }}
+        onClick={event => {
+          if (event.target instanceof Element && event.target.closest('a[href="#inicio"]')) {
+            event.preventDefault();
+            exitLegacy();
           }
         }}>
-          <button type="button" className="btn" data-navigate onClick={() => go("Hoy")}>Volver a Hoy</button>
-          {uncertain ? (
-            <section id="entrenamiento" tabIndex={-1} className="panel space-y-3 p-4"
-              onFocusCapture={event => {
-                if (!event.target.closest("dialog")) {
-                  historyAction.current = event.target.closest('[aria-labelledby="live-history-title"] button');
-                }
-              }}>
-              <h2 className="text-xl font-semibold">{pendingTitle}</h2>
-              {!result && <p>{live.finishing === "sending" ? "Guardando sesión" : "Falta confirmar si se ha guardado."}</p>}
-              <ul>{live.draft?.sets.map(({ exerciseId, weightKg, reps }, index) => {
-                const exercise = exerciseById(exerciseId);
-                return (
-                  <li key={index}>
-                    Serie {index + 1}{exercise && ` · ${exercise.name}`} ·{" "}
-                    {weightKg === null ? "Peso desconocido" :
-                      <span className="whitespace-nowrap">{formatReading(weightKg)} kg</span>}
-                    {reps === null ? " · Repeticiones sin dato" : weightKg !== null ? ` × ${reps}`
-                      : ` · ${reps} ${reps === 1 ? "repetición" : "repeticiones"}`}
-                  </li>
-                );
-              })}</ul>
-              <p role="status">{result}</p>
-              <button type="button" className="btn btn-primary w-full" aria-disabled={busy}
-                onClick={check}>{busy ? "Comprobando…" : "Comprobar ahora"}</button>
-              {!user && !voided && live.finishing !== "sending" && live.finishIssue !== "conflict" && <>
-                {live.historyBlocked && <p>El historial de este navegador está dañado. Guardaremos una copia del
-                  original antes de conservar los registros legibles y esta sesión.</p>}
-                <button type="button" className="btn live-touch w-full" aria-disabled={busy}
-                  onClick={event => recover(event.currentTarget)}>
-                  {live.historyBlocked ? "Guardar y sustituir" : "Conservar en el historial"}
-                </button>
-              </>}
-              <SessionHistory week={live.week} sessions={live.weekSessions} ready={live.sessionsReady}
-                offline={live.sessionsOffline} onVoid={voidFromHistory} />
-            </section>
-          ) : <LiveSession state={liveState} actions={actions} taps={sessionTaps} />}
-        </div>
-
-        <section hidden={view !== "Perfil"} className="panel flex flex-wrap items-center gap-3 p-4">
-          {user ? <>
-            <button type="button" className="btn" onClick={() => setDialog("account")}>
-              <CircleUserRound aria-hidden className="h-4 w-4" /> Tu cuenta · {user.displayName}
-            </button>
-            {user.role === "developer" && <button type="button" className="btn" onClick={() => setDialog("dev")}>
-              <Wrench aria-hidden className="h-4 w-4" /> Panel Dev
-            </button>}
-          </> : <>
-            <p>Invitado · Tus datos se quedan en este navegador</p>
-            <button type="button" className="btn" onClick={() => setDialog("login")}>Iniciar sesión</button>
-            <button type="button" className="btn" onClick={() => setDialog("register")}>Crear cuenta</button>
-          </>}
-          <button type="button" className="btn" onClick={() => go("Sesión", "live-history-title")}>
-            Sesiones de esta semana
-          </button>
-        </section>
-
-        <div hidden={view !== "Plan" && view !== "Perfil"} className="workspace-tools space-y-4">
-          <WeekBar
-            weekKey={weekKey}
-            currentWeek={currentWeek}
-            ready={ready}
-            status={status}
-            undoLabel={undo?.label ?? null}
-            onWeek={goToWeek}
-            onDemo={() => commit(demoWeek(), "Semana de ejemplo cargada")}
-            onBlank={() => commit(emptyWeek(), "Semana en blanco")}
-            onUndo={undoLast}
-          />
-        </div>
-        {live.sessionsOffline && (
-          <p role="status" className="notice p-4 text-sm">
-            El mapa no incluye tus sesiones en vivo hasta que vuelva la conexión.
-          </p>
+        {dialog && dialog !== "dev" && <AccountPanel
+          access={session} email={email} onEmail={setEmail} volatile={unsaved}
+          initialMode={dialog === "register" ? "register" : "login"}
+          guestDraft={!user && !!(previous || methodState.active)} onResume={training} onClose={() => setDialog(null)}
+          onImported={() => { void store.refresh(); void controller.load(); void method.refresh(); }}
+        />}
+        {dialog === "dev" && user?.role === "developer" && (
+          <DevPanel selfId={user.id} onClose={() => setDialog(null)} />
         )}
-
-        {(state.warning || state.save === "failed") && (
-          <div role="alert" className="notice flex flex-wrap items-center gap-3 p-4">
-            <TriangleAlert aria-hidden className="notice-title h-5 w-5 flex-none" />
-            <div className="min-w-0 flex-1 basis-64">
-              <p className="notice-title text-sm font-semibold">
-                {state.conflict ? "Edición en conflicto" : state.save === "failed" ? "Cambios pendientes" : state.offline
-                  ? user ? "Sin conexión con tu cuenta" : "Almacenamiento no disponible"
-                  : state.blocked
-                    ? "Datos guardados dañados"
-                    : state.migrated
-                      ? "Datos de una versión anterior"
-                      : "Almacenamiento no disponible"}
-              </p>
-              <p className="mt-1 text-sm">{state.warning || "Hay cambios sin guardar. Siguen en esta pantalla."}</p>
-            </div>
-            {state.offline || (state.pending && !state.blocked) ? (
-              <button type="button" className="btn" onClick={() => void store.reload()}>
-                Reintentar
-              </button>
-            ) : (
-              state.blocked && (
-                <button type="button" className="btn" onClick={() => void store.confirmOverwrite()}>
-                  Guardar y sustituir
-                </button>
-              )
-            )}
+        {leaving && inputPending && sessionView && <Modal
+          title="Hay cambios que solo están en esta pantalla. Si sales, se pierden" onClose={() => setLeaving(false)}>
+          <div className="mt-4 grid gap-2">
+            <button type="button" className="btn" onClick={() => {
+              setEditing(null);
+              setLeaving(false);
+              go("Hoy");
+            }}>Salir sin aplicar el ajuste</button>
+            <button type="button" data-autofocus className="btn btn-primary" onClick={() => setLeaving(false)}>Seguir aquí</button>
           </div>
-        )}
+        </Modal>}
 
-        <div hidden={view !== "Perfil"} className="workspace-tools space-y-4">
-          {showingDemo && (
-            <p className="notice p-4 text-sm">
-              <span className="notice-title font-semibold">Vista de ejemplo.</span> El resumen y el mapa
-              muestran datos de ejemplo sin guardar. Tus anotaciones empiezan en una semana en blanco.
-              Para guardar y editar el ejemplo, pulsa «Cargar semana de ejemplo».
-            </p>
+        <main className="space-y-4" aria-busy={!initialized} key={visit.key}>
+          {!workout && !directProfile && (view !== "Perfil" || initialized) && (
+            <h1 className="workspace-title text-3xl font-bold" data-view-title tabIndex={-1}>
+              {historyOnly ? "Sesiones de esta semana" : tools && !compatible ?
+                view === "Plan" ? "Herramientas de entrenamiento" : "Resumen semanal" : view}
+            </h1>
           )}
+          {!initialized ? <p role="status">Comprobando tus datos…</p> : <>
+            {view === "Hoy" && (legacySession && !methodState.active ? (
+              <section className="panel space-y-4 p-4 sm:p-6">
+                <p className="label">{user ? "Tu cuenta" : "Invitado · en este navegador"}</p>
+                <p>{!live.ready ? "Cargando la sesión…" : uncertain ? pendingTitle
+                  : live.draftUnreadable ? "Hay una sesión guardada que no se puede leer"
+                  : live.draft ? "Tienes una sesión a medias" : "Elige tus ejercicios y registra cada serie."}</p>
+                {uncertain && <button type="button" className="btn btn-primary w-full" aria-disabled={busy}
+                  onClick={check}>{busy ? "Comprobando…" : "Comprobar ahora"}</button>}
+                <p role="status">{uncertain && result}</p>
+                <a className={`btn live-touch w-full ${uncertain ? "" : "btn-primary"}`} href="#entrenamiento" onClick={event => {
+                  event.preventDefault();
+                  sessionTaps.onEntry(event);
+                  training();
+                }}>
+                  <Dumbbell aria-hidden className="h-5 w-5" />
+                  {uncertain ? "Ver sus series" : live.draft ? "Reanudar sesión" : "Ver entrenamiento"}
+                </a>
+              </section>
+            ) : modeOfSession !== "method" ? recovery :
+              <MethodHome {...events} bindBack={bindBack}/>)}
 
-          <SummaryStats summary={summary} />
+            {sessionView && (workout ? <SessionVisit visit={visit} {...events}/> :
+              historyOnly ? <>
+                <button type="button" className="btn" onClick={() => go("Hoy")}>Volver a Hoy</button>
+                <section id="entrenamiento" className="panel p-3" tabIndex={-1}>
+                  <SessionHistory week={live.week} sessions={live.weekSessions} ready={live.sessionsReady}
+                    offline={live.sessionsOffline} onVoid={voidFromHistory} />
+                </section>
+              </> : !legacySession ? <>
+                <button type="button" className="btn" onClick={() => go("Hoy")}>Volver a Hoy</button>
+                {recovery}
+              </> : (
+                <div className="space-y-4" onChange={event => {
+                  if (event.target instanceof HTMLInputElement && live.draft?.status === "active") {
+                    setEditing({ id: live.draft.id, sets: live.draft.sets.length });
+                  }
+                }}>
+                  <button type="button" className="btn" data-navigate onClick={exitLegacy}>Volver a Hoy</button>
+                  {uncertain ? (
+                    <section id="entrenamiento" tabIndex={-1} className="panel space-y-3 p-4"
+                      onFocusCapture={event => {
+                        if (!event.target.closest("dialog")) {
+                          historyAction.current = event.target.closest('[aria-labelledby="live-history-title"] button');
+                        }
+                      }}>
+                      <h2 className="text-xl font-semibold">{pendingTitle}</h2>
+                      {!result && <p>{live.finishing === "sending" ? "Guardando sesión" : "Falta confirmar si se ha guardado."}</p>}
+                      <ul>{live.draft?.sets.map(({ exerciseId, weightKg, reps }, index) => {
+                        const exercise = exerciseById(exerciseId);
+                        return (
+                          <li key={index}>
+                            Serie {index + 1}{exercise && ` · ${exercise.name}`} ·{" "}
+                            {weightKg === null ? "Peso desconocido" :
+                              <span className="whitespace-nowrap">{formatReading(weightKg)} kg</span>}
+                            {reps === null ? " · Repeticiones sin dato" : weightKg !== null ? ` × ${reps}`
+                              : ` · ${reps} ${reps === 1 ? "repetición" : "repeticiones"}`}
+                          </li>
+                        );
+                      })}</ul>
+                      <p role="status">{result}</p>
+                      <button type="button" className="btn btn-primary w-full" aria-disabled={busy}
+                        onClick={check}>{busy ? "Comprobando…" : "Comprobar ahora"}</button>
+                      {!user && !voided && live.finishing !== "sending" && live.finishIssue !== "conflict" && <>
+                        {live.historyBlocked && <p>El historial de este navegador está dañado. Guardaremos una copia del
+                          original antes de conservar los registros legibles y esta sesión.</p>}
+                        <button type="button" className="btn live-touch w-full" aria-disabled={busy}
+                          onClick={event => recover(event.currentTarget)}>
+                          {live.historyBlocked ? "Guardar y sustituir" : "Conservar en el historial"}
+                        </button>
+                      </>}
+                      <SessionHistory week={live.week} sessions={live.weekSessions} ready={live.sessionsReady}
+                        offline={live.sessionsOffline} onVoid={voidFromHistory} />
+                    </section>
+                  ) : <LiveSession state={liveState} actions={actions} taps={sessionTaps} />}
+                </div>
+            ))}
 
-          <div className="grid gap-4 sm:gap-5 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)] lg:items-start">
-            <BodyMap
-              volume={mapVolume}
-              max={mapMax}
-              mode={mode}
-              onMode={setMode}
-              selected={selected}
-              onSelect={setSelected}
-            />
-            <div className="space-y-4 sm:space-y-5">
-              <MuscleInspector
-                muscle={muscle}
-                value={base.volume[muscle.id]}
-                account={accounts[muscle.id]}
-                max={baseMax}
-                disabled={!ready}
-                onSet={(value, label) => setVolume(muscle.id, value, label)}
-              />
-            </div>
-          </div>
-          <BalancePanel goals={base.goals} disabled={!ready} onSet={setGoal} />
-          <TechPanel version={version} />
-        </div>
+            {view === "Plan" && !tools && <>
+              {methodAvailable ? <MethodPlan bindBack={bindBack}/> : recovery}
+              {!target && <button className="btn workspace-shortcut" type="button" onClick={() => go("Plan", "session-title")}>
+                Herramientas de entrenamiento
+              </button>}
+            </>}
+            {directProfile ? <MethodProfileView settings={settings} bindBack={bindBack}/> :
+              view === "Perfil" && (!tools || compatible) && settings}
+            {tools && <>
+              {!compatible && <button type="button" className="btn" onClick={() => go(view)}>Volver a {view}</button>}
+              <div className="workspace-tools space-y-4">
+                <WeekBar
+                  weekKey={weekKey}
+                  currentWeek={currentWeek}
+                  ready={ready}
+                  status={status}
+                  undoLabel={undo?.label ?? null}
+                  onWeek={goToWeek}
+                  onDemo={() => commit(demoWeek(), "Semana de ejemplo cargada")}
+                  onBlank={() => commit(emptyWeek(), "Semana en blanco")}
+                  onUndo={undoLast}
+                />
+              </div>
+              {live.sessionsOffline && (
+                <p role="status" className="notice p-4 text-sm">
+                  El mapa no incluye tus sesiones en vivo hasta que vuelva la conexión.
+                </p>
+              )}
 
-        <div hidden={view !== "Plan"} className="workspace-tools space-y-4">
-          <p>Prepara tu entrenamiento. Registrar una sesión rápida o añadir series aquí las suma a la semana elegida.</p>
-          <QuickSession scope={scope} access={session} onPending={setQuickPending} disabled={!ready} onApply={applyPlan} />
-          <div className="grid gap-4 sm:gap-5 lg:grid-cols-2 lg:items-start">
-            <ExercisePanel
-              exercises={base.exercises}
-              disabled={!ready}
-              onAdd={addExercise}
-              onSet={setExercise}
-              onReplace={swapExercise}
-            />
-            <StrengthCalculator />
-          </div>
-        </div>
-      </main>
+              {(state.warning || state.save === "failed") && (
+                <div role="alert" className="notice flex flex-wrap items-center gap-3 p-4">
+                  <TriangleAlert aria-hidden className="notice-title h-5 w-5 flex-none" />
+                  <div className="min-w-0 flex-1 basis-64">
+                    <p className="notice-title text-sm font-semibold">
+                      {state.conflict ? "Edición en conflicto" : state.save === "failed" ? "Cambios pendientes" : state.offline
+                        ? user ? "Sin conexión con tu cuenta" : "Almacenamiento no disponible"
+                        : state.blocked
+                          ? "Datos guardados dañados"
+                          : state.migrated
+                            ? "Datos de una versión anterior"
+                            : "Almacenamiento no disponible"}
+                    </p>
+                    <p className="mt-1 text-sm">{state.warning || "Hay cambios sin guardar. Siguen en esta pantalla."}</p>
+                  </div>
+                  {state.offline || (state.pending && !state.blocked) ? (
+                    <button type="button" className="btn" onClick={() => void store.reload()}>
+                      Reintentar
+                    </button>
+                  ) : (
+                    state.blocked && (
+                      <button type="button" className="btn" onClick={() => void store.confirmOverwrite()}>
+                        Guardar y sustituir
+                      </button>
+                    )
+                  )}
+                </div>
+              )}
 
-      <footer className="mt-10 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-1 text-sm text-fg-soft">
-        <p>
-          <span className="font-semibold text-fg">Set2Sweat</span> · Seguimiento semanal
-          de volumen y pilares de salud.{" "}
-          {!uncertain && (user ? "Tus datos se guardan en tu cuenta." : "Tus datos no salen de este navegador.")}
-        </p>
-        <p>
-          <a
-            href={PORTFOLIO_URL}
-            target="_blank"
-            rel="noreferrer"
-            aria-label="Made by DM · Landing page"
-            className="inline-flex items-center gap-1.5 rounded-full border border-[color:var(--panel-border)] bg-[color:var(--field-bg)] px-2.5 py-1 font-mono text-xs text-fg-soft transition-colors hover:border-[color:var(--accent)] hover:text-fg"
-          >
-            <span>Made by</span>
-            <span
-              aria-hidden="true"
-              className="grid h-4 w-4 place-items-center rounded-full bg-gradient-to-br from-sky-400 via-violet-400 to-rose-400 text-slate-950"
-            >
-              <Sparkles className="h-2.5 w-2.5" />
-            </span>
-            <span className="font-semibold text-fg">DM</span>
-          </a>
-        </p>
-      </footer>
+              {view === "Perfil" && <div className="workspace-tools space-y-4">
+                {showingDemo && (
+                  <p className="notice p-4 text-sm">
+                    <span className="notice-title font-semibold">Vista de ejemplo.</span> El resumen y el mapa
+                    muestran datos de ejemplo sin guardar. Tus anotaciones empiezan en una semana en blanco.
+                    Para guardar y editar el ejemplo, pulsa «Cargar semana de ejemplo».
+                  </p>
+                )}
 
-      {/* Anuncia cada cambio a lectores de pantalla sin mover el foco. */}
-      <p className="sr-only" role="status" aria-live="polite">
-        {announcement}
-      </p>
-    </div>
+                <SummaryStats summary={summary} />
+
+                <div className="grid gap-4 sm:gap-5 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)] lg:items-start">
+                  <BodyMap
+                    volume={mapVolume}
+                    max={mapMax}
+                    mode={mode}
+                    onMode={setMode}
+                    selected={selected}
+                    onSelect={setSelected}
+                  />
+                  <div className="space-y-4 sm:space-y-5">
+                    <MuscleInspector
+                      muscle={muscle}
+                      value={base.volume[muscle.id]}
+                      account={accounts[muscle.id]}
+                      max={baseMax}
+                      disabled={!ready}
+                      onSet={(value, label) => setVolume(muscle.id, value, label)}
+                    />
+                  </div>
+                </div>
+                <BalancePanel goals={base.goals} disabled={!ready} onSet={setGoal} />
+                <TechPanel version={version} />
+              </div>}
+
+              {view === "Plan" && <div className="workspace-tools space-y-4">
+                <p>Prepara tu entrenamiento. Registrar una sesión rápida o añadir series aquí las suma a la semana elegida.</p>
+                <QuickSession scope={scope} access={session} onPending={setQuickPending} disabled={!ready} onApply={applyPlan} />
+                <div className="grid gap-4 sm:gap-5 lg:grid-cols-2 lg:items-start">
+                  <ExercisePanel
+                    exercises={base.exercises}
+                    disabled={!ready}
+                    onAdd={addExercise}
+                    onSet={setExercise}
+                    onReplace={swapExercise}
+                  />
+                  <StrengthCalculator />
+                </div>
+              </div>}
+            </>}
+          </>}
+        </main>
+        {tools && (
+          <footer className="mt-10 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-1 text-sm text-fg-soft">
+            <p>
+              <span className="font-semibold text-fg">Set2Sweat</span> · Seguimiento semanal
+              de volumen y pilares de salud.
+            </p>
+            <p>
+              <a
+                href={PORTFOLIO_URL}
+                target="_blank"
+                rel="noreferrer"
+                aria-label="Made by DM · Landing page"
+                className="inline-flex items-center gap-1.5 rounded-full border border-[color:var(--panel-border)] bg-[color:var(--field-bg)] px-2.5 py-1 font-mono text-xs text-fg-soft transition-colors hover:border-[color:var(--accent)] hover:text-fg"
+              >
+                <span>Made by</span>
+                <span
+                  aria-hidden="true"
+                  className="grid h-4 w-4 place-items-center rounded-full bg-gradient-to-br from-sky-400 via-violet-400 to-rose-400 text-slate-950"
+                >
+                  <Sparkles className="h-2.5 w-2.5" />
+                </span>
+                <span className="font-semibold text-fg">DM</span>
+              </a>
+            </p>
+          </footer>
+        )}
+        {!sessionView && <nav className="primary-nav" aria-label="Principal">
+          {(["Hoy", "Plan", "Perfil"] as const).map(item =>
+            <button type="button" className="btn" key={item}
+              aria-current={view === item ? "page" : undefined}
+              onClick={() => go(item)}>{item}</button>)}
+        </nav>}
+        <p className="sr-only" role="status" aria-live="polite">{announcement}</p>
+      </div>
     </MethodContext.Provider>
   );
 }

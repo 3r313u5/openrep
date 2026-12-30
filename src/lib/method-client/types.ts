@@ -115,6 +115,8 @@ export interface MethodRecords {
 
 export interface MethodState {
   status: "loading" | "ready" | "blocked";
+  /** Solo se publica si existe un vínculo v1 de este titular. El original permanece intacto. */
+  previous?: "staged" | "adopted" | "finishing" | "changed";
   /** Invalidación local de citas y reservas. Nunca se envía como baseRev del plan. */
   agendaRevision: number;
   /** Invalida historial, detalle y hábito del titular, incluso en sesiones libres. */

@@ -1,3 +1,53 @@
+/* Los ajustes heredados también se usan en columnas estrechas y con texto ampliado.
+   Se permite saltar de línea a las teclas, nunca encoger la cifra entre ellas. */
+.live-field-row {
+  container: live-number / inline-size;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.live-field-row .live-numfield {
+  max-width: 100%;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.live-field-row .live-num-input {
+  flex: none;
+  width: min(100%, max(4.25rem, 6ch + 0.6rem));
+}
+
+@container live-number (width < 14rem) {
+  .live-field-row .live-numfield {
+    display: grid;
+    width: 100%;
+    grid-template-columns: minmax(44px, 1fr) minmax(4.25rem, 1.6fr);
+  }
+
+  .live-numfield :is(.live-num-input, .live-num-btn) {
+    width: 100%;
+  }
+}
+
+@container live-number (width < calc(44px + 4.5rem)) {
+  .live-field-row .live-numfield { grid-template-columns: minmax(0, 1fr); }
+}
+
+.live-rest {
+  container: legacy-rest / inline-size;
+}
+
+@container legacy-rest (width < 17rem) {
+  .live-rest-inner {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.25rem;
+  }
+
+  .live-rest-inner > div { grid-column: 1 / -1; }
+  .live-rest-inner .btn { min-width: 0; padding-inline: 0.125rem; }
+}
+
 .s2s-exercise {
   display: grid;
   align-items: start;
@@ -684,4 +734,168 @@
     justify-content: center;
     font-size: 1.125rem;
   }
+}
+
+/* Sesión del método. La tarjeta decide el reparto incluso cuando comparte el ancho con la navegación. */
+.ms-session {
+  container: method-session / inline-size;
+  width: min(100%, 32rem);
+  min-width: 0;
+  margin-inline: auto;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.ms-session :where(button, input:not([type="checkbox"]), select) {
+  min-width: 0;
+  min-height: max(44px, 2.75rem);
+  max-width: 100%;
+  border: 1px solid var(--field-border);
+  border-radius: 0.875rem;
+  background: var(--field-bg);
+  padding: 0.375rem 0.625rem;
+  font-weight: 600;
+  touch-action: manipulation;
+  scroll-margin-block: 0.5rem;
+}
+
+.ms-session button:hover { background-color: var(--hover-bg); }
+.ms-session button[aria-disabled="true"] { cursor: progress; }
+.ms-session :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
+.ms-session :is(input:not([type="checkbox"]), select) { display: block; width: 100%; font-size: 1rem; }
+.ms-session input[type="checkbox"] { width: 1.25rem; height: 1.25rem; accent-color: var(--accent); margin-right: 0.5rem; }
+.ms-session label { display: block; font-size: 0.9375rem; font-weight: 600; }
+.ms-session h2 { font-size: 1.625rem; line-height: 1.12; font-weight: 780; text-wrap: balance; }
+.ms-session h3 { font-weight: 700; }
+.ms-card, .ms-stack, .ms-sheet[open], .ms-row, .ms-fields, .ms-dock {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.625rem;
+}
+
+.ms-card, .ms-review, .ms-session > .ms-stack {
+  border-radius: 1.5rem;
+  padding: min(4cqw, 1.25rem);
+  padding-bottom: max(1rem, env(safe-area-inset-bottom));
+  background: linear-gradient(var(--workout-top), var(--bg) 14rem);
+  border: 1px solid var(--panel-border);
+}
+
+.ms-top, .ms-rest, .ms-practice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.ms-top { justify-content: space-between; }
+.ms-session :is(.ms-top button, .ms-technique, .ms-options) {
+  font-size: 0.9375rem;
+  padding-inline: 0.25rem;
+  color: var(--accent);
+  border-color: transparent;
+  background: transparent;
+}
+
+.ms-count, .ms-note, .ms-field label span { font-size: 0.875rem; color: var(--fg-soft); }
+.ms-strip { display: flex; flex-wrap: wrap; gap: 0.375rem; padding-block: 0.375rem; }
+.ms-strip button { width: max(44px, 3.125rem); padding-inline: 0; border-radius: 50rem; }
+.ms-strip [aria-current] { border: 2px solid var(--accent); color: var(--accent); background: var(--accent-soft); }
+.ms-working { display: grid; align-content: start; gap: 0.75rem; min-width: 0; }
+.ms-working fieldset { min-width: 0; }
+.ms-working fieldset:disabled button { border-style: dashed; color: var(--fg-soft); }
+.ms-field { container: method-field / inline-size; }
+.ms-control { display: grid; grid-template-columns: 2.75rem minmax(0, 1fr) 2.75rem; gap: 0.375rem; margin-top: 0.25rem; }
+.ms-session .ms-control :is(input, button) { padding-inline: 0.125rem; font-size: 1.25rem; text-align: center; }
+.ms-session .ms-control input { font-weight: 750; background: var(--modal-bg); }
+.ms-control input::placeholder { color: var(--fg-soft); font-weight: 500; font-size: 1rem; }
+.ms-session .ms-control :nth-child(4) { font-size: 0.875rem; grid-column: 1 / -1; }
+.ms-session .ms-control input[aria-invalid] { border: 2px solid var(--danger); }
+.ms-field .ms-error { margin-top: 0.375rem; }
+.ms-error, .ms-session .ms-danger { color: var(--danger); }
+.ms-error { font-size: 0.9375rem; font-weight: 600; }
+.ms-error:empty, .ms-session p:empty:not(.ms-note) { margin: 0; }
+.ms-session .ms-danger { border-top: 1px solid var(--field-border); margin-top: 1rem; }
+.ms-session button.ms-primary {
+  width: 100%;
+  min-height: max(3.25rem, 48px);
+  border: none;
+  border-radius: 2rem;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 1.0625rem;
+  font-weight: 760;
+}
+.ms-session button.ms-primary:hover { filter: brightness(0.94); }
+.ms-dock { gap: 0.25rem; }
+.ms-dock > [role="status"] { min-height: 1.3rem; text-align: center; }
+.ms-rest { justify-content: center; min-height: max(52px, 3.25rem); }
+.ms-time { font-size: 1.25rem; font-weight: 760; }
+.ms-ended { display: none; }
+.ms-session .ms-rest button { min-width: 44px; padding-inline: 0.5rem; font-size: 0.875rem; }
+.ms-undo span { display: block; }
+.ms-practice p { width: 100%; }
+.ms-practice button { min-width: 44px; }
+.ms-row { padding: 0.75rem; text-align: left; gap: 0.25rem; border-bottom: 1px solid var(--field-border); }
+.ms-row span { font-weight: 500; }
+.ms-row span:last-child { color: var(--accent); }
+.ms-row label { padding-block: 0.5rem; min-height: 44px; }
+.ms-sheet {
+  width: min(28rem, calc(100% - 1rem));
+  max-height: calc(100dvh - 1rem);
+  margin: auto;
+  padding: min(4vw, 1.25rem);
+  border-radius: 1.25rem;
+  background: var(--modal-bg);
+  color: var(--fg);
+  overflow-wrap: anywhere;
+  scroll-padding: 0.5rem;
+}
+.ms-sheet::backdrop { background: var(--modal-backdrop); }
+.ms-guide { container-type: inline-size; }
+.ms-guide .s2s-athlete img { object-fit: contain; }
+.ms-guide .s2s-legend { position: static; color: var(--fg); }
+.ms-guide .s2s-legend button { width: 100%; font-size: 1rem; }
+.ms-guide :is(.s2s-muscles, .s2s-legend) { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.ms-guide .s2s-muscles button { flex: 1 1 6rem; }
+.ms-guide .s2s-legend button span { display: inline; }
+.ms-guide .s2s-legend svg { width: 1rem; height: 1rem; }
+
+@container method-field (width >= 17rem) {
+  .ms-control:has(:nth-child(4)) { grid-template-columns: 2.75rem minmax(0, 1fr) 2.75rem 4.5rem; }
+  .ms-session .ms-control :nth-child(4) { grid-column: auto; }
+}
+
+@container method-field (width < 12rem) {
+  .ms-control { grid-template-columns: 44px minmax(0, 1fr) 44px; gap: 4px; }
+  .ms-session .ms-control input { font-size: 1rem; }
+}
+
+@container method-field (width < calc(96px + 4rem)) {
+  .ms-control { grid-template-columns: minmax(0, 1fr); }
+}
+
+@container method-session (width >= 24rem) {
+  .ms-card .ms-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ms-field:last-child:nth-child(3), .ms-field:only-child { grid-column: 1 / -1; }
+}
+
+@container method-session (width < 17rem) {
+  .ms-rest { min-height: 6.5rem; }
+  .ms-session .ms-rest .ms-undo { width: 100%; }
+}
+
+@container method-session (width >= 29rem) {
+  .ms-ended { display: inline; font-size: 0.875rem; margin-left: 0.375rem; }
+}
+
+@media (max-height: 42rem) {
+  .ms-card, .ms-fields { gap: 0.25rem; }
+  .ms-session h2 { font-size: 1.375rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ms-session * { transition: none; animation: none; }
 }

@@ -19,14 +19,15 @@ function subscribeMotion(notify: () => void) {
 const views = { pectoral: "Pectoral", triceps: "Tríceps" } as const;
 type View = keyof typeof views;
 
-function BenchPress() {
+function BenchPress({ stillWhenReduced }: { stillWhenReduced: boolean }) {
   const reduced = useSyncExternalStore(subscribeMotion, readReducedMotion, () => true);
   const [view, setView] = useState<View>("pectoral");
   const [motion, setMotion] = useState<boolean | null>(null);
   const [failed, setFailed] = useState<Set<string>>(() => new Set());
   const base = `/technique/press-banca-${view}`;
   const animated = `${base}.webp`;
-  const playing = (motion ?? !reduced) && !failed.has(animated);
+  const fixed = stillWhenReduced && reduced;
+  const playing = !fixed && (motion ?? !reduced) && !failed.has(animated);
   const src = playing ? animated : `${base}-still.webp`;
   const label = views[view];
 
@@ -54,9 +55,9 @@ function BenchPress() {
           />
         )}
       </div>
-      <div className="s2s-legend" data-static={failed.has(animated) || undefined}>
+      <div className="s2s-legend" data-static={fixed || failed.has(animated) || undefined}>
         <strong>{label}</strong> <span aria-hidden>·</span>
-        {failed.has(animated) ? (
+        {fixed ? <span>Vista fija</span> : failed.has(animated) ? (
           <span role="status">Animación no disponible</span>
         ) : (
           <button type="button" onClick={() => setMotion(!playing)}
@@ -72,8 +73,8 @@ function BenchPress() {
 
 const muscleName = (id: MuscleId) => MUSCLES.find((muscle) => muscle.id === id)?.label ?? id;
 
-export function Technique({ exerciseId }: { exerciseId: ExerciseId }) {
-  if (exerciseId === "press_banca") return <BenchPress />;
+export function Technique({ exerciseId, stillWhenReduced = false }: { exerciseId: ExerciseId; stillWhenReduced?: boolean }) {
+  if (exerciseId === "press_banca") return <BenchPress stillWhenReduced={stillWhenReduced} />;
   const exercise = exerciseById(exerciseId);
   return (
     <div className="s2s-overview">

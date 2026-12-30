@@ -1,0 +1,196 @@
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useMethod } from "@/components/navigation/MethodContext";
+import type { SessionRead, StrengthReference, VariantId } from "@/lib/method/contracts";
+import { estimateReference, exerciseHistory, sessionTotals, type ExerciseHistory } from "@/lib/method/metrics";
+import { exerciseById } from "@/lib/training-exercises";
+import { weekFromInput } from "@/lib/training-model";
+import { collect, dateLabel, figuresText, first, modes, number, pageAt, seriesText, totalText, type Position } from "./readings";
+import { Pager, Reading, Status, useRead, useReadingFocus, type Back, type Scope } from "./controls";
+import { VariantField, invalid } from "./Fields";
+import { SessionDetails } from "./SessionDetails";
+import { SessionChanges, useSessionCheck } from "./SessionChanges";
+import css from "./profile.module.css";
+
+type Location = { sessionId: string; positionId?: string };
+type Open = (row: Location, button: HTMLButtonElement) => void;
+
+function Trend({group, open, offset, set}: {
+  group: ExerciseHistory; open: Open; offset: number; set: (offset: number) => void;
+}) {
+  const {lastMark, bestEstimate, testedMax, references, series} = group;
+  const from = bestEstimate?.from;
+  const origin = from?.kind === "reference" ? references.find(r => r.referenceId === from.referenceId) :
+    series.find(s => s.sessionId === from?.sessionId && s.positionId === from.positionId);
+  const timeline = [
+    ...series.map(row => ({date:row.date, key:row.sessionId + "/" + row.positionId, row, ref:null})),
+    ...references.map(ref => ({date:ref.date, key:ref.referenceId, row:null, ref})),
+  ].sort((a,b) => b.date.localeCompare(a.date));
+  const start = Math.min(offset, Math.floor((timeline.length - 1) / 10) * 10);
+  return <section className={css.panel}>
+    <h3>{exerciseById(group.variant)?.name} · {group.unit === "seconds" ? "Tiempo" : "Repeticiones"} · {modes[group.loadMode]}</h3>
+    {lastMark && <p>Última marca · {figuresText(lastMark.done)} · {dateLabel(lastMark.date)}</p>}
+    {testedMax && <p>Máximo probado · {figuresText(testedMax.figures)} · {dateLabel(testedMax.date)}</p>}
+    {bestEstimate && origin && <div>
+      <p className={css.value}>1RM estimado · {number(bestEstimate.valueKg)} kg</p>
+      <p className={css.muted}>Mejor estimación · {dateLabel(origin.date)} · {"done" in origin ? "Serie" : "Referencia"}
+        {" · "}{figuresText("done" in origin ? origin.done : origin.figures)} · {bestEstimate.formula} · {bestEstimate.rulesVersion}</p>
+    </div>}
+    <ol className={css.list}>
+      {timeline.slice(start, start + 10).map(({date,key,row,ref}) => {
+        const data = row ? row.done : ref.figures;
+        const estimate = row ? row.estimate : estimateReference(ref);
+        return <li key={key} className={css.stack}>
+          <div>
+            <p>{dateLabel(date)} · {row ? (row.done.rev > 1 ? "Corregida" : "Serie") :
+              ref.kind === "recent_set" ? "Referencia" : "Máximo probado"}</p>
+            <p>{figuresText(data)}{data.rir !== null && " · RIR " + number(data.rir)}
+              {row?.done.rirSource === "bulk_target" && " · objetivo confirmado"}
+              {row?.done.rirSource === "legacy" && " · sin verificar"}</p>
+            {estimate && <p className={css.muted}>1RM estimado · {number(estimate.valueKg)} kg · {estimate.formula} · {estimate.rulesVersion}</p>}
+          </div>
+          {row && <button type="button" onClick={e => open(row,e.currentTarget)}>
+            Ver serie del {dateLabel(date, false)}
+          </button>}
+        </li>;
+      })}
+    </ol>
+    <div className={css.row}>
+      {start > 0 && <button type="button" onClick={() => set(start-10)}>Más recientes</button>}
+      {start + 10 < timeline.length && <button type="button" onClick={() => set(start+10)}>Más antiguas</button>}
+    </div>
+  </section>;
+}
+
+function ListRow({read, open, firstMissing}: {read: SessionRead; open: Open; firstMissing: boolean}) {
+  if (read.state === "voided") return null;
+  if (read.state !== "completed") return <li className={css.stack}>
+    <p>Falta parte de este registro</p>
+    <button className={firstMissing ? css.primary : undefined} type="button" onClick={e => open(read,e.currentTarget)}>Recuperar</button>
+  </li>;
+  const t = sessionTotals(read.data);
+  const {start, positions} = read.data.closure;
+  const kind = read.data.provenance === "legacy" ? "Sesión anterior" : start.origin.kind === "free" ? "Sesión libre" : "Rutina";
+  return <li className={css.stack}>
+    <div>
+      <h3>{kind} · {dateLabel(start.habitDate)}</h3>
+      <p>{seriesText(t)}{t.compliance && t.extras > 0 && " · " + t.extras + " extra"}{totalText(t) && " · " + totalText(t)}</p>
+      {!t.compliance && <p>Sin plan previsto</p>}
+      {positions.some(p => p.done && p.done.rev > 1) && <p className={css.muted}>Con correcciones</p>}
+    </div>
+    <button type="button" onClick={e => open(read, e.currentTarget)}
+      aria-label={"Ver sesión del " + dateLabel(start.habitDate) + " a las " +
+        new Date(start.startedAt).toLocaleTimeString("es-ES", {timeZone:start.startZone})}>
+      Ver sesión
+    </button>
+  </li>;
+}
+
+type Filter = {from?: string; to?: string; variantId?: VariantId};
+export function History({bindBack, timeline = false}: Back & {timeline?: boolean}) {
+  const {go} = useMethod();
+  const [filter, setFilter] = useState<Filter>({});
+  const [variant, setVariant] = useState<VariantId | "">("");
+  const [error, setError] = useState("");
+  const [at, move] = useState<Position>(first);
+  const [offsets, setOffsets] = useState<Record<string, number>>({});
+  const [selected, select] = useState<Location>();
+  const lookup = useSessionCheck(selected);
+  const hasChanges = !timeline && lookup.changes.length > 0;
+  const [notice, setNotice] = useState("");
+  const list = useRef<HTMLDivElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+  const preserve = useReadingFocus();
+  const restore = useRef<{index: number; top: number} | null>(null);
+  const enabled = !timeline || !!filter.variantId;
+  const history = useRead(useCallback(async ({records, valid, state, seen}: Scope) => {
+    const page = await pageAt(cursor => records.history({...filter,cursor}), at, valid);
+    if (!valid()) throw new Error();
+    const rows = seen.effective(page.items, state).filter(row => row.state !== "voided");
+    return {page, rows};
+  }, [at, filter]), enabled && !selected);
+  const refs = useRead(useCallback(async ({records, valid, seen}: Scope) => {
+    const items = await collect(cursor => records.references(cursor), valid);
+    if (!valid()) throw new Error();
+    return (await seen.page(records, items, false, valid) as StrengthReference[]).filter(r => r.variant === filter.variantId &&
+      (!filter.from || r.date >= filter.from) && (!filter.to || r.date <= filter.to));
+  }, [filter]), timeline && enabled && !selected, "document");
+  const data = useMemo(() => {
+    if (!history.data || (timeline && !refs.data)) return;
+    const groups = timeline ? exerciseHistory(history.data.rows, refs.data).filter(group => group.variant === filter.variantId) : [];
+    return {...history.data, groups};
+  }, [history.data, refs.data, filter.variantId, timeline]);
+  const query = history.failed || !timeline ? history : refs;
+
+  useLayoutEffect(() => {
+    if (selected || !restore.current || (!data && !query.failed)) return;
+    const {index, top} = restore.current;
+    restore.current = null;
+    const buttons = list.current?.querySelectorAll<HTMLButtonElement>("li button");
+    const target = buttons?.[Math.min(index, buttons.length - 1)] ?? title.current;
+    target?.focus({preventScroll:true});
+    if (target) window.scrollBy({top:target.getBoundingClientRect().top - top, behavior:"instant"});
+  }, [data, selected, query.failed]);
+
+  function open(row: Location, button: HTMLButtonElement) {
+    restore.current = {index:Array.from(list.current!.querySelectorAll("li button")).indexOf(button), top:button.getBoundingClientRect().top};
+    setNotice("");
+    select({sessionId:row.sessionId, positionId:row.positionId});
+  }
+
+  function apply(form: HTMLFormElement) {
+    const fields = new FormData(form);
+    const from = String(fields.get("from") || "") || undefined;
+    const to = String(fields.get("to") || "") || undefined;
+    try {
+      if (timeline && !variant) invalid(form, "variant", "Elige la variante que quieres consultar.");
+      if (from && !weekFromInput(from)) invalid(form, "from", "Revisa la fecha de inicio. Usa AAAA-MM-DD.");
+      if (to && (!weekFromInput(to) || (from && from > to))) invalid(form,"to","Revisa la fecha final. Usa AAAA-MM-DD.");
+    } catch (reason) {setError((reason as Error).message); return;}
+    setError("");
+    setNotice("");
+    setOffsets({});
+    setFilter({from,to,variantId:variant || undefined});
+    move(first);
+  }
+
+  return <>
+    <div className={css.stack} hidden={!!selected}>
+      {!timeline && !selected && <SessionChanges lookup={lookup} rows={data?.rows} restore={() => title.current?.focus()}
+        retry={history.failed ? history.retry : undefined}/>}
+      <form className={css.panel} onSubmit={event => {event.preventDefault(); apply(event.currentTarget);}}>
+        <VariantField all={!timeline} variant={variant} change={setVariant}/>
+        <div className={css.row}>
+          <label>Desde<input name="from" placeholder="AAAA-MM-DD" /></label>
+          <label>Hasta<input name="to" placeholder="AAAA-MM-DD" /></label>
+        </div>
+        {error && <p role="alert" className={css.error}>{error}</p>}
+        <button type="submit">{timeline ? "Ver evolución" : "Filtrar historial"}</button>
+      </form>
+      <h3 ref={title} tabIndex={-1}>{timeline ? "Cronología" : "Sesiones guardadas"}</h3>
+      <Status>{notice || (data?.page.restarted ? "Se ha actualizado la lista" : "")}</Status>
+      {enabled && !selected && (!data ? <Reading {...query}/> : <div className={css.stack} ref={preserve}>
+        {filter.variantId && <p>{exerciseById(filter.variantId)?.name}</p>}
+        <div ref={list} className={css.stack}>
+          {timeline && data.groups.length > 0 && <>
+            <p className={css.muted}>Marcas de las sesiones de esta página y referencias del periodo, por unidad y modo de carga.</p>
+            {data.groups.map(group => {
+              const key = group.unit + group.loadMode;
+              return <Trend key={key} group={group} open={open} offset={offsets[key] ?? 0}
+                set={index => setOffsets({...offsets, [key]:index})}/>;
+            })}
+          </>}
+          <ul className={css.list}>{data.rows.filter(row => !timeline || row.state === "incomplete").map(row =>
+            <ListRow key={row.sessionId} read={row} open={open}
+              firstMissing={!hasChanges && row === data.rows.find(item => item.state === "incomplete")}/>)}</ul>
+          {timeline && !data.groups.length && data.rows.length > 0 && data.rows.every(r => r.state === "completed") &&
+            <p>Sin series de trabajo de esta variante en la página.</p>}
+          {!data.rows.length && !data.groups.length && (filter.variantId || filter.from || filter.to || data.page.cursors.length > 1
+            ? <p>Sin registros en esta página con estos filtros.</p>
+            : <><p>Aún no hay sesiones guardadas</p><button className={hasChanges ? undefined : css.primary} type="button" onClick={() => go("Hoy")}>Ir a Hoy</button></>)}
+        </div>
+        <Pager page={data.page} move={next => {setNotice(""); setOffsets({}); move(next); title.current?.focus();}}/>
+      </div>)}
+    </div>
+    {selected && <SessionDetails {...selected} lookup={lookup} bindBack={bindBack} back={text => {setNotice(text ?? ""); select(undefined);}}/>}
+  </>;
+}

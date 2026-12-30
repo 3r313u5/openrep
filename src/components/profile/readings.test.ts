@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { effectiveSession, projectV1 } from "../../lib/method/history.ts";
+import { actualMap, exerciseHistory, muscleMap, sessionTotals } from "../../lib/method/metrics.ts";
+import { acceptDraft, blankDay, editSlot, manualPlan } from "../../lib/method/plan.ts";
+import { materializeAgenda } from "../../lib/method/agenda.ts";
+import { REFERENCE_CASES as rc } from "../../lib/method/reference-cases.test.ts";
+import type { MethodState, Operation } from "../../lib/method-client/types.ts";
+import { agendaRows, first, leadingMuscle, muscleReading, Observed, pageAt, seriesText, summaryOperation, totalText } from "./readings.ts";
+
+const partial = rc.partialClosure.input;
+const sessionId = partial.start.sessionId;
+const current = effectiveSession({provenance:"method", sessionId, rev:1, closure:partial});
+const op: Operation = {kind:"POST /closures", opId:"close", rev:1, resourceId:sessionId, state:"local", canRetry:false, current};
+const state: MethodState = {
+  status:"ready", agendaRevision:0, activityRevision:0, guest:true, readable:true, writable:true, active:null, summaries:[op],
+  pending:[], preferences:{achievements:true, challenges:true, practice:false},
+};
+
+test("P8 · T-03 y RC-06. La corrección prevalece sobre la proyección y la lectura anterior", () => {
+  const seen = new Observed();
+  const legacy = effectiveSession({sessionId, rev:1, provenance:"legacy", v1:{...projectV1(partial)!, status:"completed"}});
+  const corrected = effectiveSession({sessionId, rev:2, provenance:"method", closure:partial,
+    corrections:[rc.correction.input.correction]});
+  const rows = seen.effective([legacy, current, corrected, current], state);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].state, "completed");
+  const totals = sessionTotals(rows[0].data);
+  assert.equal(totalText(totals), "625 kg");
+  assert.equal(seriesText(totals), "1 de 10 series");
+  assert.equal(actualMap(rows).physicalSets, 1);
+  assert.equal(exerciseHistory(rows)[0].series.length, 1);
+  assert.equal(seen.effective([current], state)[0].state, "incomplete");
+  seen.observe({sessionId, rev:3, state:"voided"});
+  assert.equal(seen.effective([corrected], state)[0].state, "voided");
+});
+
+test("P8 · T-ISO, T-CERO y RC-19. Cero, tiempo y ausencia de tonelaje se muestran por separado", () => {
+  for (const [closure, expected] of [[rc.timedPlanks.input, null], [rc.zeroKgStaysZero.input, "0 kg"], [rc.emptyClosure.input,null]] as const) {
+    const totals = sessionTotals({closure, provenance:"method"});
+    assert.equal(totalText(totals), expected);
+    if (totals.workSeconds) assert.match(seriesText(totals), /60 s de trabajo/);
+  }
+});
+
+test("P8 · T-REG. Unidades, valores nulos y escala fija del mapa", () => {
+  const six = muscleMap(["press_banca","press_banca","press_banca","press_banca","extension_triceps_polea","extension_triceps_polea"]);
+  assert.equal(leadingMuscle(six), "triceps");
+  assert.equal(six.physicalSets,6);
+  assert.equal(six.twelfths.pectoral,48);
+  assert.equal(six.twelfths.triceps,48);
+  const none = muscleMap([]);
+  const press = (n: number) => muscleMap(Array.from({length:n}, () => "press_banca" as const));
+  assert.equal(muscleReading("pectoral", none, press(6), "same").text, "0 hechas de 6 previstas");
+  assert.match(muscleReading("pectoral", none, none, "same").text, /Sin datos/);
+  assert.match(muscleReading("gemelos", six, six, "same").text, /Sin clasificar/);
+  assert.equal(leadingMuscle(press(1)), "pectoral");
+  assert.equal(leadingMuscle(none, press(6)), "triceps");
+  assert.equal(muscleReading("pectoral", press(1), press(6), "routine").text, "1 hecha en 7 días · 6 previstas en la rutina");
+  assert.equal(muscleReading("pectoral", press(1), press(6), "week").text, "1 hecha en 7 días · 6 previstas por semana");
+  assert.equal(muscleReading("gemelos", six, six, "routine").text, "Sin clasificar");
+  assert.equal(muscleReading("pectoral", undefined, press(6), "routine").text, "6 previstas en la rutina");
+  assert.equal(muscleReading("pectoral", press(1), undefined, "routine").text, "1 hecha en 7 días");
+  assert.notEqual(muscleReading("pectoral", press(5), none, "same").made.intensity,
+    muscleReading("pectoral", press(16), none, "same").made.intensity);
+});
+
+test("P8 · El resumen solo acepta la operación vigente y el detalle del mismo recurso", () => {
+  assert.equal(summaryOperation(state, "close"), op);
+  assert.equal(summaryOperation(state, "other"), null);
+  for (const change of [{state:"acknowledged"}, {state:"queued"}, {resourceId:"other"},
+    {kind:"PUT /profile"}, {current:{sessionId, rev:3, state:"voided", data:null}},
+    {current:{sessionId, rev:2, state:"incomplete", data:null}}] as const) {
+    assert.equal(summaryOperation({...state, summaries:[{...op, ...change}]}, "close"), null);
+  }
+});
+
+test("P8 · Una baja de medida impide recuperar el contenido de una página anterior", () => {
+  const seen = new Observed();
+  const stale = {measureId:"old", type:"arm", unit:"cm", measuredOn:"2026-03-03", origin:"manual", value:30} as const;
+  seen.document("m:old", 2, true);
+  assert.throws(() => seen.document("m:old", 1, false));
+  assert.deepEqual(seen.live([stale], true), []);
+});
+
+test("P8 · La fecha, la reserva y el estado de cada cita se leen por identidad", () => {
+  const day = editSlot(blankDay("dia", "Torso", null), {
+    slotId:"serie", ordinal:1, kind:"work", variant:"press_banca", unit:"reps", loadMode:"total",
+    target:{weightKg:60, reps:10, rir:null, seconds:null, restSec:90},
+  });
+  const data = acceptDraft({...manualPlan("plan", 0, null), days:[day]}, 0, "2027-01-01T10:00:00Z")!;
+  const anchorDate = "2027-01-01";
+  const occurrences = materializeAgenda(anchorDate, data).map(({dayId, date, cycle}) =>
+    ({dayId, date, occurrenceId:String(cycle), plan:data.plan})).reverse();
+  const states = (["voided","incomplete","available","completed"] as const)
+    .map((status,i) => ({occurrenceId:String(i), status}));
+  const reservations = [{occurrenceId:"2", phase:"pending"}] as const;
+  const current = {data, rev:1, occurrences, agenda:{anchorDate,states}, reservations};
+  assert.deepEqual(agendaRows(current).map(row => [row.date, row.status, row.reservation]), [
+    ["2027-01-01","voided",undefined], ["2027-01-08","incomplete",undefined],
+    ["2027-01-15","available","pending"], ["2027-01-22","completed",undefined],
+  ]);
+  assert.throws(() => agendaRows({...current, agenda:{anchorDate, states:states.slice(1)}}));
+  assert.throws(() => agendaRows({...current, reservations:[...reservations,...reservations]}));
+  assert.throws(() => agendaRows({...current, reservations:[{occurrenceId:"otra",phase:"active"}]}));
+  assert.deepEqual(agendaRows({rev:0,data:null,occurrences:[],agenda:null,reservations:[]}),[]);
+});
+
+test("P8 · Un cursor caducado reinicia sin mezclar páginas ni volver a intentar indefinidamente", async () => {
+  const calls: (string | undefined)[] = [];
+  const page = await pageAt(async cursor => {
+    calls.push(cursor);
+    if (cursor === "old") return {ok:false, reason:"conflict", code:"cursor_stale"};
+    return {ok:true, value:{items:[cursor ?? "first"], nextCursor: cursor ? null : "new"}};
+  }, {index:1, cursors:[undefined,"old"]}, () => true);
+  assert.deepEqual(calls, ["old", undefined, "new"]);
+  assert.deepEqual(page.items, ["new"]);
+  await assert.rejects(() => pageAt(async () => ({ok:false,reason:"unavailable"}),first,()=>true));
+});

@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { SessionRead } from "../method/contracts.ts";
-import { closeSession, startSession } from "../method/session.ts";
+import { applyCorrection } from "../method/history.ts";
+import { addPosition, closeSession, registerSet, startSession } from "../method/session.ts";
 import { observeSession, observedDocument } from "./observed.ts";
 import { RowsForOwner } from "./storage.ts";
+import { makeEnvelope, sessionKey } from "./transport.ts";
 
 // Solo se simulan las peticiones del almacén. Las carreras y los abortos se prueban en IndexedDB.
 function store() {
@@ -102,4 +104,42 @@ test("una baja de documento conocida no se vuelve a escribir ni invalida la acti
     assert.equal(repeated.invalidated, false);
     assert.equal(await rows().get("counter", "activity"), undefined);
   }
+});
+
+test("RC-18 · el detalle concurrente acompaña solo a la orden acusada y la baja lo sustituye", async () => {
+  const { rows, writes } = store();
+  const draft = addPosition(startSession({ sessionId, startedAt: "2027-01-01T10:00:00Z" }), {
+    slotId: "s1", ordinal: 1, kind: "work", variant: "press_banca", unit: "reps", loadMode: "total",
+    target: { weightKg: 60, reps: 10, seconds: null, rir: null, restSec: null },
+  });
+  const closure = closeSession(registerSet(draft, "s1", "2027-01-01T10:05:00Z", false),
+    { closedAt: "2027-01-01T10:10:00Z" });
+  const initial: SessionRead = { sessionId, rev: 1, state: "completed", data: { provenance: "method", closure } };
+  const data = { sessionId, positionId: "s1", baseSetRev: 1, correctedAt: "2027-01-01T10:15:00Z",
+    changes: { weightKg: 62.5 } };
+  const corrected = applyCorrection(initial, 1, data);
+  assert.ok(corrected);
+  const envelope = await makeEnvelope({ owner: "u:A", generation: 1, current: () => true, legacyBlocked: () => false },
+    { kind: "POST /sessions/{sessionId}/corrections", id: sessionId, baseRev: 1, data }, "scope");
+  const { opId } = envelope.command;
+  const proof = { opId, kind: envelope.kind, resourceId: sessionId, appliedRev: 2, fingerprint: envelope.fingerprint };
+  const view = { opId, rev: 2, kind: envelope.kind, resourceId: sessionId, canRetry: false };
+  await rows().put("inflight", opId, sessionKey(sessionId));
+  await rows().put("operation", { envelope, view: { ...view, state: "queued" } }, opId);
+  const observed = async () => (await rows().get("operation", opId))?.observed;
+  await observeSession(rows(), initial);
+  assert.equal(await observed(), undefined);
+  await rows().put("operation", { envelope, view: { ...view, state: "acknowledged" }, receipt: proof }, opId);
+  await observeSession(rows(), { sessionId, rev: 2, state: "incomplete" });
+  assert.equal(await observed(), undefined);
+  await observeSession(rows(), corrected);
+  assert.deepEqual(await observed(), corrected);
+  const count = writes.length;
+  await observeSession(rows(), corrected);
+  assert.equal(writes.length, count);
+  const deleted = { sessionId, rev: 3, state: "voided", data: null } as const;
+  await observeSession(rows(), deleted);
+  assert.equal(await observeSession(rows(), corrected), false);
+  assert.deepEqual(await observed(), deleted);
+  assert.equal((await rows().get("operation", opId))?.view.state, "acknowledged");
 });

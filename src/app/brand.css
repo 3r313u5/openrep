@@ -99,23 +99,114 @@
   text-wrap: balance;
 }
 
-.primary-nav {
-  display: flex;
+.workspace {
+  padding: 12px clamp(8px, 3.75vw, 24px);
+}
+
+.workspace[data-workspace="tabs"] {
+  container: workspace / inline-size;
+}
+
+.workspace-title,
+.workspace-shortcut {
+  width: min(100%, 42rem);
+  margin-inline: auto;
+}
+
+.workspace-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.workspace-settings [role="group"] {
+  justify-self: start;
   flex-wrap: wrap;
-  gap: 0.5rem;
-  margin-block: 1rem;
+  max-width: 100%;
+}
+
+.workspace-settings .theme-btn {
+  min-width: 44px;
+}
+
+.workspace-settings summary {
+  display: list-item;
+  min-height: 44px;
+  padding-block: 0.6em;
+  cursor: pointer;
+}
+
+.primary-nav {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px max(8px, env(safe-area-inset-bottom));
+  margin: 16px auto 0;
+  background: var(--nav-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 20px;
 }
 
 .primary-nav .btn {
-  flex: 1 1 auto;
-  padding-inline: 0.6em;
+  min-width: 0;
+  padding-inline: 0.3em;
+  font-size: 1rem;
+  scroll-margin-block: 8px;
 }
 
 .primary-nav [aria-current] {
   border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
   font-weight: 800;
   text-decoration: underline 0.15em;
   text-underline-offset: 0.22em;
+}
+
+@container workspace (width >= 17rem) {
+  .primary-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+  @media (min-height: 26rem) {
+    .workspace:not(:has(:is(input, textarea, select):focus)) > .primary-nav {
+      position: fixed;
+      z-index: 20;
+      inset: auto 0 0;
+      width: min(100%, 46rem);
+      border-radius: 20px 20px 0 0;
+    }
+
+    .workspace > main:not(:has(+ footer)),
+    .workspace > footer {
+      padding-block-end: calc(80px + env(safe-area-inset-bottom));
+    }
+
+    .workspace :is(main, footer) :focus {
+      scroll-margin-block-end: calc(80px + env(safe-area-inset-bottom));
+    }
+  }
+}
+
+/* El registro anterior también debe caber con etiquetas ampliadas y su propia fecha. */
+.workspace #entrenamiento .live-history-item {
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.5em;
+}
+
+.workspace #entrenamiento .live-history-item > div {
+  flex: 1 1 14rem;
+  max-width: 100%;
+}
+
+.workspace #entrenamiento :is(.live-history-item .btn, .live-start) {
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+  padding: 0.45em 0.5em;
+  white-space: normal;
+  height: auto;
+}
+
+.workspace #entrenamiento:not([data-workout]) {
+  padding-inline: clamp(8px, 3vw, 20px);
 }
 
 .access-page,

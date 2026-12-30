@@ -1,6 +1,6 @@
 import type {
   AnyOperationEnvelope, CurrentPlanRead, Interview, Measure, MethodApiErrorCode, MethodProfile, OccurrenceStatus, OperationReceipt,
-  Owner, PlanAcceptance, PlanDraft, PlanProposal, PlanVersion, ResourceRead, SessionPointer, StrengthReference,
+  Owner, PlanAcceptance, PlanDraft, PlanProposal, PlanVersion, ResourceRead, SessionPointer, SessionRead, StrengthReference,
 } from "../method/contracts.ts";
 import type { SessionFacts } from "../method/history.ts";
 import type { PlanReview } from "../method/review.ts";
@@ -36,6 +36,8 @@ export interface SavedOperation {
   view: Operation;
   envelope?: AnyOperationEnvelope;
   receipt?: OperationReceipt;
+  /** Detalle verificado durante esta revisión del acuse. Nunca se proyecta como resultado pendiente. */
+  observed?: SessionRead;
   original?: ActiveSession;
   repeated?: boolean;
   dismissed?: boolean;

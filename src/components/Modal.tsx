@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffectEvent, useLayoutEffect, useId, useRef } from "react";
+import { useContext, useEffectEvent, useLayoutEffect, useId, useRef } from "react";
 import type { ReactNode } from "react";
 import { X } from "lucide-react";
+import { MethodContext } from "./navigation/MethodContext";
 
 interface ModalProps {
   title: string;
@@ -25,33 +26,36 @@ export function Modal({ title, eyebrow, wide, actions, onClose, children }: Moda
   const titleId = useId();
 
   const cancel = useEffectEvent(onClose);
+  const bindBack = useContext(MethodContext)?.bindBack;
   useLayoutEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
     const trigger = document.activeElement;
+    const detach = bindBack?.(() => cancel());
     const modal = crypto.randomUUID();
     // El efecto puede repetirse en modo estricto. Solo registra la apertura que siga montada.
     queueMicrotask(() => {
-      if (dialog.open && dialog.dataset.layer === modal) history.pushState({ visit: history.state?.visit, modal }, "");
+      if (!bindBack && dialog.open && dialog.dataset.layer === modal) history.pushState({ modal }, "");
     });
     dialog.dataset.layer = modal;
     const back = (event: PopStateEvent) => {
       if (event.state?.modal !== modal && dialog.open) cancel();
     };
-    window.addEventListener("popstate", back);
+    if (!bindBack) window.addEventListener("popstate", back);
     dialog.showModal();
 
     return () => {
       window.removeEventListener("popstate", back);
+      detach?.();
       dialog.close();
       queueMicrotask(() => {
         if (history.state?.modal === modal && !document.querySelector("dialog[open]")) history.back();
       });
-      const fallback = document.querySelector<HTMLElement>("[data-view-title]");
+      const fallback = document.querySelector<HTMLElement>("[data-view-title], #perfil-titulo, #perfil-historial, main h2");
       if (trigger instanceof HTMLElement && trigger.isConnected && trigger !== document.body) trigger.focus();
       else fallback?.focus();
     };
-  }, []);
+  }, [bindBack]);
 
   useLayoutEffect(() => {
     const dialog = ref.current;
