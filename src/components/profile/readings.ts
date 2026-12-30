@@ -131,10 +131,14 @@ export class Observed {
   }
 
   document(key: string, rev: number, deleted: boolean) {
-    if (deleted && rev > 0) this.deleted.add(key);
     if (!Number.isSafeInteger(rev) || rev <= 0 || rev < (this.entries.get(key) ?? 0) ||
       (!deleted && this.deleted.has(key))) throw new Error();
+    if (deleted) this.deleted.add(key);
     this.entries.set(key, rev);
+  }
+
+  removed(key: string) {
+    return this.deleted.has(key);
   }
 
   async detail(records: MethodRecords, measure: boolean, id: string, valid: () => boolean) {

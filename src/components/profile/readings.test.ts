@@ -78,7 +78,13 @@ test("P8 · El resumen solo acepta la operación vigente y el detalle del mismo 
 test("P8 · Una baja de medida impide recuperar el contenido de una página anterior", () => {
   const seen = new Observed();
   const stale = {measureId:"old", type:"arm", unit:"cm", measuredOn:"2026-03-03", origin:"manual", value:30} as const;
-  seen.document("m:old", 2, true);
+  seen.document("m:old", 2, false);
+  assert.throws(() => seen.document("m:old", 1, true));
+  assert.equal(seen.removed("m:old"), false);
+  assert.deepEqual(seen.live([stale], true), [stale]);
+  seen.document("m:old", 3, true);
+  assert.equal(seen.removed("m:old"), true);
+  assert.equal(seen.removed("r:old"), false);
   assert.throws(() => seen.document("m:old", 1, false));
   assert.deepEqual(seen.live([stale], true), []);
 });
