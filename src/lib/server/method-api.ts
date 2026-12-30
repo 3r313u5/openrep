@@ -62,7 +62,7 @@ export function methodRead(resource: Read): Handler {
   return async (ctx, request, params) => {
     const { id: user } = await requireUser(ctx, request);
     const query = new URL(request.url).searchParams;
-    const allowed = resource === "history" ? ["sessionId", "variantId", "from", "to", "cursor"] :
+    const allowed = resource === "history" ? ["sessionId", "occurrenceId", "variantId", "from", "to", "cursor"] :
       resource === "habit" ? ["from", "to"] :
         (resource === "measures" || resource === "references") && !params.id ? ["cursor"] : [];
     for (const key of query.keys()) if (!allowed.includes(key) || query.getAll(key).length !== 1) invalid();
@@ -88,8 +88,10 @@ export function methodRead(resource: Read): Handler {
           return json(await readDocument(db, user, "draft", plan()));
         case "proposal":
           return json(await readProposal(db, user, plan(), identifier(params.proposalId)));
-        case "history":
-          return json(await history(db, user, query));
+        case "history": {
+          const { body, occurrenceId } = await history(db, user, query);
+          return occurrenceId === null ? json(body) : json(body, 200, { "X-OpenRep-Occurrence": encodeURIComponent(occurrenceId) });
+        }
         case "habit":
           return json(await readHabit(db, user, query));
         case "references":

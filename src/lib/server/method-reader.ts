@@ -17,7 +17,7 @@ export function contentHash(session: CompletedSession) {
 }
 
 type FactRow = {
-  id: string; method_origin: boolean; content_rev: number; status: string; occurrence_id: string | null;
+  user_id: string; id: string; method_origin: boolean; content_rev: number; status: string; occurrence_id: string | null;
   started_at: Date; completed_at: Date; habit_date: string; week_monday: string; projection_status: string | null;
   original: SessionClosure | null; changes: { rev: number; data: SetCorrection }[] | null;
   projection: { id: string; week_monday: string; started_at: string; completed_at: string; plan_json: unknown;
@@ -116,10 +116,27 @@ function interval(query: URLSearchParams) {
   return { from, to };
 }
 
+async function occupiedSession(db: SqlExecutor, user: string, requested: string) {
+  // El índice de ocupación incluye las bajas. Identidad, estado y revisión proceden
+  // de la misma fila, incluso cuando no se puede devolver el contenido.
+  const rows = await db.query<FactRow>(`${facts} AND h.occurrence_id = $2`, [user, requested]);
+  const [row] = rows;
+  if (!row || row.user_id !== user || row.occurrence_id !== requested) missing();
+  const start = row.original?.start;
+  if (rows.length !== 1 || (start?.sessionId !== undefined && start.sessionId !== row.id) ||
+      (start?.occurrenceId !== undefined && start.occurrenceId !== row.occurrence_id)) {
+    throw new Error("Ocupación de cita incoherente");
+  }
+  const [body] = latestSessions([reconstruct(row)]);
+  if (!body || body.sessionId !== row.id) throw new Error("Sesión de la cita incoherente");
+  return { body, occurrenceId: row.occurrence_id };
+}
+
 export async function history(db: SqlExecutor, user: string, query: URLSearchParams) {
-  if (query.has("sessionId")) {
+  if (query.has("sessionId") || query.has("occurrenceId")) {
     if (query.size !== 1) invalid();
-    return sessionDetail(db, user, identifier(query.get("sessionId")));
+    if (query.has("occurrenceId")) return occupiedSession(db, user, identifier(query.get("occurrenceId")));
+    return { body: await sessionDetail(db, user, identifier(query.get("sessionId"))), occurrenceId: null };
   }
   const { from, to } = interval(query);
   const variant = query.get("variantId");
@@ -139,7 +156,7 @@ export async function history(db: SqlExecutor, user: string, query: URLSearchPar
     }
     if (rows.length <= PAGE_SIZE) break;
   }
-  return page(items);
+  return { body: page(items), occurrenceId: null };
 }
 
 export async function readHabit(db: SqlExecutor, user: string, query: URLSearchParams) {
