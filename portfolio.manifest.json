@@ -8,20 +8,20 @@
   "subtitle": "Entrenamiento y mapa semanal por grupo muscular",
   "tagline": "Registra el peso y las repeticiones de cada serie y controla los descansos desde el móvil.",
   "category": "Micro-SaaS · Entrenamiento y Salud",
-  "phase": "Fase 2 en curso · Entrenamiento en móvil",
+  "phase": "Fase 2 en curso · Rutinas ajustables en pruebas locales",
   "status": "Versión 0.2.0",
   "statusTone": "cyan",
   "visual": "openrep",
   "demoUrl": "https://set2sweat.51.170.62.89.sslip.io",
   "repoUrl": "https://github.com/3r313u5/openrep",
-  "summary": "Consulta tu última marca, ajusta el peso y anota cada serie. Al terminar el entrenamiento, el mapa semanal muestra cuántas series llevas en cada uno de los 15 grupos musculares.",
+  "summary": "Consulta tu última marca, registra las series y revisa el mapa semanal por grupo muscular. En la versión en pruebas, Set2Sweat recomienda una rutina según tu objetivo, el tiempo disponible y el material. Puedes ver por qué la propone y ajustarla antes de entrenar.",
   "liveNow": [
     "Elige el tema claro u oscuro. Durante la sesión puedes ver las series pendientes, ajustar el descanso y retomar el entrenamiento donde lo dejaste.",
     "La guía animada del press de banca te permite alternar entre pectoral y tríceps sin perder de vista la serie ni el temporizador."
   ],
   "nextUp": [
-    "La fase 2 prevé añadir nutrición por anclas, integración con TimeTuck y exportación al calendario en formato .ics.",
-    "Para fases posteriores se plantean una entrevista guiada, controles por voz y texto, conexiones con Oura y Fitbit y sincronización al recuperar la conexión."
+    "En pruebas locales puedes responder a una entrevista breve o preparar la rutina a mano, cambiar ejercicios y revisar el tiempo estimado.",
+    "También se prueba el recorrido desde Hoy hasta el historial, con series por repeticiones o por tiempo y correcciones que actualizan el volumen registrado."
   ],
   "highlights": [
     "El catálogo reúne 38 ejercicios. Puedes consultar el mapa de frente o de espalda y seguir seis pilares de salud.",
