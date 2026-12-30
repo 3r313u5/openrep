@@ -2,7 +2,7 @@ import type { Interview, InterviewStep, PlanProposal, PlanVersion } from "@/lib/
 import { answered } from "@/lib/method/plan";
 import { MUSCLES } from "@/lib/training-model";
 import { EQUIPMENT_LABELS } from "@/lib/training-exercises";
-import { changedAnswers, type PlanConflict } from "./conflicts";
+import { changedAnswers, rejectedProposal, unverifiedAttempt, type PlanConflict } from "./conflicts";
 import { goals, schedules } from "./Interview";
 import { budgetText, exerciseName, stepNames, weekdays } from "./model";
 import { Contents } from "./Preview";
@@ -89,7 +89,7 @@ export function ConflictDetails({ comparison: c, local = false }: { comparison: 
     case "POST /plans/{planId}/decisions": {
       const proposal = c.current.data;
       if (!local) return proposal ? <Changes proposal={proposal}/> :
-        <p>Esta propuesta no se guardó.</p>;
+        <p>{rejectedProposal(c) ? "Esta propuesta no se guardó." : unverifiedAttempt}</p>;
       if (c.kind === "POST /plans/{planId}/proposals") return <Changes proposal={c.local}/>;
       return <>
         <p>Versión {c.local.base.version}</p>

@@ -11,6 +11,8 @@ interface ModalProps {
   eyebrow?: string;
   /** Ancho amplio, para contenido con tablas o listas largas. */
   wide?: boolean;
+  /** El aviso largo de salida de Cuenta necesita el ancho completo al ampliar el texto. */
+  accountExit?: boolean;
   /** Controles a la derecha del título, antes del botón de cerrar. */
   actions?: ReactNode;
   onClose: () => void;
@@ -21,7 +23,7 @@ interface ModalProps {
  * Ventana sobre la página, con el `<dialog>` nativo: el navegador atrapa el foco, cierra con
  * Escape y deja inerte lo de detrás. Al cerrarse devuelve el foco al botón que la abrió.
  */
-export function Modal({ title, eyebrow, wide, actions, onClose, children }: ModalProps) {
+export function Modal({ title, eyebrow, wide, accountExit, actions, onClose, children }: ModalProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
@@ -61,12 +63,13 @@ export function Modal({ title, eyebrow, wide, actions, onClose, children }: Moda
     const dialog = ref.current;
     const target = dialog?.querySelector<HTMLElement>("[data-autofocus]") ?? dialog?.querySelector("h2");
     target?.focus();
-  }, [title]);
+    if (accountExit) target?.scrollIntoView({ block: "center", behavior: "instant" });
+  }, [title, accountExit]);
 
   return (
     <dialog
       ref={ref}
-      className="modal"
+      className={accountExit ? "modal max-w-none" : "modal"}
       data-wide={wide ? "" : undefined}
       aria-labelledby={titleId}
       onCancel={(event) => {
@@ -79,8 +82,8 @@ export function Modal({ title, eyebrow, wide, actions, onClose, children }: Moda
       }}
     >
       <div className="p-4 sm:p-6">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
+        <div className={accountExit ? "flex flex-wrap items-start justify-end gap-2" : "flex items-start justify-between gap-3"}>
+          <div className={accountExit ? "min-w-0 grow basis-[11rem]" : "min-w-0"}>
             {eyebrow && <p className="label">{eyebrow}</p>}
             <h2 tabIndex={-1} id={titleId} className={`text-xl font-semibold${eyebrow ? " mt-1" : ""}`}>
               {title}
@@ -88,7 +91,7 @@ export function Modal({ title, eyebrow, wide, actions, onClose, children }: Moda
           </div>
           <div className="flex flex-none items-center gap-2">
             {actions}
-            <button type="button" className="btn btn-sm btn-icon" aria-label="Cerrar" onClick={onClose}>
+            <button type="button" className={accountExit ? "btn btn-sm btn-icon min-w-[44px]" : "btn btn-sm btn-icon"} aria-label="Cerrar" onClick={onClose}>
               <X aria-hidden className="h-4 w-4" />
             </button>
           </div>

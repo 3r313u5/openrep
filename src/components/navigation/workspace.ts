@@ -9,6 +9,8 @@ import { browserStorage, createLocalStorageRepository } from "@/lib/storage";
 import { createTrainingStore, exclusive } from "@/lib/training-store";
 import { accountRequest, invalidateAccess, isCurrent, localCopy, requireCurrent, type Session } from "../use-session";
 import { hasPendingEdit } from "../live/session-edit";
+import { hasPendingPlanEdit } from "../method/plan-edit";
+import { createPlanExit } from "./plan-exit";
 import { sessionSource } from "./destination";
 
 /** Se crea solo tras elegir invitado o verificar la cuenta. Las vistas comparten este único par. */
@@ -114,9 +116,9 @@ export function workspace(access: Session) {
   const method = createMethodClient({
     owner: scope, generation: access.generation, current, zone: access.user?.defaultZone,
     invalidate: (reason, sameOwner) => invalidateAccess(access, reason, sameOwner),
-    localCopy: saved => localCopy(access, saved ? () => !hasPendingEdit(method) : undefined),
+    localCopy: saved => localCopy(access, saved ? () => !hasPendingEdit(method) && !hasPendingPlanEdit(method) : undefined),
     previous: () => current() ? browserStorage() : null,
     legacyBlocked: () => !scopedStorage || scopedStorage.getItem(draftKey(scope)) !== null,
   });
-  return { store, controller, actions, method, scope, volatile: !storage };
+  return { store, controller, actions, method, planExit: createPlanExit(method), scope, volatile: !storage };
 }

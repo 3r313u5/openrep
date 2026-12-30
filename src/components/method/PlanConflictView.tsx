@@ -1,7 +1,8 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useMethod } from "@/components/navigation/MethodContext";
 import type { ConflictComparison } from "@/lib/method-client/types";
-import { attemptTitle, conflictNames, isPlanConflict, sameBase, type ConflictItem, type DraftConflict, type PlanConflict } from "./conflicts";
+import { attemptTitle, conflictNames, isPlanConflict, rejectedProposal, sameBase, unverifiedAttempt,
+  type ConflictItem, type DraftConflict, type PlanConflict } from "./conflicts";
 import { ConflictVersions } from "./ConflictDetails";
 import { loadDocuments, type Documents } from "./documents";
 import { sameData } from "./model";
@@ -67,7 +68,10 @@ export function PlanConflictView({ operation, fromEdit, bindBack, back, resolved
     show(undefined);
     setConfirm(false);
     setNotice("");
-    fail(problem instanceof AgendaProblem && problem.failure?.reason === "stale" ?
+    const uncertain = (operation.kind === "POST /plans/{planId}/proposals" ||
+      operation.kind === "PUT /plans/{planId}/draft") &&
+      (problem?.failure?.reason === "uncertain" || problem?.failure?.reason === "not_found");
+    fail(uncertain ? unverifiedAttempt : problem instanceof AgendaProblem && problem.failure?.reason === "stale" ?
       "Ha cambiado la agenda. Tu intento sigue en este dispositivo. Vuelve a consultar la rutina." :
       "No se ha podido consultar la versión de tu cuenta. Tu intento sigue en este dispositivo.");
     destination.current = "retry";
@@ -147,6 +151,7 @@ export function PlanConflictView({ operation, fromEdit, bindBack, back, resolved
   }
 
   const keepDraft = shown?.kind === "PUT /plans/{planId}/draft" && shown.local.origin === "method";
+  const rejected = shown && rejectedProposal(shown);
   const title = attemptTitle(operation, state.pending.filter(isPlanConflict));
   const canEdit = !fromEdit && shown?.choices.includes("edit") && (!keepDraft || sameBase(shown.local, draftBase));
   return <div ref={screen} className={s.stack}>
@@ -162,10 +167,12 @@ export function PlanConflictView({ operation, fromEdit, bindBack, back, resolved
         {notice && <p role="status" className={s.status}>{notice}</p>}
         <ConflictVersions comparison={shown} draftBase={draftBase}/>
         {!writable || !shown.choices.length ? <>
-          <p>Ahora solo puedes consultar. Tu intento sigue en este dispositivo.</p>
+          <p>{keepDraft && !shown.choices.length ? unverifiedAttempt : "Ahora solo puedes consultar. Tu intento sigue en este dispositivo."}</p>
           <Action waiting={!!busy && "Consultando…"} onClick={compare}>Volver a consultar</Action>
         </> : <>
-          {fromEdit ? <p>Para trabajar con este intento, ábrelo desde Plan.</p> :
+          {rejected ? <p>Volver a elegir cambios quitará solo este intento y abrirá la revisión vigente.
+            El borrador y la rutina no cambiarán. También puedes quitar el intento sin revisar o volver al plan y decidir más tarde.</p> :
+          fromEdit ? <p>Para trabajar con este intento, ábrelo desde Plan.</p> :
           keepDraft ? <p>{canEdit ? "Puedes revisar tu edición. El intento se conserva hasta que guardes el borrador actualizado." :
             "La rutina de partida ha cambiado. Puedes consultar tu edición, pero ya no se puede guardar sobre esa versión."}</p> :
           shown.choices.includes("edit") && <p>Revisar retira este intento del dispositivo sin guardar nada en tu cuenta.{" "}
@@ -178,16 +185,20 @@ export function PlanConflictView({ operation, fromEdit, bindBack, back, resolved
           {error && !confirm && <p role="alert" className={s.alert}>{error}</p>}
           {canEdit &&
             <Action data-action="edit" aria-disabled={!!busy} waiting={!confirm && !!busy && "Comprobando…"}
-              onClick={error ? compare : () => choose("edit")}>{error ? "Volver a consultar" : "Revisar mi cambio"}</Action>}
+              onClick={error ? compare : () => choose("edit")}>{error ? "Volver a consultar" :
+                rejected ? "Volver a elegir cambios" : "Revisar mi cambio"}</Action>}
           {shown.choices.includes("account") && <Action aria-disabled={!!busy || !!error} onClick={() =>
-            setConfirm(true)}>Conservar la de mi cuenta</Action>}
-          {confirm && <Sheet title="Conservar la versión de tu cuenta" bindBack={bindBack} close={cancelRemoval}>
-            <p>Se quitará solo este intento de {conflictNames[shown.kind].toLowerCase()} del dispositivo.
-              Lo guardado en tu cuenta seguirá igual.</p>
+            setConfirm(true)}>{rejected ? "Quitar este intento" : "Conservar la de mi cuenta"}</Action>}
+          {confirm && <Sheet title={rejected ? "Quitar este intento" : "Conservar la versión de tu cuenta"}
+            bindBack={bindBack} close={cancelRemoval}>
+            {rejected ? <p>Se quitará solo este intento del dispositivo. El borrador y la rutina no cambiarán.</p> :
+              <p>Se quitará solo este intento de {conflictNames[shown.kind].toLowerCase()} del dispositivo.
+                Lo guardado en tu cuenta seguirá igual.</p>}
             {error && <p role="alert" className={s.alert}>{error}</p>}
             <Action data-first onClick={cancelRemoval}>Seguir comparando</Action>
             <Action data-action="remove" className={error ? undefined : s.danger} waiting={!!busy && "Comprobando…"}
-              onClick={error ? compare : () => choose("account")}>{error ? "Volver a consultar" : "Quitar mi intento"}</Action>
+              onClick={error ? compare : () => choose("account")}>{error ? "Volver a consultar" :
+                rejected ? "Confirmar retirada" : "Quitar mi intento"}</Action>
           </Sheet>}
         </>}
       </>}

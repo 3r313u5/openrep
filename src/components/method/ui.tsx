@@ -69,6 +69,12 @@ export class Problem extends Error {
 
 export class PendingVersion extends Problem {}
 
+export class PendingDraft extends Problem {
+  constructor(readonly operation: Operation) {
+    super("Falta confirmar el guardado. Comprueba su estado en Plan.", operation.failure);
+  }
+}
+
 export class PendingConflict extends Problem {
   constructor(readonly operation: Operation) {
     super("La cuenta ha cambiado. El intento sigue en este dispositivo.", operation.failure);
@@ -149,6 +155,10 @@ export function useTask(view: "Plan" | "Hoy") {
       check(true);
       const op = await read(task());
       if (op.state === "conflict") throw new PendingConflict(op);
+      if (op.kind === "PUT /plans/{planId}/draft" &&
+        (op.state === "acknowledged" || op.state === "uncertain" || op.state === "queued")) {
+        throw new PendingDraft(op);
+      }
       if (op.kind === "POST /plans/{planId}/versions" &&
         (op.state === "acknowledged" || op.state === "uncertain" || op.state === "queued")) {
         throw new PendingVersion("Comprueba el estado de la versión en Plan.");
