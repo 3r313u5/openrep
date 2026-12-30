@@ -1,4 +1,4 @@
-import type { PlanRef, ReceiptLookup, SessionClosure, SessionRead } from "../method/contracts.ts";
+import type { PlanDraft, PlanRef, ReceiptLookup, SessionClosure, SessionRead } from "../method/contracts.ts";
 import { closeSession, startSession } from "../method/session.ts";
 import { validateSessionRead } from "../method/validation.ts";
 import { checkPrevious, persist, reserve } from "./active.ts";
@@ -8,11 +8,11 @@ import type { Reader } from "./reader.ts";
 import { sameCalendar } from "./schedule.ts";
 import { attempt, ClientError, ensure, transaction, type RowsForOwner } from "./storage.ts";
 import {
-  collisionReceipt, HttpFailure, lookup, resourceKey, ROOT, segment, sessionKey, verifyEnvelope,
+  collisionReceipt, HttpFailure, lookup, object, resourceKey, ROOT, segment, sessionKey, verifyEnvelope,
   type Fence, type Transport,
 } from "./transport.ts";
 import type {
-  Access, ConflictChoice, ConflictComparison, ConflictResolution, OperationKey, PendingActions, Task,
+  Access, ConflictChoice, ConflictComparison, ConflictResolution, DraftReplacement, Operation, OperationKey, PendingActions, Task,
 } from "./types.ts";
 
 type Recorded = Extract<ReceiptLookup, { status: "recorded" }>;
@@ -24,7 +24,11 @@ type Comparison = {
   collision?: Recorded["receipt"];
   dependencies: { key: string; rev: number; data: unknown }[];
 };
-type Decision = { prior: Comparison; choice: ConflictChoice; displayed: ConflictComparison };
+type Decision = { prior: Comparison; choice: ConflictChoice; displayed: ConflictComparison; draft?: PlanDraft };
+type DraftSubmission = {
+  prepare(guard: Access, draft: PlanDraft, baseRev: number, scope: string): Promise<Held>;
+  send(item: Held, guard: Access): Promise<Operation>;
+};
 
 /** No reanudar el plan perdido. Solo se trasladan hechos del cierre local, no huecos ni índices de exportación. */
 export function freeDraft(closure: SessionClosure, sessionId: string) {
@@ -157,16 +161,29 @@ async function verifyWinner(rows: RowsForOwner, item: Held, winner: SessionRead)
 }
 
 type Revision = { baseRev: number; rev: number };
-type PlanInputs = { resource: Revision; draft?: Revision; changedPlan?: boolean };
+type PlanInputs = { resource: Revision; draft?: Revision; profile?: Revision; changedPlan?: boolean };
 
 /** currentRev no identifica el documento. Solo puede corroborar un avance desde su propia base. */
-export function planSuperseded({ resource, draft, changedPlan }: PlanInputs, hint?: number) {
-  const inputs = draft ? [resource, draft] : [resource];
+export function planSuperseded({ resource, draft, profile, changedPlan }: PlanInputs, hint?: number) {
+  const inputs = [resource];
+  if (draft) inputs.push(draft);
+  if (profile) inputs.push(profile);
   ensure(inputs.every(input => input.rev >= input.baseRev), "uncertain");
   if (hint !== undefined) {
     return Number.isSafeInteger(hint) && inputs.some(input => input.baseRev < hint && hint <= input.rev);
   }
   return !!changedPlan || inputs.some(input => input.rev > input.baseRev);
+}
+
+function firstRevision({ envelope: e, view, conflict, repeated }: Held) {
+  const proof = conflict?.firstRevision;
+  return !!proof && !repeated && !e.command.source && view.rev === 2 && view.failure?.code === "revision_conflict" &&
+    proof.owner === e.owner && proof.generation === e.accessGeneration && proof.fingerprint === e.fingerprint;
+}
+
+function methodConflict({ envelope, view }: Held) {
+  return envelope.kind === "PUT /plans/{planId}/draft" && !envelope.command.source &&
+    envelope.command.data.origin === "method" && view.failure?.code === "revision_conflict";
 }
 
 function changedPlan(base: PlanRef, current?: PlanRef) {
@@ -183,6 +200,17 @@ async function readVersion(item: Held, reader: Reader, fence: Fence) {
   const { envelope: e } = item;
   const dependencies: Comparison["dependencies"] = [];
   const expected = e.command.baseRev;
+  async function readPointer() {
+    const pointer = await reader.current(fence);
+    dependencies.push({ key: "/plans/current", rev: pointer.rev, data: pointer.data });
+    return pointer.data;
+  }
+  async function readProfile(...sources: (number | null | undefined)[]) {
+    const profile = await reader.profile(fence);
+    ensure(sources.every(rev => rev == null || (profile.data && profile.rev >= rev)), "uncertain");
+    dependencies.push({ key: "/profile", rev: profile.rev, data: profile.data });
+    return profile.rev;
+  }
   async function readDraft(base: PlanRef, baseRev: number, current?: PlanRef) {
     const { rev, data } = await reader.draft(base.planId, fence);
     ensure(data && rev >= baseRev && data.baseVersion >= base.version, "uncertain");
@@ -190,7 +218,23 @@ async function readVersion(item: Held, reader: Reader, fence: Fence) {
     if (!current || current.planId === base.planId)
       ensure(data.baseVersion <= (current?.version ?? 0), "uncertain");
     dependencies.push({ key: "/plans/" + segment(base.planId) + "/draft", rev, data });
-    return { baseRev, rev, baseVersion: data.baseVersion };
+    return { baseRev, rev, baseVersion: data.baseVersion, profileRev: data.profileRev };
+  }
+  if (e.kind === "PUT /plans/{planId}/draft" && methodConflict(item)) {
+    const local = e.command.data;
+    const current = await reader.draft(e.resourceId, fence);
+    const pointer = await readPointer();
+    const base = { planId: local.planId, version: local.baseVersion };
+    changedPlan(base, pointer?.plan);
+    if (current.data && (!pointer || pointer.plan.planId === base.planId))
+      ensure(current.data.baseVersion <= (pointer?.plan.version ?? 0), "uncertain");
+    ensure(local.profileRev !== null, "uncertain");
+    const rev = await readProfile(local.profileRev, current.data?.profileRev, pointer?.profileRev);
+    const interview = await reader.interview(fence);
+    dependencies.push({ key: "/interview", rev: interview.rev, data: interview.data });
+    const plan: PlanInputs = { resource: { baseRev: expected, rev: current.rev },
+      profile: { baseRev: local.profileRev, rev } };
+    return { current, dependencies, plan };
   }
   if (e.kind === "POST /plans/{planId}/versions") {
     const { rev, data, occurrences, agenda } = await reader.current(fence);
@@ -219,14 +263,13 @@ async function readVersion(item: Held, reader: Reader, fence: Fence) {
   if (e.kind === "POST /plans/{planId}/decisions" || e.kind === "POST /plans/{planId}/proposals") {
     const { base } = e.command.data;
     const current = await reader.proposed(base.planId, e.resourceId, fence).catch(error => {
-      // Un intento de crear propuesta puede perder la base antes de que exista la propuesta.
-      // El 404 por sí solo no prueba ese rechazo. Exigir también que haya cambiado una entrada.
-      if (e.kind !== "POST /plans/{planId}/proposals" || item.view.failure?.code !== "revision_conflict" ||
-          !(error instanceof HttpFailure) || error.status !== 404) throw error;
+      // El 404 es opaco. La prueba de no aplicación procede de la primera escritura y su consulta.
+      if (e.kind !== "POST /plans/{planId}/proposals" || !(error instanceof HttpFailure) ||
+          error.planError !== "not_found") throw error;
+      ensure(expected === 0 && firstRevision(item), "uncertain");
       return { rev: 0, data: null } as const;
     });
-    const pointer = await reader.current(fence);
-    dependencies.push({ key: "/plans/current", rev: pointer.rev, data: pointer.data });
+    const pointer = await readPointer();
     const proposal = current.data;
     let draftRev: number;
     if (e.kind === "POST /plans/{planId}/decisions") {
@@ -237,8 +280,9 @@ async function readVersion(item: Held, reader: Reader, fence: Fence) {
       ensure(expected === 0, "uncertain");
       draftRev = e.command.data.draftRev;
     }
-    const ref = pointer.data?.plan;
+    const ref = pointer?.plan;
     const draft = await readDraft(base, draftRev, ref);
+    if (!proposal) await readProfile(draft.profileRev, pointer?.profileRev);
     if (proposal) {
       ensure(proposal.draftRev <= draft.rev, "uncertain");
       if (proposal.draftRev === draft.rev) ensure(proposal.base.version === draft.baseVersion, "uncertain");
@@ -254,7 +298,8 @@ async function readVersion(item: Held, reader: Reader, fence: Fence) {
 }
 
 export function conflictActions(access: Access, port: Transport, reader: Reader, changed: () => Promise<void>,
-  adopt: (item: Held, result: Recorded, guard: Access) => Promise<void>): Pick<PendingActions, "compare" | "resolve"> {
+  adopt: (item: Held, result: Recorded, guard: Access) => Promise<void>, drafts: DraftSubmission
+): Pick<PendingActions, "compare" | "resolve" | "replaceDraft"> {
   // La vista recibe una copia sin credenciales. Solo la instancia que se le entregó permite decidir.
   const issued = new WeakMap<ConflictComparison, Comparison>();
   const latest = new Map<string, WeakRef<ConflictComparison>>();
@@ -267,7 +312,7 @@ export function conflictActions(access: Access, port: Transport, reader: Reader,
     return displayed;
   }
 
-  async function inspect(key: OperationKey, valid: () => boolean, decision?: Decision): Promise<ConflictResolution> {
+  async function inspect(key: OperationKey, valid: () => boolean, decision?: Decision): Promise<ConflictResolution | DraftReplacement> {
     const { opId } = key;
     ensure(!busy.has(opId), "blocked");
     const permission = port.accessRevision();
@@ -279,6 +324,8 @@ export function conflictActions(access: Access, port: Transport, reader: Reader,
     if (decision) {
       ensure(decision.prior.permission === permission, "stale");
       ensure(port.scope() && decision.prior.value.choices.includes(decision.choice), "blocked");
+      // Editar el borrador de método nunca lo retira sin reservar su relevo.
+      if (decision.choice === "edit") ensure(methodConflict(decision.prior.held) === !!decision.draft, "blocked");
     }
     busy.add(opId);
     latest.delete(opId);
@@ -294,6 +341,8 @@ export function conflictActions(access: Access, port: Transport, reader: Reader,
       const query = (route: "/closures/" | "/operations/") =>
         port.request("op:" + opId, ROOT + route + segment(opId), undefined, fence);
       const code = view.failure?.code;
+      const methodDraft = methodConflict(item);
+      const proposal = e.kind === "POST /plans/{planId}/proposals" && code === "revision_conflict";
       let collision: Comparison["collision"];
       if (item.conflict?.firstCollision !== undefined) {
         ensure(!item.repeated && code === "operation_conflict" &&
@@ -312,10 +361,11 @@ export function conflictActions(access: Access, port: Transport, reader: Reader,
       } else {
         const proof = lookup(await query(closure ? "/closures/" : "/operations/"), e);
         if (proof.status === "recorded") {
+          ensure(!methodDraft && !proposal, "uncertain");
           await adopt(item, proof, guard);
           throw new ClientError("stale");
         }
-        ensure(!item.repeated && proof.status === "absent" && proof.dedupScope === e.command.dedupScope &&
+        ensure((!item.repeated || methodDraft) && proof.status === "absent" && proof.dedupScope === e.command.dedupScope &&
           !proof.current && (!port.scope() || port.scope() === proof.dedupScope), "uncertain");
         ensure(resourceConflict(item), "uncertain");
       }
@@ -327,14 +377,20 @@ export function conflictActions(access: Access, port: Transport, reader: Reader,
       const hint = item.conflict?.currentRev;
       const inputs = code === "revision_conflict" && read.plan;
       if (!inputs) ensure(hint === undefined || (hint >= 0 && version.rev >= hint), "uncertain");
-      const superseded = inputs ? planSuperseded(inputs, hint) : closure || version.rev > e.command.baseRev;
+      const opaque = proposal && version.rev === 0;
+      if (opaque) ensure(port.scope() === e.command.dedupScope && firstRevision(item), "uncertain");
+      const superseded = opaque || (inputs ? planSuperseded(inputs, hint) : closure || version.rev > e.command.baseRev);
       const supersededBase = !version.rev && code === "revision_conflict" && superseded &&
         (e.kind === "POST /plans/{planId}/proposals" || e.kind === "POST /plans/{planId}/versions");
-      ensure((!session || version.state !== "incomplete") && (code !== "resource_deleted" || deleted) &&
-        (collision ? version.rev >= e.command.baseRev : (version.rev > 0 || supersededBase) &&
-          (superseded || deleted)), "uncertain");
+      if (!methodDraft) {
+        ensure(!session || version.state !== "incomplete", "uncertain");
+        ensure(code !== "resource_deleted" || deleted, "uncertain");
+        ensure(collision ? version.rev >= e.command.baseRev : (version.rev > 0 || supersededBase) &&
+          (superseded || deleted), "uncertain");
+      }
       const choices: ConflictChoice[] = [];
-      if (port.scope()) {
+      // Una copia antigua se puede consultar. Que el borrador avance después no prueba el rechazo inicial.
+      if (port.scope() && (!methodDraft || (firstRevision(item) && superseded))) {
         choices.push("account");
         if (!e.command.source && (closure || !deleted)) choices.push(closure ? "free" : "edit");
       }
@@ -346,6 +402,17 @@ export function conflictActions(access: Access, port: Transport, reader: Reader,
         ensure(sameContent(prior.dependencies, read.dependencies), "uncertain");
       const different = !prior || !sameContent(prior.value, value) ||
         !sameContent(prior.dependencies, read.dependencies);
+      let replacement: Held | undefined;
+      if (decision?.draft && !different) {
+        const draft = decision.draft;
+        const pointer = read.dependencies.find(d => d.key === "/plans/current");
+        const profile = read.dependencies.find(d => d.key === "/profile");
+        ensure(methodDraft && draft.planId === e.resourceId && draft.origin === "method" &&
+          profile && draft.profileRev === profile.rev && pointer &&
+          (pointer.data === null ? draft.baseVersion === 0 : object(pointer.data) &&
+            sameContent(pointer.data.plan, { planId: draft.planId, version: draft.baseVersion })), "stale");
+        replacement = await drafts.prepare(guard, draft, version.rev, e.command.dedupScope);
+      }
       const result = await transaction(guard, "readwrite", async rows => {
         await verifyPending(rows, key, item);
         if (session) {
@@ -359,11 +426,22 @@ export function conflictActions(access: Access, port: Transport, reader: Reader,
             ensure(sameCalendar(await rows.get("current"), version), "stale");
           if (e.kind === "PUT /profile") ensure(sameContent(await rows.get("profile"), version), "stale");
         }
-        for (const dep of read.dependencies)
+        for (const dep of read.dependencies) {
           ensure((await rows.get("floor", dep.key))?.rev === dep.rev, "stale");
+          if (dep.key === "/profile" && dep.data)
+            ensure(sameContent((await rows.get("profile"))?.data, dep.data), "stale");
+          if (dep.key === "/plans/current")
+            ensure(sameContent((await rows.get("current"))?.data, dep.data), "stale");
+        }
         if (different || !decision) return { invalidated: rows.invalidated };
         ensure(port.scope() === e.command.dedupScope && choices.includes(decision.choice), "blocked");
         const active = await release(rows, guard, item, decision.choice);
+        if (replacement) {
+          const id = replacement.view.opId;
+          ensure(id !== opId && !await rows.get("operation", id), "blocked");
+          await rows.put("operation", replacement, id);
+          await rows.put("inflight", id, resourceKey(e));
+        }
         return { invalidated: true, active };
       }).catch(error => {
         // Si el almacén abortó la decisión, el mismo control puede volver a
@@ -372,6 +450,7 @@ export function conflictActions(access: Access, port: Transport, reader: Reader,
           latest.set(opId, new WeakRef(decision.displayed));
         throw error;
       });
+      if (replacement && "active" in result) return { status: "submitted", operation: await drafts.send(replacement, guard) };
       if (result.invalidated) await changed();
       ensure(current(), "stale");
       if ("active" in result) return { status: "resolved", active: result.active ?? null };
@@ -388,7 +467,17 @@ export function conflictActions(access: Access, port: Transport, reader: Reader,
     resolve: (value, choice, current): Task<ConflictResolution> => attempt(access, async () => {
       const prior = issued.get(value);
       ensure(prior && latest.get(prior.value.opId)?.deref() === value && sameContent(value, prior.value), "stale");
-      return inspect(prior.value, current, { prior, choice, displayed: value });
+      const result = await inspect(prior.value, current, { prior, choice, displayed: value });
+      ensure(result.status !== "submitted", "blocked");
+      return result;
+    }),
+    replaceDraft: (value, draft, current) => attempt(access, async () => {
+      const prior = issued.get(value);
+      ensure(prior && latest.get(prior.value.opId)?.deref() === value && sameContent(value, prior.value), "stale");
+      ensure(draft && prior.value.kind === "PUT /plans/{planId}/draft", "blocked");
+      const result = await inspect(prior.value, current, { prior, choice: "edit", displayed: value, draft: structuredClone(draft) });
+      ensure(result.status !== "resolved", "blocked");
+      return result;
     }),
   };
 }

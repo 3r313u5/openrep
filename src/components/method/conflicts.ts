@@ -1,7 +1,7 @@
 import type { ConflictComparison, Operation } from "../../lib/method-client/types.ts";
 import type { Interview, PlanDraft, PlanVersion } from "../../lib/method/contracts.ts";
 import { INTERVIEW_STEPS } from "../../lib/method/contracts.ts";
-import { nextStep } from "../../lib/method/plan.ts";
+import { manualPlan, nextStep } from "../../lib/method/plan.ts";
 import { firstPlan, priorSteps, sameData } from "./model.ts";
 
 export const conflictNames = {
@@ -13,6 +13,7 @@ export const conflictNames = {
 };
 
 export type PlanConflict = Extract<ConflictComparison, { kind: keyof typeof conflictNames }>;
+export type DraftConflict = Extract<PlanConflict, { kind: "PUT /plans/{planId}/draft" }>;
 export type ConflictItem = Operation & { state: "conflict"; imported?: never; kind: keyof typeof conflictNames };
 
 export function importedConflict(op: Operation) {
@@ -21,6 +22,20 @@ export function importedConflict(op: Operation) {
 
 export function isPlanConflict(op: Operation): op is ConflictItem {
   return op.state === "conflict" && !op.imported && Object.hasOwn(conflictNames, op.kind);
+}
+
+// Referencia de lectura, nunca se utiliza para navegar, comparar ni resolver.
+function reference(id: string) {
+  let value = 0;
+  for (const char of id) value = (Math.imul(value, 31) ^ char.charCodeAt(0)) >>> 0;
+  return value.toString(36).toUpperCase().padStart(6, "0");
+}
+
+export function attemptTitle(item: ConflictItem, pending: readonly ConflictItem[]) {
+  const code = reference(item.opId);
+  const collisions = pending.filter(other => other.kind === item.kind && reference(other.opId) === code);
+  const suffix = collisions.length > 1 ? "-" + (1 + collisions.filter(other => other.opId < item.opId).length) : "";
+  return conflictNames[item.kind] + " · Ref. " + code + suffix;
 }
 
 export function changedAnswers(account: Interview | null, local: Interview) {
@@ -38,4 +53,17 @@ export function revisitAnswers(account: Interview, local: Interview): Interview 
 export function sameBase(draft: PlanDraft, current: PlanVersion | null) {
   return current ? draft.planId === current.plan.planId && draft.baseVersion === current.plan.version :
     draft.baseVersion === 0 && (draft.planId === firstPlan.manual || draft.planId === firstPlan.method);
+}
+
+export function withCurrentProfile(draft: PlanDraft, rev: number): PlanDraft {
+  if (draft.origin !== "method" || !Number.isSafeInteger(rev) || rev < 1 || rev < (draft.profileRev ?? 0)) {
+    throw new RangeError("Revisa tu perfil.");
+  }
+  return { ...draft, profileRev: rev };
+}
+
+// Solo al elegir «Crear la mía». No se transfieren las razones ni el vínculo de la recomendación.
+export function manualCopy(draft: PlanDraft): PlanDraft {
+  return { ...manualPlan(draft.planId, draft.baseVersion, draft.weeklyFrequency), days: draft.days,
+    ...(draft.timeBudget === undefined ? {} : { timeBudget: draft.timeBudget }) };
 }

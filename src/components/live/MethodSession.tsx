@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { KeyboardEvent, MouseEvent, PointerEvent } from "react";
+import type { FocusEvent, KeyboardEvent, MouseEvent, PointerEvent } from "react";
 import { useMethod } from "@/components/navigation/MethodContext";
 import { useGestureLayout } from "@/components/use-gesture-layout";
 import type { ActiveSession, Close, Edit } from "@/lib/method-client/types";
@@ -32,35 +32,135 @@ type Layer = Panel | { edit: SessionPosition };
 const select = (p: SessionPosition): Edit => ({ type: "select", selection: { positionId: p.positionId } });
 const lossMessage = "No se ha podido guardar en este navegador. Tu sesión sigue abierta";
 
+const repeatMs = 600;
+const repeatRadius = 24;
+type Contact = { button: Element | null; action: string; x: number; y: number; id: number; ignore: boolean };
+type Opening = {
+  root: Element;
+  sheet: Element | null;
+  contact: boolean;
+  tab: Element | null;
+  selected: Element | null;
+  keyTarget: Element | null;
+};
+type Intent = { time: number; x: number; y: number; opening?: Opening };
+
+function confirmation(last: Intent | null, target: EventTarget) {
+  const opened = last?.opening;
+  return opened?.sheet?.matches("dialog[open]") && opened.sheet.contains(target as Node) &&
+    opened.root.contains(opened.sheet) ? opened : null;
+}
+
 function useGestures() {
-  const started = useRef<{ button: Element | null; action: string } | null>(null);
-  const last = useRef<{ time: number; x: number; y: number } | null>(null);
+  const started = useRef<Contact | null>(null);
+  const last = useRef<Intent | null>(null);
+  const held = useRef(new Set<string>());
   const intent = (target: EventTarget) => (target as HTMLElement).closest("button")?.dataset.intent ?? "";
   return {
     onPointerDownCapture(event: PointerEvent) {
       const button = (event.target as Element).closest("button");
-      started.current = { button, action: button?.ariaDisabled === "true" ? "blocked" : intent(event.target) };
+      const previous = last.current;
+      const opened = confirmation(previous, event.target);
+      const { clientX: x, clientY: y } = event;
+      // Decide al apoyar, aunque el clic se entregue después del plazo.
+      const ignore = !!(opened && previous && performance.now() - previous.time < repeatMs &&
+        Math.hypot(previous.x - x, previous.y - y) <= repeatRadius);
+      if (opened) {
+        opened.contact = true;
+        opened.keyTarget = opened.tab = null;
+      }
+      started.current = { button, action: button?.ariaDisabled === "true" ? "blocked" : intent(event.target),
+        x, y, id: event.pointerId, ignore };
+      if (ignore) event.preventDefault();
+    },
+    onPointerCancelCapture(event: PointerEvent) {
+      if (started.current?.id === event.pointerId && last.current?.opening) started.current = null;
+    },
+    onMouseDown(event: MouseEvent) {
+      // El mousedown de compatibilidad táctil llega antes del clic y puede trasladar el foco.
+      if (started.current?.ignore && confirmation(last.current, event.target)) event.preventDefault();
+    },
+    onFocusCapture(event: FocusEvent) {
+      const opened = last.current?.opening;
+      const target = event.target as Element;
+      if (!opened) return;
+      if (!opened.sheet && opened.root.contains(target) && target.matches("[data-conserve]")) {
+        opened.sheet = target.closest("dialog[open]");
+      }
+      opened.selected = opened.tab && opened.tab === event.relatedTarget && opened.tab !== target &&
+        opened.sheet?.contains(target) ? target : null;
+      opened.tab = opened.keyTarget = null;
     },
     onKeyDownCapture(event: KeyboardEvent) {
-      if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+      const target = event.target as Element;
+      const previous = last.current;
+      const opened = confirmation(previous, target);
+      if (opened) {
+        opened.tab = event.key === "Tab" && event.isTrusted && !event.defaultPrevented && !event.repeat ? target : null;
+      }
+      if (event.key !== "Enter" && event.key !== " ") return;
+      if (event.repeat) {
+        event.preventDefault();
+        return;
+      }
+      if (!target.closest("[data-appointment]")) return;
+      const heldBefore = held.current.size > 0;
+      held.current.add(event.key);
+      if (!opened || !previous) return;
+      if (heldBefore || event.defaultPrevented || !event.isTrusted ||
+        (performance.now() - previous.time < repeatMs && opened.selected !== target)) {
+        event.preventDefault();
+      } else {
+        opened.keyTarget = target;
+      }
+    },
+    onKeyUpCapture(event: KeyboardEvent) {
+      held.current.delete(event.key);
+      const opened = confirmation(last.current, event.target);
+      if (!opened) return;
+      if (event.key === "Tab") opened.tab = null;
+      // Espacio activa al soltar. Una tecla iniciada en la pantalla anterior no puede confirmar.
+      if (event.key === " " && opened.keyTarget !== event.target) event.preventDefault();
+      if (event.key === "Enter" || event.defaultPrevented) opened.keyTarget = null;
     },
     onClickCapture(event: MouseEvent) {
       const current = intent(event.target);
       const pointer = event.detail > 0;
       const previous = last.current;
       const now = performance.now();
-      const different = pointer && started.current !== null &&
-        (started.current.action !== current || started.current.button !== (event.target as Element).closest("button"));
+      const button = (event.target as Element).closest("button");
+      const press = started.current;
+      const different = pointer && press !== null && (press.action !== current || press.button !== button);
       started.current = null;
-      const bounced = previous && now - previous.time < 600 &&
+      const opened = confirmation(previous, event.target);
+      const recent = previous && now - previous.time < repeatMs;
+      let bounced = recent &&
         (!!current || (pointer &&
-          Math.hypot(previous.x - event.clientX, previous.y - event.clientY) <= 24));
+          Math.hypot(previous.x - event.clientX, previous.y - event.clientY) <= repeatRadius));
+      if (opened) {
+        // Solo la primera decisión de esta apertura. La ayuda técnica puede activar
+        // directamente el otro botón sin que el navegador le haya dado foco.
+        const native = event.nativeEvent;
+        if (pointer) {
+          bounced = !press || press.ignore || !event.isTrusted || ("pointerId" in native && native.pointerId !== press.id);
+        } else if (recent) {
+          const independent = !press && !opened.contact && !held.current.size && current === "resolve" &&
+            native.detail === 0 && !native.clientX && !native.clientY && "pointerId" in native && native.pointerId === -1 &&
+            "pointerType" in native && native.pointerType === "";
+          const typed = event.isTrusted && button && opened.keyTarget === button && opened.selected === button;
+          bounced = !typed && !independent;
+        }
+      }
       if (different || bounced) {
         event.preventDefault();
         event.stopPropagation();
       } else if (current && !(event.target as Element).closest("[data-requires-write][aria-disabled=true]")) {
         // Intro también genera un clic en Registrar inactivo. No consume el siguiente intento.
-        last.current = { time: now, x: event.clientX, y: event.clientY };
+        const root = (current === "account" || current === "free") && button?.closest("[data-appointment]");
+        last.current = root ? {
+          time: now, x: press?.x ?? event.clientX, y: press?.y ?? event.clientY,
+          opening: { root, sheet: null, contact: pointer || !!press, tab: null, selected: null, keyTarget: null },
+        } : { time: now, x: event.clientX, y: event.clientY };
       }
     },
   };
@@ -75,12 +175,14 @@ export function MethodSession(props: Props) {
 
 function SessionVisit({ pendingOpId, bindBack, onPending, onSummary }: Props) {
   const { client, state, go } = useMethod();
-  const { gestures, beginUndo } = useUndoGuard(useGestures());
+  const { onFocusCapture, onKeyUpCapture, onMouseDown, onPointerCancelCapture, ...session } = useGestures();
+  const { gestures, beginUndo } = useUndoGuard(session);
   // P4 publica la separación antes de resolver close. Mantener el botón y la visita hasta su respuesta.
   const [closing, setClosing] = useState<ActiveSession | null>(null);
   const active = state.active ?? closing;
   return (
-    <div className="ms-session" {...gestures}>
+    <div className="ms-session" {...gestures} onFocusCapture={onFocusCapture}
+      onKeyUpCapture={onKeyUpCapture} onMouseDown={onMouseDown} onPointerCancelCapture={onPointerCancelCapture}>
       {pendingOpId !== null ? <MethodPending key={pendingOpId} opId={pendingOpId} bindBack={bindBack} onSummary={onSummary} /> :
         active ? <Active key={`${active.draft.start.sessionId}:${editGeneration(client)}`} initial={active} bindBack={bindBack}
         onPending={onPending} onSummary={onSummary} hold={setClosing} beginUndo={beginUndo} /> :

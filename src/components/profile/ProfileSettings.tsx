@@ -11,8 +11,10 @@ type Props = Back & {data?: ResourceRead<MethodProfile>; failed: boolean; retry:
 type Fields = Partial<Pick<MethodProfile, "level" | "detail">>;
 
 function description(profile: MethodProfile) {
-  return (profile.level === "advanced" ? "Avanzado" : "Principiante") +
-    " · " + (profile.detail === "detailed" ? "Detallada" : "Sencilla");
+  return <div>
+    <p><strong>Nivel</strong> {profile.level === "advanced" ? "Avanzado" : "Principiante"}</p>
+    <p><strong>Detalle</strong> {profile.detail === "detailed" ? "Detallada" : "Sencilla"}</p>
+  </div>;
 }
 
 const notSaved = "No se han podido guardar los ajustes. Puedes intentarlo otra vez";
@@ -267,10 +269,12 @@ export function ProfileSettings({data: read, failed, retry, bindBack}: Props) {
         if (c.kind !== "PUT /profile") return;
         const saved = c.current.data;
         return {
-          account:<p>{saved ? description(saved) : "Sin ajustes guardados"}</p>,
-          local:<p>{description(c.local)}</p>,
-          review:attempt?.id === c.opId ? "Se abrirán los ajustes actuales con los campos que cambiaste." :
-            "Elige de nuevo qué cambiar sobre los ajustes actuales.",
+          account:saved ? description(saved) : <p>Sin ajustes guardados</p>,
+          local:description(c.local),
+          review:attempt?.id === c.opId ? "Se abrirán los ajustes actuales con los campos que cambiaste." : {
+            label:"Elegir de nuevo",
+            description:"Se retirará tu cambio y verás los ajustes de tu cuenta. No se enviará nada",
+          },
         };
       }} resolved={(c, edit) => {
         if (c.kind !== "PUT /profile") return;

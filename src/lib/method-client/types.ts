@@ -88,10 +88,14 @@ export type ConflictComparison = {
 export type ConflictResolution =
   | { status: "changed"; comparison: ConflictComparison }
   | { status: "resolved"; active: ActiveSession | null };
+export type DraftReplacement =
+  | { status: "changed"; comparison: ConflictComparison }
+  | { status: "submitted"; operation: Operation };
 
 export interface PendingActions {
   compare(key: OperationKey, current: () => boolean): Task<ConflictComparison>;
   resolve(comparison: ConflictComparison, choice: ConflictChoice, current: () => boolean): Task<ConflictResolution>;
+  replaceDraft(comparison: ConflictComparison, draft: PlanDraft, current: () => boolean): Task<DraftReplacement>;
   check(operation: OperationKey): Task<Operation>;
   retry(operation: OperationKey): Task<Operation>;
   reopen(operation: OperationKey): Task<ActiveSession>;

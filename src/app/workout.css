@@ -921,6 +921,12 @@
   scroll-padding: 0.5rem;
 }
 .ms-sheet::backdrop { background: var(--modal-backdrop); }
+.ms-conflict[data-appointment] .ms-sheet {
+  width: min(94vw, 28rem);
+  max-width: none;
+  overflow: auto;
+}
+.ms-conflict[data-appointment] .ms-sheet button { padding-inline: min(2vw, 0.625rem); }
 .ms-guide { container-type: inline-size; }
 .ms-guide .s2s-athlete img { object-fit: contain; }
 .ms-guide .s2s-legend { position: static; color: var(--fg); }

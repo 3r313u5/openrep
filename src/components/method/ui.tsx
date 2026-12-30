@@ -85,6 +85,7 @@ export const changed = () => new Problem("Tu rutina ha cambiado desde esta propu
 const stale = Symbol("stale");
 export type Visit = {
   records: MethodRecords;
+  account: boolean;
   revision: () => number;
   readPlan: () => Promise<CurrentPlan>;
   read: <T>(task: Task<T>) => Promise<T>;
@@ -158,7 +159,7 @@ export function useTask(view: "Plan" | "Hoy") {
     }
     try {
       check();
-      await work({ check, current, records, read, save, revision, readPlan });
+      await work({ check, current, records, read, save, revision, readPlan, account: !state.guest });
     } catch (error) {
       if (seq === turn.current && client.current() && client.getSnapshot().readable && error !== stale) {
         fail(error instanceof Problem ? error : new Problem(error instanceof RangeError ? error.message :
