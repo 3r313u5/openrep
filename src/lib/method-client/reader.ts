@@ -46,14 +46,21 @@ function queryString(query: HistoryQuery) {
 type Reads = Pick<MethodRecords, "profile" | "interview" | "currentPlan" | "draft" | "version" | "proposal" |
   "history" | "session" | "habit" | "references" | "reference" | "measures" | "measure">;
 
-export function createReader(access: Access, port: Transport, changed: () => void) {
+async function effectiveRow(rows: RowsForOwner, entry: SessionRead, continuation = false, corroboration?: SessionRead) {
+  const result = await observeSession(rows, entry, continuation, corroboration);
+  if (!result) return null;
+  return result === "disputed"
+    ? { sessionId: entry.sessionId, rev: entry.rev, state: "incomplete", data: null } as const : entry;
+}
+
+export function createReader(access: Access, port: Transport, changed: () => Promise<void>) {
   const cursors = new Map<string, { filter: string; cut: number; seen: Set<string> }>();
   const latest = new Map<string, number>();
   const read = <T>(run: (r: RowsForOwner) => Promise<T>) => transaction(access, "readonly", run);
 
   /** Captura el recurso al salir y lo vuelve a contrastar antes de afectar al acceso o al estado. */
   async function get<T>(key: string, url: string, parse: (body: Record<string, unknown>, r: RowsForOwner) => Promise<T>,
-    fence?: Fence, collection = false) {
+    fence?: Fence, collection = false, corroborate?: (data: Record<string, unknown>, valid: Fence) => Promise<void>) {
     const n = (latest.get(key) ?? 0) + 1;
     latest.set(key, n);
     const stamp = async (rows: RowsForOwner) => {
@@ -62,7 +69,7 @@ export function createReader(access: Access, port: Transport, changed: () => voi
       const revision = minimum?.rev ?? 0;
       if (key.startsWith("/sessions/")) {
         const pointer = await rows.get("pointer", decodeURIComponent(key.slice("/sessions/".length)));
-        return revision + ":" + pointer?.state;
+        return revision + ":" + pointer?.state + ":" + (pointer?.sequence ?? 0);
       }
       if (minimum?.deleted) return revision + ":deleted";
       return key === "/plans/current" ? revision + ":" + (await rows.get("counter", "agenda") ?? 0) : revision;
@@ -71,6 +78,7 @@ export function createReader(access: Access, port: Transport, changed: () => voi
     const valid = async () => latest.get(key) === n && (!fence || await fence()) && await read(stamp) === start;
     ensure(latest.get(key) === n, "stale");
     const data = await port.request("read:" + key, ROOT + url, undefined, valid);
+    if (corroborate) await corroborate(data, valid);
     ensure(await valid(), "stale");
     const observed = await transaction(access, "readwrite", async rows => {
       ensure(latest.get(key) === n && await stamp(rows) === start, "stale");
@@ -78,7 +86,11 @@ export function createReader(access: Access, port: Transport, changed: () => voi
       ensure(latest.get(key) === n, "stale");
       return { result, invalidated: rows.invalidated };
     });
-    if (observed.invalidated) changed();
+    if (observed.invalidated) {
+      const published = changed();
+      // Al comprobar una copia anterior se vincula el aviso a la revisión ya publicada.
+      if (!fence && key.startsWith("/sessions/")) await published;
+    }
     return observed.result;
   }
 
@@ -117,9 +129,14 @@ export function createReader(access: Access, port: Transport, changed: () => voi
           previous.agenda.anchorDate === doc.agenda.anchorDate && previous.occurrences.every(o =>
             doc.occurrences.some(n => n.occurrenceId === o.occurrenceId && n.dayId === o.dayId)), "stale");
       }
-      for (const { occurrenceId, status } of doc.agenda?.states ?? []) {
+      for (const entry of doc.agenda?.states ?? []) {
+        const { occurrenceId, status } = entry;
         const seen = await rows.get("consumed", occurrenceId);
         ensure(!seen || (status !== "available" && (seen !== "voided" || status === "voided")), "stale");
+        if (seen === "disputed" && status !== "voided") {
+          entry.status = "incomplete";
+          continue;
+        }
         if (status !== "available" && status !== seen) await rows.put("consumed", status, occurrenceId);
       }
       const projected = await withReservations(rows, doc);
@@ -133,12 +150,30 @@ export function createReader(access: Access, port: Transport, changed: () => voi
       return projected;
     }, fence);
   }
-  const session = async (id: string, fence?: Fence) => {
+  const session = async (id: string, fence?: Fence, recover = false) => {
+    let row: SessionRead | undefined;
+    // Una sola página de la fecha del detalle, sin avanzar cursores ni mezclar
+    // su respuesta con la lista de otra visita. Ausencia no significa baja.
+    const corroborate = async (data: unknown, valid: Fence) => {
+      ensure(validateSessionRead(data) && data.sessionId === id, "blocked");
+      if (data.state !== "completed") return;
+      const pointer = await read(r => r.get("pointer", id));
+      if (!pointer?.disputed || pointer.rev !== data.rev) return;
+      const date = data.data.closure.start.habitDate;
+      const { items, nextCursor } = await port.request("recover:" + sessionKey(id),
+        ROOT + "/history" + queryString({ from: date, to: date }), undefined, valid);
+      ensure(Array.isArray(items) && items.every(validateSessionRead) && (nextCursor === null || word(nextCursor)), "blocked");
+      const matches = items.filter(item => item.sessionId === id);
+      ensure(matches.length <= 1, "blocked");
+      row = matches[0];
+    };
     return get(sessionKey(id), "/history?sessionId=" + segment(id), async (data, rows) => {
       ensure(validateSessionRead(data) && data.sessionId === id, "blocked");
-      ensure(await observeSession(rows, data), "stale");
-      return data;
-    }, fence);
+      const latest = row && (row.rev > data.rev || (row.rev === data.rev && row.state === "voided")) ? row : data;
+      const result = await effectiveRow(rows, latest, false, row);
+      ensure(result, "stale");
+      return result;
+    }, fence, false, recover ? corroborate : undefined);
   };
   function habit(period: Period = {}, fence?: Fence): Promise<Habit> {
     const route = "/habit" + queryString({ from: period.from, to: period.to });
@@ -161,12 +196,14 @@ export function createReader(access: Access, port: Transport, changed: () => voi
       ensure(Array.isArray(items) && items.every(accepts) && (nextCursor === null || word(nextCursor)) &&
         nextCursor !== query.cursor, "blocked");
       if (previous) ensure(previous.cut === (await r.get("counter", "cut") ?? 0), "conflict", "cursor_stale");
-      for (const item of items) {
+      for (const [index, item] of items.entries()) {
         const key = id(item);
         ensure(!seen.has(key), "conflict", "cursor_stale");
         seen.add(key);
         if (validateSessionRead(item)) {
-          ensure(await observeSession(r, item, !!previous), "conflict", "cursor_stale");
+          const effective = await effectiveRow(r, item, !!previous);
+          ensure(effective, "conflict", "cursor_stale");
+          if (effective !== item) items[index] = effective as T;
         } else {
           ensure(!(await r.get("floor", route + "/" + segment(key)))?.deleted, "conflict", "cursor_stale");
         }
@@ -198,7 +235,7 @@ export function createReader(access: Access, port: Transport, changed: () => voi
     }),
     draft: id => attempt(access, () => draft(id)),
     proposal: (planId, id) => attempt(access, () => proposed(planId, id)),
-    session: id => attempt(access, () => session(id)),
+    session: (id, options) => attempt(access, () => session(id, undefined, options?.recover)),
     history: (query = {}) => attempt(access, () => page("/history", query, validateSessionRead, s => s.sessionId)),
     habit: period => attempt(access, () => habit(period)),
     references: cursor => attempt(access, () => page("/references", { cursor }, validReference, r => r.referenceId)),

@@ -18,6 +18,7 @@ import {
   setExerciseSets,
   volumeFor,
   volumeSummary,
+  weekRangeLabel,
 } from "@/lib/training-model";
 import type {
   GoalEntry,
@@ -52,7 +53,8 @@ import { MethodHome } from "./method/MethodHome";
 import { MethodPlan } from "./method/MethodPlan";
 import { MethodProfileView } from "./profile/MethodProfileView";
 import { ThemeToggle } from "./ThemeToggle";
-import { closureDetail, sessionMode } from "./navigation/destination";
+import { closureDetail, sessionMode, sessionSource } from "./navigation/destination";
+import { accountWeek, inspectLegacy } from "./navigation/account-history";
 import { SessionVisit } from "./navigation/SessionVisit";
 import { useNavigation, type View } from "./navigation/useNavigation";
 import { MethodContext } from "./navigation/MethodContext";
@@ -94,9 +96,13 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   const { user } = session;
   const [{ store, scope, controller, actions, method, volatile }] = useState(() => workspace(session));
   const sessionTaps = useSessionTaps();
-  const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
-  const live = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot);
   const methodState = useSyncExternalStore(method.subscribe, method.getSnapshot, method.getServerSnapshot);
+  const source = sessionSource(methodState);
+  const legacy = source === "local" || source === "legacy";
+  const state = useSyncExternalStore(source === "blocked" ? subscribeToNothing : store.subscribe,
+    store.getSnapshot, store.getServerSnapshot);
+  const live = useSyncExternalStore(legacy ? controller.subscribe : controller.subscribeDraft,
+    controller.getSnapshot, controller.getServerSnapshot);
   const adopted = methodState.previous === "adopted";
   const previous = adopted ? null : live.draft;
   const visit = useNavigation(method.current, methodState.active?.draft.start.sessionId ?? previous?.id);
@@ -106,12 +112,12 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   const initialized = live.ready && methodState.status !== "loading";
   const methodAvailable = methodState.readable && methodState.status === "ready";
   const modeOfSession = sessionMode(methodState, previous?.status, live.draftUnreadable);
-  const compatible = modeOfSession === "compatible";
+  const compatible = source === "legacy" && modeOfSession === "compatible";
   const needsAdoption = modeOfSession === "adopt";
   const unsafe = methodState.previous === "changed" || live.draftUnreadable;
   const legacySession = modeOfSession === "frozen" || compatible || modeOfSession === "unreadable";
-  const tools = (view === "Plan" && (!!target && !target.startsWith("plan-") || compatible)) ||
-    (view === "Perfil" && (!!target && target !== "perfil-historial" || compatible));
+  const tools = source !== "blocked" && ((view === "Plan" && (!!target && !target.startsWith("plan-") || compatible)) ||
+    (view === "Perfil" && (!!target && target !== "perfil-historial" || compatible)));
   const historyOnly = target === "live-history-title" || (target === "previous-session" && !legacySession);
   const sessionView = view === "Sesión";
   const workout = sessionView && !historyOnly && modeOfSession === "method";
@@ -152,9 +158,11 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   const [editing, setEditing] = useState<{ id: string; sets: number } | null>(null);
   const [quickPending, setQuickPending] = useState(() => hasPendingQuick(scope));
   const [email, setEmail] = useState("");
-  const [review, setReview] = useState<{ id: string; phase: CheckPhase; busy: boolean; error?: string } | null>(null);
+  const [review, setReview] = useState<{ id: string; phase: CheckPhase; busy: boolean; error?: string; revision?: number } | null>(null);
   const frozen = live.draft?.frozen;
-  const { phase, busy } = review && review.id === frozen?.id ? review : { phase: "initial" as const, busy: false };
+  const { phase, busy } = review && review.id === frozen?.id &&
+    (review.revision === undefined || review.revision === methodState.activityRevision)
+    ? review : { phase: "initial" as const, busy: false };
   const voided = phase === "voided" || phase === "voidUnverified";
   const pendingTitle = voided ? "Copia de la sesión" : "Una sesión está por confirmar";
   const result = review && review.id === frozen?.id && review.error ? review.error : CHECK_MESSAGES[phase];
@@ -167,12 +175,20 @@ function Workspace({ version, session }: { version: string; session: Session }) 
     setReview({ id, phase, busy: true });
     const valid = () => isCurrent(session) && seq === checkSequence.current &&
       controller.getSnapshot().draft?.frozen?.id === id;
-    const finish = (phase: CheckPhase, error?: string) => { if (valid()) setReview({ id, phase, busy: false, error }); };
+    const finish = (phase: CheckPhase, error?: string) => {
+      if (valid()) setReview({ id, phase, busy: false, error,
+        revision: source === "method" ? method.getSnapshot().activityRevision : undefined });
+    };
     return { valid, finish };
   }
   const check = async () => {
     if (!frozen || busy || !isCurrent(session)) return;
     const { valid, finish } = begin(frozen.id, phase);
+    if (source === "method") {
+      const observed = method.records && await inspectLegacy(method.records, frozen);
+      return finish(observed ?? "unknown");
+    }
+    if (!legacy) return finish("unknown");
     const outcome = await controller.checkPending(valid);
     if (voided) return finish(outcome === "absent" ? "voided" : "voidUnverified");
     finish(outcome === "found" ? "found" : "unknown");
@@ -220,12 +236,33 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   const [dialog, setDialog] = useState<AuthMode | "account" | "dev" | null>(null);
 
   const weekKey = pickedWeek ?? currentWeek;
-  const ready = state.ready && !state.offline && !state.conflict && weekKey !== null;
+  const ready = source !== "blocked" && state.ready && !state.offline && !state.conflict && weekKey !== null;
   // Consultar otra semana en Perfil no cambia el contexto de la sesión de Hoy.
   const liveWeek = view === "Hoy" || (view === "Sesión" && target !== "live-history-title") ? currentWeek : weekKey;
   useEffect(() => {
-    if (liveWeek) void controller.showWeek(liveWeek);
-  }, [controller, liveWeek]);
+    if (legacy && liveWeek) void controller.showWeek(liveWeek);
+  }, [controller, liveWeek, legacy]);
+  const from = source === "method" && ((tools && view === "Perfil") || historyOnly) ? weekKey : null;
+  const [retry, setRetry] = useState(0);
+  const [reading, setReading] = useState<{ from: string; visit: string; rev: number; retry: number;
+    value: Awaited<ReturnType<typeof accountWeek>> }>();
+  const rev = methodState.activityRevision;
+  useEffect(() => {
+    const records = method.records;
+    if (!from || !records) return;
+    let active = true;
+    const valid = () => active && method.records === records && method.getSnapshot().activityRevision === rev;
+    void accountWeek(records, from, valid).then(value => {
+      if (valid()) setReading({ from, visit: visit.key, rev, retry, value });
+    });
+    return () => { active = false; };
+  }, [from, method, rev, retry, visit.key]);
+  const account = reading && reading.from === from && reading.visit === visit.key && reading.rev === rev &&
+    reading.retry === retry ? reading : undefined;
+  const weeklyStatus = !account ? <p role="status">Comprobando la semana…</p> :
+    !account.value ? <div className="notice p-3"><p>No se pudo verificar el historial de la semana.</p>
+      <button type="button" className="btn" onClick={() => setRetry(n => n + 1)}>Volver a leer</button></div> :
+      <p>{account.value.sessions === 1 ? "1 sesión" : `${account.value.sessions} sesiones`} · {weekRangeLabel(account.from)}</p>;
   const stored = weekKey ? state.weeks[weekKey] : undefined;
   // Primera visita: el mapa y el resumen enseñan una semana demo, indicada como ejemplo y sin
   // guardarla. Una semana con sesiones nunca se enseña como demo (I9): hay que haber leído las
@@ -235,8 +272,7 @@ function Workspace({ version, session }: { version: string; session: Session }) 
     !stored &&
     state.firstVisit &&
     weekKey === currentWeek &&
-    live.sessionsReady &&
-    live.weekSessions.length === 0;
+    (source === "method" ? account?.value?.sessions === 0 : live.sessionsReady && live.weekSessions.length === 0);
   const week = stored ?? (showingDemo ? DEMO_WEEK : EMPTY_WEEK);
   // Lo que se edita, lo que enseñan los controles que lo editan (inspector, ejercicios y pilares) y
   // lo que restaura «Deshacer» es la semana guardada o una vacía; nunca la demo, que solo se ve en el
@@ -245,7 +281,7 @@ function Workspace({ version, session }: { version: string; session: Session }) 
   const base = stored ?? EMPTY_WEEK;
   // Tres fuentes independientes que se suman al leer: lo anotado a mano, el registro semanal por
   // ejercicio y las sesiones en vivo terminadas. Ninguna escribe en las otras (I5, I6).
-  const sessionCounts = exerciseLogFromSessions(live.weekSessions);
+  const sessionCounts = legacy ? exerciseLogFromSessions(live.weekSessions) : account?.value?.counts;
   // Los totales son siempre de series directas: cada serie física cuenta una sola vez, se mire
   // el mapa como se mire. La vista «Total contable» solo cambia el mapa.
   const summary = volumeSummary(volumeFor(week, "direct", sessionCounts));
@@ -372,7 +408,7 @@ function Workspace({ version, session }: { version: string; session: Session }) 
       needsAdoption ? <p>Tienes una sesión a medias en el registro anterior.</p> :
       <p>No se pudo comprobar el acceso a tus sesiones. Conservamos los datos de este navegador.</p>}
     {needsAdoption && !unsafe && methodState.writable ? migration :
-      <button type="button" className="btn" onClick={() => { void controller.load(); void method.refresh(); }}>Volver a leer</button>}
+      <button type="button" className="btn" onClick={() => { if (legacy) void controller.load(); void method.refresh(); }}>Volver a leer</button>}
   </section>;
 
   return (
@@ -399,7 +435,7 @@ function Workspace({ version, session }: { version: string; session: Session }) 
           access={session} email={email} onEmail={setEmail} volatile={unsaved}
           initialMode={dialog === "register" ? "register" : "login"}
           guestDraft={!user && !!(previous || methodState.active)} onResume={training} onClose={() => setDialog(null)}
-          onImported={() => { void store.refresh(); void controller.load(); void method.refresh(); }}
+          onImported={() => { void store.refresh(); if (legacy) void controller.load(); void method.refresh(); }}
         />}
         {dialog === "dev" && user?.role === "developer" && (
           <DevPanel selfId={user.id} onClose={() => setDialog(null)} />
@@ -423,7 +459,11 @@ function Workspace({ version, session }: { version: string; session: Session }) 
                 view === "Plan" ? "Herramientas de entrenamiento" : "Resumen semanal" : view}
             </h1>
           )}
-          {!initialized ? <p role="status">Comprobando tus datos…</p> : <>
+          {!initialized ? <p role="status">Comprobando tus datos…</p> : source === "blocked" ? <>
+            {recovery}
+            {view === "Perfil" && settings}
+            {sessionView && <button type="button" className="btn" onClick={() => go("Hoy")}>Volver a Hoy</button>}
+          </> : <>
             {view === "Hoy" && (legacySession && !methodState.active ? (
               <section className="panel space-y-4 p-4 sm:p-6">
                 <p className="label">{user ? "Tu cuenta" : "Invitado · en este navegador"}</p>
@@ -449,8 +489,11 @@ function Workspace({ version, session }: { version: string; session: Session }) 
               historyOnly ? <>
                 <button type="button" className="btn" onClick={() => go("Hoy")}>Volver a Hoy</button>
                 <section id="entrenamiento" className="panel p-3" tabIndex={-1}>
-                  <SessionHistory week={live.week} sessions={live.weekSessions} ready={live.sessionsReady}
-                    offline={live.sessionsOffline} onVoid={voidFromHistory} />
+                  {legacy ? <SessionHistory week={live.week} sessions={live.weekSessions} ready={live.sessionsReady}
+                    offline={live.sessionsOffline} onVoid={voidFromHistory} /> :
+                    <div id="live-history-title">{weeklyStatus}
+                      <button type="button" className="btn" onClick={() => go("Perfil", "perfil-historial")}>Ver historial</button>
+                    </div>}
                 </section>
               </> : !legacySession ? <>
                 <button type="button" className="btn" onClick={() => go("Hoy")}>Volver a Hoy</button>
@@ -494,8 +537,9 @@ function Workspace({ version, session }: { version: string; session: Session }) 
                           {live.historyBlocked ? "Guardar y sustituir" : "Conservar en el historial"}
                         </button>
                       </>}
-                      <SessionHistory week={live.week} sessions={live.weekSessions} ready={live.sessionsReady}
-                        offline={live.sessionsOffline} onVoid={voidFromHistory} />
+                      {legacy ? <SessionHistory week={live.week} sessions={live.weekSessions} ready={live.sessionsReady}
+                        offline={live.sessionsOffline} onVoid={voidFromHistory} /> :
+                        <button type="button" className="btn" onClick={() => go("Perfil", "perfil-historial")}>Ver historial</button>}
                     </section>
                   ) : <LiveSession state={liveState} actions={actions} taps={sessionTaps} />}
                 </div>
@@ -524,7 +568,7 @@ function Workspace({ version, session }: { version: string; session: Session }) 
                   onUndo={undoLast}
                 />
               </div>
-              {live.sessionsOffline && (
+              {legacy && live.sessionsOffline && (
                 <p role="status" className="notice p-4 text-sm">
                   El mapa no incluye tus sesiones en vivo hasta que vuelva la conexión.
                 </p>
@@ -559,7 +603,8 @@ function Workspace({ version, session }: { version: string; session: Session }) 
                 </div>
               )}
 
-              {view === "Perfil" && <div className="workspace-tools space-y-4">
+              {view === "Perfil" && from && !account?.value && weeklyStatus}
+              {view === "Perfil" && (!from || account?.value) && <div className="workspace-tools space-y-4">
                 {showingDemo && (
                   <p className="notice p-4 text-sm">
                     <span className="notice-title font-semibold">Vista de ejemplo.</span> El resumen y el mapa

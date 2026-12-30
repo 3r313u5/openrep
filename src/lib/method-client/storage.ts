@@ -70,7 +70,7 @@ interface Rows {
   occurrence: Reservation;
   operation: SavedOperation;
   facts: SessionFacts;
-  pointer: SessionPointer;
+  pointer: SessionPointer & { disputed?: true; sequence?: number };
   floor: { rev: number; deleted?: boolean };
   inflight: string;
   profile: ResourceRead<MethodProfile>;
@@ -79,7 +79,7 @@ interface Rows {
   current: CurrentPlanRead;
   calendar: Calendar;
   pastCalendar: Calendar;
-  consumed: Exclude<OccurrenceStatus, "available">;
+  consumed: Exclude<OccurrenceStatus, "available"> | "disputed";
   sessionOccurrence: string | null;
   version: ResourceRead<PlanVersion>;
   acceptance: { view: Operation; baseRev: number; action: PlanAcceptance };

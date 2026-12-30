@@ -21,6 +21,8 @@ export function createMethodClient(access: Access): MethodClient {
   const listeners = new Set<() => void>();
   const awarded = new Set<string>();
   let snapshot = INITIAL;
+  let checking: Task<void> | undefined;
+  let accessFailure: MethodState["failure"];
   let sequence = 0;
   let channel: BroadcastChannel | undefined;
 
@@ -31,18 +33,20 @@ export function createMethodClient(access: Access): MethodClient {
     await reload();
   }, id => awarded.add(id));
 
-  async function refresh(): Task<void> {
+  async function verify(): Task<void> {
     if (remote) {
       const caps = await attempt(access, remote.port.capabilities);
       if (!caps.ok && caps.reason === "stale") return caps;
-      if (!caps.ok) {
-        await reload(caps);
-        return caps;
-      }
+      accessFailure = caps.ok ? undefined : caps;
     }
-    return reload();
+    const result = await reload();
+    return accessFailure ?? result;
   }
-  async function reload(failure?: MethodState["failure"]): Task<void> {
+  function refresh(): Task<void> {
+    // Suscripción, pageshow y visibilidad pueden coincidir en la primera lectura.
+    return checking ??= verify().finally(() => { checking = undefined; });
+  }
+  async function reload(): Task<void> {
     const turn = ++sequence;
     const result = await read(async rows => {
       const active = await activeSession(rows);
@@ -74,9 +78,13 @@ export function createMethodClient(access: Access): MethodClient {
     if (turn !== sequence || !access.current()) return { ok: false, reason: "stale" };
     if (result.ok && (!result.value.preferences.achievements || !result.value.preferences.challenges ||
       result.value.preferences.practice)) awarded.clear();
+    // Una señal o la consulta del permiso de reintento no reparan por sí solas el acceso.
+    if (remote && !remote.port.readable() && !remote.port.legacy()) {
+      accessFailure ??= { ok: false, reason: "uncertain" };
+    }
     snapshot = result.ok
       ? { ...result.value, status: "ready", guest, readable: guest || !!remote?.port.readable(),
-        writable: guest || !!remote?.port.scope(), failure }
+        writable: guest || !!remote?.port.scope(), failure: accessFailure }
       : { ...snapshot, status: "blocked", guest, readable: false, writable: false, failure: result };
     for (const listener of listeners) listener();
     return result.ok ? { ok: true, value: undefined } : result;
@@ -104,10 +112,10 @@ export function createMethodClient(access: Access): MethodClient {
   const imports = remote ? methodImports(access, remote) : null;
 
   function invalidate() {
-    if (access.current()) void reload();
+    if (access.current() && snapshot.status !== "loading") void reload();
   }
   function wake() {
-    if (access.current() && document.visibilityState === "visible") void refresh();
+    if (access.current() && !accessFailure && document.visibilityState === "visible") void refresh();
   }
   function storage(event: StorageEvent) {
     if (event.key === SIGNAL || event.key === null) invalidate();
@@ -127,7 +135,7 @@ export function createMethodClient(access: Access): MethodClient {
     return () => {
       listeners.delete(listener);
       if (listeners.size) return;
-      ++sequence;
+      if (!checking) ++sequence;
       channel?.close();
       channel = undefined;
       window.removeEventListener("storage", storage);

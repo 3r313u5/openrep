@@ -78,7 +78,7 @@ function fail(error: unknown): Failure {
 
 export function account(access: Access, changed: () => Promise<void>, grant: (opId: string) => void) {
   const port = transport(access);
-  const reader = createReader(access, port, () => { void changed(); });
+  const reader = createReader(access, port, changed);
   const tickets = new Map<string, { rev: number; scope: string }>();
   const sending = new Set<string>();
   const write = <T>(work: (r: RowsForOwner) => Promise<T>) => transaction(access, "readwrite", work);
