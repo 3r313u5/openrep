@@ -62,8 +62,10 @@ function ChangeSession({bindBack, editing: {read, row}, close, changed, latest, 
   const action = useAction();
   const [validation, setValidation] = useState<FigureError>();
   const {sessionId, rev} = read;
+  const annulment = row ? undefined : state.pending.find(op =>
+    op.kind === "POST /sessions/{sessionId}/void" && blocksEdit(op, sessionId));
   const conflict = latest && (latest.state !== "completed" || latest.rev !== rev);
-  const outdated = !action.busy && (writing || conflict || failed);
+  const outdated = !action.busy && (writing || !!annulment || conflict || failed);
   const reread = useRef<HTMLButtonElement>(null);
   const fromSubmit = useRef(false);
   const captureSubmit = useCallback((button: HTMLButtonElement | null) => {
@@ -82,6 +84,17 @@ function ChangeSession({bindBack, editing: {read, row}, close, changed, latest, 
     return items.length === 1 && items[0].state === "completed" &&
       items[0].sessionId === sessionId && items[0].rev === rev;
   }, [sessionId, date, rev]), !row && !writing && !conflict);
+
+  useLayoutEffect(() => {
+    // A texto ampliado, la consecuencia del día puede llegar después del foco inicial.
+    const sheet = reread.current?.closest("dialog");
+    const button = document.activeElement;
+    if (row || !client.current() || !sheet || !(button instanceof HTMLButtonElement) || !sheet.contains(button)) return;
+    const bounds = sheet.getBoundingClientRect();
+    const box = button.getBoundingClientRect();
+    if (box.top < bounds.top + 6 || box.bottom > bounds.bottom - 6)
+      button.scrollIntoView({block:"nearest", behavior:"instant"});
+  }, [row, client, other.data, annulment?.state, action.busy, action.error]);
 
   function save(form?: HTMLFormElement) {
     const records = client.records;
@@ -115,6 +128,11 @@ function ChangeSession({bindBack, editing: {read, row}, close, changed, latest, 
         setWriting(false);
         return;
       }
+      if (!result.ok && !correction) {
+        action.setError(result.reason === "conflict" ? "La anulación está en conflicto. Revisa la sesión." :
+          "No se pudo tramitar la anulación en este dispositivo. Revisa la sesión.");
+        return;
+      }
       if (!result.ok && result.reason === "invalid") {
         setWriting(false);
         action.setError("Revisa los valores. Se conserva tu edición.");
@@ -145,14 +163,39 @@ function ChangeSession({bindBack, editing: {read, row}, close, changed, latest, 
     }, "No se ha podido comprobar el registro. Vuelve a leer la sesión.");
   }
 
-  const cancel = () => close(writing);
+  const cancel = () => close(writing || !!annulment);
   if (latest?.state === "voided") return <Sheet title="Sesión anulada" bindBack={bindBack} onClose={cancel}>
     <button type="button" onClick={cancel}>Volver</button>
   </Sheet>;
-  return <Sheet title={row ? "Corregir una serie" : "Anular sesión"} bindBack={bindBack} onClose={cancel}>
+  if (!row) {
+    // Una vez solicitada la baja, cerrar la hoja solo abandona la consulta.
+    const asking = !action.busy && !outdated;
+    const received = annulment?.state === "acknowledged";
+    const uncertain = annulment?.state === "uncertain";
+    const title = asking ? "Anular sesión" : received || uncertain ? "Anulación por confirmar" :
+      action.busy ? "Anulación en curso" : "Revisar la sesión";
+    const message = received ? "Solicitud recibida. Falta comprobar la sesión." :
+      uncertain ? "No sabemos si se anuló la sesión. Puedes comprobarlo en el historial." :
+      action.busy ? "Cerrar esta hoja no cancela la solicitud." :
+      annulment?.state === "conflict" ? "La anulación está en conflicto. Revisa la sesión." :
+      action.error || (failed ? "No se ha podido comprobar la revisión actual." :
+        "La sesión ha cambiado. Comprueba el registro antes de continuar.");
+    return <Sheet title={title} bindBack={bindBack} onClose={cancel}>
+      <p role="status">{asking ? <>Se quitará del historial.{other.data &&
+        " Es la única del " + dateLabel(date, false) + ", así que ese día dejará de contar"}</> : message}</p>
+      <button ref={reread} type="button" data-initial onClick={cancel}>
+        {asking ? "Conservar sesión" : action.busy ? "Cerrar" : "Volver a leer"}
+      </button>
+      {!outdated && (state.writable || action.busy) && <button ref={captureSubmit} className={css.danger} type="button"
+        aria-disabled={action.busy || !latest} onClick={() => save()}>
+        {action.busy ? (received ? "Consultando…" : "Anulando…") : "Confirmar anulación"}
+      </button>}
+    </Sheet>;
+  }
+  return <Sheet title="Corregir una serie" bindBack={bindBack} onClose={cancel}>
     {conflict && <p role="status">La sesión ha cambiado. Comprueba el registro antes de continuar.</p>}
     {failed && <p role="status">No se ha podido comprobar la revisión actual.</p>}
-    {row ? <form className={css.stack} onInput={() => setValidation(undefined)}
+    <form className={css.stack} onInput={() => setValidation(undefined)}
       onSubmit={event => {event.preventDefault(); save(event.currentTarget);}}>
       {!conflict && !failed && <PositionText position={row} />}
       <FiguresFields unit={row.unit} initial={row.done ?? undefined} validation={validation}/>
@@ -160,13 +203,7 @@ function ChangeSession({bindBack, editing: {read, row}, close, changed, latest, 
       {action.error && <p className={css.error} role="alert">{action.error}</p>}
       {state.writable && !outdated && <button ref={captureSubmit} className={css.primary} aria-disabled={action.busy || !latest} type="submit">
         {action.busy ? "Guardando…" : "Guardar corrección"}</button>}
-    </form> : <>
-      <p>Se quitará del historial.{other.data && " Es la única del " + dateLabel(date, false) + ", así que ese día dejará de contar"}</p>
-      <button type="button" data-initial onClick={cancel}>Conservar sesión</button>
-      {action.error && <p role="alert" className={css.error}>{action.error}</p>}
-      {state.writable && !outdated && <button ref={captureSubmit} className={css.danger} type="button" aria-disabled={action.busy || !latest}
-        onClick={() => save()}>{action.busy ? "Anulando…" : "Confirmar anulación"}</button>}
-    </>}
+    </form>
     {outdated && <button ref={reread} type="button" onClick={cancel}>Volver a leer</button>}
   </Sheet>;
 }
@@ -229,7 +266,7 @@ export function SessionDetails({sessionId, positionId, bindBack, back, lookup}: 
   }, [client, edit, read, sessionId]);
   function close(result?: Update, reload = false) {
     if (result && !result.id) return back(result.text);
-    fromEditor.current = reload && !!pending;
+    fromEditor.current = reload && (!!pending || !edit?.row);
     focus.current = fromEditor.current ? undefined : result?.id ?? edit?.row?.positionId;
     setWriting(false);
     setEdit(undefined);
