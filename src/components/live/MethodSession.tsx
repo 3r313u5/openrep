@@ -57,7 +57,10 @@ function useGestures() {
       if (different || bounced) {
         event.preventDefault();
         event.stopPropagation();
-      } else if (current) last.current = { time: now, x: event.clientX, y: event.clientY };
+      } else if (current && !(event.target as Element).closest("[data-requires-write][aria-disabled=true]")) {
+        // Intro también genera un clic en Registrar inactivo. No consume el siguiente intento.
+        last.current = { time: now, x: event.clientX, y: event.clientY };
+      }
     },
   };
 }
@@ -432,6 +435,7 @@ function Active({ initial, bindBack, hold, onPending, onSummary }: Destination &
           <div className="ms-dock">
             <p className={error ? "ms-error" : "ms-note"} role="status">{layer ? "" : error || (notice === restored ? "" : notice)}</p>
             <button type="button" className="ms-primary" data-main aria-disabled={mainDisabled}
+              data-requires-write={available || undefined}
               onMouseDown={event => { if (available && (blocked || held)) event.preventDefault(); }}
               data-intent={!row ? "add" : available ? `register:${row.positionId}` : following ? `next:${following.positionId}` : "review"}
               data-register-size={longest} data-next-size={upcoming && nextExercise(upcoming)}
