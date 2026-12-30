@@ -8,18 +8,24 @@ function control(target: EventTarget | null) {
     : null;
 }
 
-type Press = { origin: Element | null; writes: boolean; release: (() => void) | null };
+type Origin = { element: Element; associated: HTMLElement | null };
+type Press = { origin: Origin | null; writes: boolean; release: (() => void) | null };
 
 // La raíz y el contenedor que aplaza su disposición observan el mismo pointerdown.
 const presses = new WeakMap<PointerEvent, Press>();
 
 function begin(event: ReactPointerEvent<HTMLElement>) {
   if (!event.isPrimary || event.button !== 0) return null;
-  const origin = control(event.target);
-  if (!origin || !event.currentTarget.contains(origin)) return null;
+  const element = control(event.target);
+  if (!element || !event.currentTarget.contains(element)) return null;
   const existing = presses.get(event.nativeEvent);
   if (existing) return existing;
-  const press: Press = { origin, writes: origin.hasAttribute("data-requires-write"), release: null };
+  const associated = element instanceof HTMLLabelElement ? element.control : null;
+  const press: Press = {
+    origin: { element, associated },
+    writes: element.hasAttribute("data-requires-write") || !!associated?.hasAttribute("data-requires-write"),
+    release: null,
+  };
   presses.set(event.nativeEvent, press);
   follow(press, event.pointerId, event.pointerType);
   return press;
@@ -72,7 +78,8 @@ function afterDispatch(run: () => void) {
 }
 
 function follow(press: Press, pointerId: number, pointerType: string) {
-  const disabled = press.origin?.matches(":disabled, [aria-disabled=true]");
+  const inactive = ":disabled, [aria-disabled=true]";
+  const disabled = press.origin?.element.matches(inactive) || press.origin?.associated?.matches(inactive);
   const controller = new AbortController();
   const options = { capture: true, signal: controller.signal };
   function release() {
@@ -92,8 +99,14 @@ function follow(press: Press, pointerId: number, pointerType: string) {
   document.addEventListener("pointerup", e => {
     if (e.pointerId !== pointerId) return;
     // La captura táctil implícita conserva e.target aun al soltar fuera.
-    const outside = !press.origin?.contains(document.elementFromPoint(e.clientX, e.clientY));
-    const missed = (target: EventTarget | null) => outside || !press.origin || control(target) !== press.origin;
+    const outside = !press.origin?.element.contains(document.elementFromPoint(e.clientX, e.clientY));
+    const missed = (target: EventTarget | null, forwarded = false) => {
+      if (outside || !press.origin?.element.isConnected) return true;
+      const { element, associated } = press.origin;
+      if (element instanceof HTMLLabelElement &&
+          (disabled || element.control !== associated || associated?.matches(inactive))) return true;
+      return forwarded ? !associated || target !== associated : control(target) !== element;
+    };
     // Tras un toque, mousedown puede enfocar otro campo antes del clic. Un puntero
     // nuevo ya habría cancelado este seguimiento en pointerdown.
     if (pointerType === "touch") {
@@ -101,25 +114,42 @@ function follow(press: Press, pointerId: number, pointerType: string) {
         if (mouse.isTrusted && mouse.button === 0 && mouse.detail && missed(mouse.target)) mouse.preventDefault();
       }, options);
     }
-    document.addEventListener("click", click => {
-      if (!click.isTrusted || !click.detail || click.pointerId !== pointerId || click.pointerType !== pointerType) return;
-      if (disabled || missed(click.target)) {
+    // Tras el clic en una etiqueta, el navegador puede activar una vez su
+    // control con el mismo puntero. La asociación debe seguir siendo la inicial.
+    let phase: "origin" | "forward" | "done" = "origin";
+    const samePointer = (click: PointerEvent) =>
+      click.isTrusted && click.detail > 0 && click.pointerId === pointerId && click.pointerType === pointerType;
+    // Next delega la captura de React en document. Descartar antes de que
+    // un gesto invalidado consuma la protección contra pulsaciones repetidas.
+    window.addEventListener("click", click => {
+      if (!samePointer(click)) return;
+      if (disabled || phase === "done" || missed(click.target, phase === "forward")) {
+        phase = "done";
         click.preventDefault();
         click.stopPropagation();
+      } else {
+        phase = phase === "origin" && press.origin?.element instanceof HTMLLabelElement ? "forward" : "done";
       }
       // El destino ya está decidido. Permitir que termine su manejador antes de pintar.
       requestAnimationFrame(finish);
     }, options);
+    if (press.origin?.element instanceof HTMLLabelElement) {
+      // Un manejador puede sustituir el control durante el primer clic.
+      // Evitar también el foco nativo, que precede al clic derivado.
+      window.addEventListener("click", click => {
+        if (phase === "forward" && samePointer(click) && missed(click.target)) click.preventDefault();
+      }, { signal: controller.signal });
+    }
 
     // Perder la captura al levantar el dedo no cancela el toque. El clic de
     // compatibilidad puede llegar mucho después, incluso tras varias pinturas.
     // Fuera o en disabled nativo no hay activación válida que esperar. Permitir
     // el repintado y proteger únicamente el puntero si el navegador lo redirige.
-    if (outside || press.origin?.matches(":disabled")) requestAnimationFrame(release);
+    if (outside || press.origin?.element.matches(":disabled")) requestAnimationFrame(release);
     document.addEventListener("keydown", release, options);
     if (pointerType === "touch") {
       window.addEventListener("touchend", touch => {
-        if (!touch.isTrusted || control(touch.target) !== press.origin) return;
+        if (!touch.isTrusted || control(touch.target) !== press.origin?.element) return;
         // Leer la cancelación tras todo el despacho, incluso si se detuvo el
         // burbujeo. La tarea pertenece solo a este gesto y nunca decide un clic.
         afterDispatch(() => {
