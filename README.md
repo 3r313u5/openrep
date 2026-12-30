@@ -1,12 +1,55 @@
 # Set2Sweat
 
-**Set2Sweat** es el nuevo nombre de **OpenRep**. La versión **0.2.0** renueva la sesión móvil de la misma aplicación. Puedes registrar tus entrenamientos, consultar el volumen semanal por músculo y seguir seis pilares de salud. Sin cuenta, los datos se guardan en el navegador. Si el despliegue tiene base de datos, también puedes usar una cuenta con historial en el servidor.
+**Set2Sweat** (antes **OpenRep**) es una aplicación web para preparar rutinas, registrar series desde el móvil y seguir el progreso por ejercicio y grupo muscular. La versión **0.2.0** está en producción. El repositorio conserva el nombre `openrep`.
 
-Para continuar un entrenamiento al actualizar, abre la misma dirección en el mismo perfil del navegador y recarga la página. Se conservan el tema, la semana, las marcas, el historial y el borrador de la sesión en curso. Otra dirección, incluso si solo cambia el puerto, tiene su propio almacenamiento local. Puedes consultar la versión en el **Panel técnico**.
+[Abrir Set2Sweat](https://set2sweat.51.170.62.89.sslip.io) · [Portfolio](https://portfolio.51.170.62.89.sslip.io) · [Especificación del proyecto](docs/PROJECT-SPEC.md)
 
-[← Portfolio](https://portfolio.51.170.62.89.sslip.io)
+## Cómo empezar
 
-## Qué hace
+- **Como invitado**, elige «Entrar como invitado». Puedes crear una rutina, entrenar y consultar el historial en ese navegador. Para volver a tus datos, abre la misma dirección en el mismo perfil del navegador. Cambiar de dominio, protocolo o puerto cambia el almacenamiento local.
+- **Con cuenta**, la consulta y el guardado del nuevo método de entrenamiento tienen permisos separados. La escritura se activa individualmente. Si ves «Solo consulta», no podrás guardar cambios en el método con esa cuenta. Puedes probarlo como invitado. Con la escritura activa, los registros confirmados en el servidor se pueden consultar desde otros dispositivos.
+- **Al crear una cuenta o iniciar sesión**, los datos de invitado se quedan en el navegador. Si tienes permiso de escritura, abre «Tu cuenta» y elige «Traer datos de este navegador» para revisar qué puedes copiar. Se conservan los originales y la sesión a medias sigue en modo invitado.
+
+La importación tiene límites. Por ejemplo, del nuevo método puedes traer una rutina manual compatible como borrador y sesiones libres sin correcciones. Las sesiones vinculadas a la rutina y las que ya corregiste se quedan en el navegador del invitado.
+
+## Preparar una rutina
+
+En **Plan**, elige «Crear la mía» para montar la rutina a mano o «Preparar mi rutina» para recibir una propuesta. La entrevista pregunta por tu nivel, objetivos, prioridades, material, ejercicios preferidos y movimientos que quieres evitar. Puedes aportar una marca reciente, elegir días fijos, turnos variables o «Cuando pueda», e indicar el tiempo disponible.
+
+Abre «Series y motivos» para ver por qué se propone cada ejercicio. En «Desglose del tiempo» verás el **mínimo conocido** y qué falta por estimar. Por ejemplo, si solo se conocen los descansos, todavía falta el tiempo de trabajo. En «Afinar tiempos en segundos» puedes indicar tu ritmo para esta visita. Cuando se conocen todos los tiempos necesarios, la aplicación muestra una duración orientativa.
+
+Puedes editar la propuesta o guardarla como borrador. «Usar esta rutina» la activa. Si después la revisas, puedes comparar los cambios y elegir cuáles aplicar. Cambiar los días o la frecuencia requiere aceptar la rutina completa.
+
+## Sesión en vivo
+
+1. En **Hoy**, empieza la sesión de la rutina, reanuda la que tienes abierta o elige «Sesión libre» para entrenar sin plan. También se conserva el acceso `/#entrenamiento`.
+2. Registra cada serie por repeticiones o por tiempo. Puedes consultar marcas anteriores, cambiar de ejercicio y añadir, omitir o sustituir series. En el nivel avanzado puedes indicar las repeticiones en reserva (RIR). La guía del press de banca permite alternar entre pectoral y tríceps y pausar la animación.
+3. Si quedan series, el descanso puede mostrar una cuenta atrás o el tiempo transcurrido. Puedes ampliar la cuenta atrás con «+15 s», terminar el descanso o deshacer el último registro.
+4. Revisa lo hecho antes de guardar. Puedes cerrar una sesión parcial o confirmar en bloque las series pendientes que también hiciste. El RIR objetivo confirmado en bloque queda diferenciado del esfuerzo que tú declaras.
+
+**Límites.** Hasta 15 variantes por sesión, incluidas las sustituciones y sus ejercicios de origen, y 20 series por variante. Las repeticiones van de 1 a 30 y las series por tiempo, de 1 a 3 600 segundos enteros. El peso admite de 0 a 1 000 kg en pasos de 0,25 kg, el RIR de 0 a 10 en pasos de 0,5 y el descanso fijado de 0 a 600 segundos en pasos de 15. El servidor admite 50 sesiones por semana y 5 000 por cuenta, incluidas las anuladas.
+
+## Historial y progreso
+
+En **Perfil → Historial**, abre una sesión guardada, elige «Corregir» en una serie hecha y pulsa «Guardar corrección» tras revisar las cifras. Esta opción requiere permiso de escritura. Si ya hay un cambio pendiente, comprueba primero su resultado.
+
+| Serie | Qué puedes corregir |
+| --- | --- |
+| Por repeticiones | Peso y repeticiones. En el nivel avanzado, también el RIR percibido de las series del nuevo método. |
+| Por tiempo | Segundos. |
+| Serie del registro anterior incorporada al método | Peso y repeticiones. El RIR antiguo permanece sin verificar. |
+
+La corrección actualiza la marca y los totales que dependan de esa cifra. Por ejemplo, si pasas de 8 a 10 repeticiones con 50 kg de carga total, el tonelaje sube de 400 a 500 kg y sigue contando como una serie. Se conservan el ejercicio, la unidad, la fecha y el número de series. Para retirar la sesión completa, pulsa «Anular sesión» y confirma. Si procedía de una rutina, su cita no vuelve a abrirse.
+
+- **Ejercicios** muestra la cronología por variante, unidad y tipo de carga. Puedes consultar la última marca, el máximo probado y la mejor estimación de una repetición máxima (1RM) cuando hay datos suficientes. Las referencias y medidas personales son opcionales.
+- **Volumen muscular** compara la actividad «Realizada» de los últimos siete días con la «Planificada» de la rutina. El mapa muestra 15 grupos de frente y de espalda. En la vista detallada puedes consultar el aporte de cada ejercicio. Cada serie de trabajo cuenta una vez en el total físico. El reparto provisional por músculo suma una serie al principal y media a cada secundario. Las aproximaciones quedan fuera del volumen de trabajo.
+- **Días de entreno** cuenta una vez cada fecha de inicio con al menos una sesión guardada, incluso si se cerró sin series. Si anulas la única sesión de ese día, la fecha deja de contar. Descartar una sesión en curso tampoco suma un día.
+
+## Registro semanal anterior
+
+El mapa de **Perfil** se calcula con las sesiones del método. Las anotaciones semanales anteriores se consultan aparte en **Perfil → Ajustes → Resumen y anotaciones semanales**. En cuentas con acceso al método son de solo lectura y no se suman a la actividad de las sesiones.
+
+Como invitado o con el registro anterior habilitado, puedes editar las semanas y usar **Plan → Herramientas de entrenamiento**. El registro semanal incluye las siguientes funciones.
 
 - **Mapa corporal interactivo.** Dos siluetas SVG propias (frontal y trasera) con los 15 grupos musculares. Cada zona se colorea según su volumen relativo al máximo de la semana y se puede seleccionar con ratón, dedo o teclado.
 - **Inspector del músculo.** Ajustes rápidos (`+0,5`, `+1`, `+2`, `+3`, `−0,5`), «Poner a 0», «Sin dato» y entrada numérica validada.
@@ -14,17 +57,14 @@ Para continuar un entrenamiento al actualizar, abre la misma dirección en el mi
 - **Directo o Total contable (1 + 0,5).** El mapa puede enseñar las series directas o sumarles la mitad de las secundarias. El inspector muestra siempre el desglose: a mano, de ejercicios, secundarias y total contable.
 - **Sustituciones sin red.** ¿Máquina ocupada? «Sustituir» en un ejercicio registrado propone hasta cuatro alternativas del catálogo local, marca el material que hoy no tienes y mueve las series al elegido.
 - **Calculadora de intensidad.** 1RM estimado a partir de una serie (peso, repeticiones y RIR), su RPE y una tabla de cargas para otros objetivos. No guarda nada.
-- **Sesión en vivo (móvil primero).** Registras cada serie con un toque, con descanso automático y la pantalla encendida; al terminar, las series se suman al mapa una sola vez. [Detalle abajo](#sesión-en-vivo).
 - **Sesión rápida.** *Empuje*, *Tirón*, *Pierna* o *Full Body*: un reparto de series editable que se suma a la semana en un clic. El reparto que estés retocando se guarda como borrador local y se recupera si recargas o se corta la cobertura.
-- **Instalable en el móvil.** Con «Añadir a pantalla de inicio» se abre a pantalla completa, con su icono.
 - **Salud y recuperación.** Seis pilares (Sueño, Nutrición, Hidratación, Pasos, Movilidad, Energía / Recuperación) de 0 a 10, valor actual frente a meta, con radar y barras.
 - **Semanas.** Anterior / actual / siguiente y selector de fecha; cualquier día se normaliza al lunes ISO de su semana según el reloj de `Europe/Madrid`.
 - **Semana de ejemplo.** En la primera visita, el resumen y el mapa muestran un ejemplo sin guardarlo. Tus anotaciones empiezan en blanco. «Cargar semana de ejemplo» sustituye los valores de la semana por los del ejemplo y los guarda. «Empezar en blanco» vacía esos valores. Puedes deshacer el último cambio. Las sesiones en vivo terminadas se guardan aparte.
-- **Cuentas (opcional).** Si el despliegue tiene base de datos, la barra superior ofrece «Iniciar sesión» y «Crear cuenta», que se abren en una ventana sobre la página; con sesión, enseña tu cuenta, «Cerrar sesión» y, para la propietaria, «Panel Dev» a un clic. Al crear la cuenta se copian las semanas y las sesiones en vivo de ese navegador. Sin base de datos, esos botones no aparecen y todo sigue en local.
-- **Panel Dev.** Solo para la cuenta propietaria: estado del sistema, cuentas con su nivel y cuota semanal, y flags.
-- **Tema oscuro (por defecto) y claro**, sin parpadeo al cargar.
 
-## La regla del dominio: `null !== 0`
+### Cómo se cuentan las anotaciones semanales
+
+En el registro semanal se distingue `null` (sin dato) de `0` (descanso anotado).
 
 | Valor  | Significado                         | En el mapa                |
 | ------ | ----------------------------------- | ------------------------- |
@@ -33,8 +73,6 @@ Para continuar un entrenamiento al actualizar, abre la misma dirección en el mi
 | `> 0`  | Series efectivas (pasos de 0,5)     | Escala de cinco tramos    |
 
 El modelo nunca convierte un valor en otro: ni al validar, ni al guardar, ni al sumar una sesión. Por eso el total de una semana vacía es «—» y no `0`, restar sobre «sin dato» no crea un cero, y un valor inválido (`7.3`, `-1`, `"abc"`) se rechaza en vez de redondearse.
-
-## Contabilidad de series
 
 Cada ejercicio declara **un** grupo principal y cero o más secundarios, así que cada serie física cuenta una sola vez:
 
@@ -56,11 +94,11 @@ Por ejercicio no existe el cero: se guardan enteros de 1 a 60 y, al quitar las s
 | Registro semanal por ejercicio (1 a 60) | `openrep.v2` / `weekly_exercise_sets` | «Ejercicios de la semana» |
 | Sesiones en vivo terminadas | `openrep.sessions.v1` / `workout_sessions` y `workout_sets` | Sesión en vivo |
 
-Cada serie física cuenta una vez (+1 al principal, +0,5 contable a cada secundario). Evita anotar la misma serie en dos fuentes porque el mapa no lo detecta. El inspector rotula la suma «De ejercicios y sesiones (principal)». La vista de ejemplo inicial se omite si ya hay sesiones terminadas esa semana.
+Cada serie física cuenta una vez (+1 al principal, +0,5 contable a cada secundario). Evita anotar la misma serie en dos fuentes porque el mapa no lo detecta. El inspector rotula la suma «De ejercicios y sesiones (principal)». La vista de ejemplo inicial se omite si ya hay sesiones terminadas en ese registro semanal.
 
-## Sesión en vivo
+### Sesiones de la versión anterior
 
-En la primera visita, «Ver entrenamiento» lleva desde la portada de Set2Sweat al panel «Sesión en vivo». También puedes ir directamente a `/#entrenamiento`. Al reanudar una sesión se omite la portada. El logotipo de la cabecera permite abrirla de nuevo. El tema oscuro o claro se elige en ambas vistas y se recuerda en `openrep.theme`.
+La PR 5 de OpenRep introdujo el registro en vivo. En el modo de compatibilidad se mantienen las siguientes opciones.
 
 1. **Empezar.** «Empezar sesión» y, con «Añadir a la sesión», eliges ejercicios del catálogo (hasta 15). Cada uno precarga el objetivo de su última marca o, si no hay, 3 series × 10 repeticiones, RIR 2 y 90 s de descanso, sin peso. Se retoca en «Cambiar el objetivo de…».
 2. **Series y marcas.** La tira señala la serie actual, las completadas y las pendientes. Deslízala si hay más de las que caben. «Sesión anterior» muestra la serie equivalente de la última marca o la última serie disponible. En «RIR de esta serie y marcas anteriores» puedes ver la fecha, los valores y el 1RM estimado cuando hay datos suficientes.
@@ -68,35 +106,29 @@ En la primera visita, «Ver entrenamiento» lleva desde la portada de Set2Sweat 
 4. **Descanso.** Tras registrar aparecen «Deshacer registro» y una cuenta atrás con «+15 s» y «Saltar». El descanso se calcula con una hora absoluta y se recupera al recargar. Pausar el cronómetro superior solo detiene la medición visible en esa pestaña. Al acabar el descanso se avisa en pantalla y a los lectores de pantalla, con vibración si el dispositivo la admite.
 5. **Wake Lock.** Mientras la sesión está activa pide mantener la pantalla encendida («Pantalla encendida»). Solo funciona en contexto seguro (HTTPS o `localhost`): por HTTP en red local, o en un navegador sin soporte, avisa con «Tu navegador no permite mantener la pantalla encendida» y todo lo demás sigue igual.
 6. **Ejercicios y cierre.** Toca el nombre de la rutina para ir a las opciones de la sesión. Puedes cambiar de ejercicio, quitar series en «Series hechas» y guardar solo lo hecho con «Terminar sesión (N series)». **«Completar como planificado (+N series)»** añade las series pendientes con los valores del objetivo, las marca como «planificada» y termina.
-7. **Anular.** En «Sesiones de esta semana», «Anular» (con confirmación) retira esa sesión del mapa. Las sesiones terminadas no se editan: se anulan.
+7. **Anular.** En «Sesiones de esta semana», «Anular» retira la sesión del mapa tras confirmarlo. Esta lista anterior solo ofrece la anulación. Para corregir una serie, abre la sesión incorporada al [historial del método](#historial-y-progreso).
 
-**Borrador por cuenta.** La sesión en curso se guarda en cada toque, solo en este navegador, y se recupera al recargar: `openrep.live.v1:local` sin cuenta y `openrep.live.v1:u:<id>` con ella (el `<id>` es opaco, nunca el correo). Al cerrar sesión el borrador queda fuera de vista y vuelve al entrar en la misma cuenta; una cuenta nunca ve ni toca el borrador de otra ni el local. Si un borrador activo tiene más de 12 h pregunta antes de reanudarse. Descartar es siempre una acción deliberada, con confirmación si hay series, y solo descarta la sesión que se confirmó: si otra pestaña la cambió entretanto, no se toca.
+Los borradores de este registro siguen en `openrep.live.v1:local` o `openrep.live.v1:u:<id>`. Si hay una sesión a medias, «Trasladar y reanudar sesión» permite continuar en el método. Como invitado, en «Historial de la versión anterior» puedes incorporar el historial local sin borrar los originales. Si un cierre quedó sin confirmar, comprueba su estado antes de darlo por guardado.
 
-**Varias pestañas y dispositivos.** Al guardar o anular una sesión, las demás pestañas de la misma cuenta releen mapa, historial y marcas gracias a una señal sin datos (`openrep.live.signal.v1:<ámbito>`, solo un instante y ruido). Cualquier pestaña los relee también al volver a ser visible, y así ve lo guardado desde otro dispositivo. No hay sondeo periódico, y una respuesta antigua nunca pisa una más reciente.
-
-**Registrar no necesita red.** Una vez cargada la página, empezar, registrar y descansar funcionan sin conexión. Terminar con cuenta sí la necesita: «Terminar» congela la carga exacta y la envía; si falla, la sesión sigue en el dispositivo, se reintenta sola al volver la conexión o a la pestaña, y también se puede forzar con «Reintentar». El envío es idempotente por UUID de sesión, de modo que doble toque, recarga o reintento nunca cuentan dos veces.
-
-**Persistencia y API.**
+**Persistencia y API del registro anterior**
 
 - Sin cuenta: `openrep.sessions.v1` (`{ version, sessions }`), con la misma política que `openrep.v2`: si no se puede leer, el historial se bloquea y «Guardar y sustituir» copia antes el original a `openrep.sessions.v1.backup`. No se poda nunca, porque cambiaría el mapa de semanas pasadas.
 - Con cuenta: la migración `002_live_sessions` crea `workout_sessions` y `workout_sets` (clave `(user_id, id)`; `NULL` = sin dato, `0 kg` y `RIR 0` explícitos). Las sesiones no se copian dentro de `weekly_exercise_sets`, así que un `PUT /api/weeks` con datos antiguos de otro dispositivo no puede borrarlas.
 - `GET /api/sessions?week=YYYY-MM-DD`, `POST /api/sessions` (1 a 20 sesiones, todo o nada, con `created` o `existing` por sesión; `409 session_conflict` si el mismo `id` llega con otro contenido), `POST /api/sessions/:id/void` (idempotente; otra cuenta → 404) y `GET /api/sessions/marks`. El servidor recalcula la semana ISO (la del inicio de la sesión, reloj de Madrid) y rechaza `startedAt` a más de 24 h en el futuro.
 
-**Límites.** 15 ejercicios por sesión; objetivo de 1 a 20 series y como mucho 20 hechas por ejercicio; repeticiones de 1 a 30; peso de 0 a 1000 kg (pasos de 0,25); RIR de 0 a 10 (pasos de 0,5); descanso de 0 a 600 s (pasos de 15). 50 sesiones por semana (contando las anuladas) y 5 000 por cuenta. Sin service worker no hay carga sin conexión, y no hay cola persistente, sesión compartida entre dispositivos ni edición de sesiones terminadas.
-
-**Garantías.** `null !== 0` en todo el recorrido (un peso `0` es «sin carga», un RIR `null` es «sin dato» y nunca se trata como 0); la semana de una sesión es la de su inicio, aunque termine el lunes; cada sesión cuenta una vez; y toda fila y consulta es de la cuenta autenticada.
-
-> **Fase 2 en curso.** La sesión en vivo se incorporó a OpenRep en la PR 5. Set2Sweat 0.2.0 renueva los temas claro y oscuro e incorpora una vista específica para entrenar en el móvil y una guía animada del press de banca. Siguen pendientes la nutrición por anclas, la integración con TimeTuck y la exportación al calendario.
-
-## Sustituciones
+### Sustituciones en el registro semanal
 
 `substitutesFor` es una consulta ordenada sobre el catálogo, sin red y sin modelos: para la misma situación propone siempre lo mismo. Van primero los ejercicios con el mismo grupo principal y el mismo patrón de movimiento («Mismo gesto»), luego los que solo comparten grupo principal («Mismo grupo»). Dentro de cada nivel gana el que usa otro material, después el que comparte más grupos secundarios y, a igualdad, el orden del catálogo. Los que solo trabajan el grupo de apoyo se proponen únicamente si no queda ninguno de los anteriores, y avisando de que no dan series directas. Sustituir mueve todas las series o ninguna: si no caben en el destino (tope de 60), no se hace.
 
-## Borrador local e instalación
+## Guardado e instalación
 
-El borrador de la sesión rápida se comparte en el mismo navegador y origen bajo `openrep.draft.v1`. Se guarda con cada retoque y se borra al registrar o descartar. Si es ilegible se ignora. La sesión en vivo mantiene un borrador independiente por cuenta y otro para el uso sin cuenta.
+- **Nuevo método.** El navegador guarda en IndexedDB (`openrep.method`) la actividad del invitado, la sesión en curso y las operaciones pendientes, separadas por usuario. El borrador activo se reanuda en ese dispositivo. La cuenta necesita conexión para confirmar los cambios en el servidor. Si falta la confirmación, «Comprobar ahora» consulta el recibo sin repetir el envío. Si hay conflicto, revisa las versiones antes de decidir.
+- **Sesión rápida.** El borrador usa `openrep.draft.v2:local` o `openrep.draft.v2:u:<id>` en `localStorage`. Un invitado puede recuperar un borrador anterior de `openrep.draft.v1`.
+- **Tema y versión.** Puedes elegir «Oscuro», «Claro» o «Como el sistema». La preferencia se guarda en `openrep.theme`. El **Panel técnico** muestra la versión de la aplicación.
 
-`src/app/manifest.ts` genera `/manifest.webmanifest` con los iconos de `public/icons/`. Set2Sweat conserva la identidad de instalación de OpenRep en el mismo origen, con `id`, `scope` y `start_url` en `/`. La app instalada necesita red para cargar la página porque aún no hay service worker. Una vez abierta, puedes seguir trabajando con los datos locales sin conexión.
+`src/app/manifest.ts` genera `/manifest.webmanifest` con los iconos de `public/icons/`. Set2Sweat conserva la identidad de instalación de OpenRep en el mismo origen, con `id`, `scope` y `start_url` en `/`. Puedes añadir la web a la pantalla de inicio del móvil. Hace falta red para cargar la página, ya que todavía no hay *service worker*.
+
+**Pendiente.** La planificación nutricional por anclas, la conexión con TimeTuck y la exportación al calendario en formato `.ics` forman parte de la [hoja de ruta](docs/PROJECT-SPEC.md#6-hoja-de-ruta).
 
 ## Intensidades
 
@@ -104,7 +136,7 @@ El borrador de la sesión rápida se comparte en el mismo navegador y origen baj
 
 ## Puesta en marcha
 
-Requiere Node.js 22.6 o superior (los tests usan `--experimental-strip-types`).
+Usa Node.js 22.6 o superior para las pruebas con `--experimental-strip-types`. Para `npm run test:integration` se usa Node.js 24 con Playwright y Chromium. Consulta los [requisitos de las pruebas de integración](tests/integration/README.md).
 
 ```bash
 npm install
@@ -133,8 +165,10 @@ src/
 ├─ lib/                       Dominio y persistencia (sin React)
 │  ├─ training-model.ts       Catálogos, semanas, validación, contabilidad por grupo, sesiones, ejemplo
 │  ├─ training-exercises.ts   Catálogo de ejercicios, sustituciones y motor de intensidades (e1RM, RIR, RPE)
-│  ├─ draft.ts                Borrador local de la sesión rápida (clave aparte, nunca bloquea)
+│  ├─ draft.ts                Borrador local de la sesión rápida por usuario
 │  ├─ api-repository.ts       El mismo contrato TrainingRepository contra la API de la cuenta
+│  ├─ method/                 Rutinas, agenda, sesiones, historial, métricas y reglas de progreso
+│  ├─ method-client/          IndexedDB, acceso a la API, importación y operaciones pendientes
 │  ├─ live-session.ts         Dominio puro de la sesión en vivo: borrador, series, marcas, descanso, validación
 │  ├─ live-draft.ts           Borrador por ámbito (`local` o `u:<id>`) en localStorage
 │  ├─ session-repository.ts   Historial de sesiones (local) y contrato SessionRepository
@@ -152,7 +186,10 @@ src/
 │  ├─ body-map.test.ts        Cobertura y geometría de las zonas del mapa
 │  └─ contrast.test.ts        Contraste AA de la paleta en ambos temas
 ├─ components/                Interfaz
-│  ├─ OpenRepApp.tsx          Composición y acciones (único punto que elige repositorio)
+│  ├─ OpenRepApp.tsx          Composición y acciones del espacio de entrenamiento
+│  ├─ navigation/             Acceso, navegación y selección del registro disponible
+│  ├─ method/                 Hoy, entrevista, edición y revisión de rutinas
+│  ├─ profile/                Historial, correcciones, volumen muscular y ajustes
 │  ├─ use-session.ts          Sesión en el cliente, llamadas a la API y aviso entre pestañas
 │  ├─ AccountPanel.tsx        Ventana de entrar, crear cuenta y ficha de la cuenta
 │  ├─ Modal.tsx               Ventana sobre la página (<dialog> nativo)
@@ -168,7 +205,7 @@ src/
 │  ├─ WeekBar.tsx             Navegación de semanas, ejemplo / en blanco, estado de guardado
 │  └─ Header.tsx, ThemeToggle.tsx, TechPanel.tsx, SummaryStats.tsx, Stepper.tsx
 └─ app/                       layout.tsx, page.tsx, manifest.ts, apple-icon.png, globals.css (tokens de ambos temas)
-   └─ api/                    Rutas finas: cada una delega en un manejador de src/lib/server/api.ts
+   └─ api/                    Rutas con manejadores en src/lib/server/ (api.ts y method-api.ts)
 ```
 
 ### Persistencia: `TrainingRepository`
@@ -189,25 +226,25 @@ type SaveResult =
   | { ok: false; reason: "blocked" | "unavailable" | "backup-failed" };
 ```
 
-La interfaz solo conoce este contrato. Lo implementan dos repositorios: la API de la cuenta (`api-repository.ts`) cuando hay sesión y, sin ella, `localStorage` bajo la clave `openrep.v2`:
+Este contrato corresponde a las anotaciones semanales. Lo implementan la API de la cuenta (`api-repository.ts`) y el repositorio local, que usa la clave `openrep.v2` de `localStorage`.
 
 ```json
 { "version": 2, "weeks": { "2026-11-30": { "volume": { "pectoral": 12, "abs": 0, "biceps": null }, "goals": { "sueno": { "current": 6, "target": 8 } }, "exercises": { "press_banca": 4 } } } }
 ```
 
-**Varias pestañas.** Un guardado normal no vuelca todo lo que hay en memoria: relee `openrep.v2`, escribe encima solo las semanas modificadas en esa pestaña (`dirtyWeeks`) y devuelve la unión, de modo que una pestaña nunca borra las semanas que otra acaba de guardar. Además, el almacén escucha el evento `storage` y se pone al día cuando otra pestaña cambia la clave. Si dos pestañas editan la misma semana, gana la última escritura de esa semana.
+**Varias pestañas.** El almacén relee las semanas antes de guardar y escribe las modificadas (`dirtyWeeks`). Si detecta que otra pestaña cambió la misma semana, avisa de un conflicto y conserva la edición en pantalla.
 
-**Datos dañados.** Si el JSON guardado no se puede leer (incluida una clave `openrep.v2` vacía) o contiene valores, semanas o claves que el modelo no reconoce, Set2Sweat muestra un aviso y el repositorio **bloquea la escritura**. Puedes seguir editando en memoria. Al pulsar «Guardar y sustituir», el repositorio guarda primero el original en `openrep.v2.backup` y comprueba que la copia coincide. Si no puede crearla, cancela la sustitución y conserva el original. Esta protección se aplica a todas las pantallas.
+**Datos dañados.** Si el JSON guardado no se puede leer (incluida una clave `openrep.v2` vacía) o contiene valores, semanas o claves que el modelo no reconoce, Set2Sweat muestra un aviso y el repositorio **bloquea la escritura**. Puedes seguir editando en memoria. Al pulsar «Guardar y sustituir», el repositorio guarda primero el original en `openrep.v2.backup` y comprueba que la copia coincide. Si no puede crearla, cancela la sustitución y conserva el original.
 
 **Migración desde `openrep.v1`.** Las primeras versiones de OpenRep guardaban seis objetivos de equilibrio (Descanso, Ocio, Trabajo, Ejercicio, Relaciones, Proyectos propios) bajo `openrep.v1`. Mientras no exista `openrep.v2`, Set2Sweat lee esa clave y trae las series tal cual, con `null` y `0` intactos. Un aviso explica que los objetivos antiguos carecen de un pilar equivalente y sus valores no se trasladan. El primer cambio se guarda en `openrep.v2` y conserva `openrep.v1` intacta. El formato anterior nunca bloquea el guardado, ni siquiera si está dañado. Actualizar desde la sesión móvil de OpenRep, que ya usa `openrep.v2`, no requiere migración.
 
 ## Cuentas y servidor
 
-La capa servidor vive en `src/lib/server/` y sigue la arquitectura de TimeTuck. Es opcional: **sin `DATABASE_URL` la aplicación funciona entera en modo local**, no ofrece cuentas y `/api/auth/me` responde `backendConfigured: false`.
+La capa servidor vive en `src/lib/server/`. Sin `DATABASE_URL` ni `OPENREP_PGLITE_DIR`, `/api/auth/me` responde `backendConfigured: false` y solo funciona el uso como invitado. Configurar la base de datos permite crear cuentas. El guardado del nuevo método requiere además habilitar la escritura en el despliegue y en cada cuenta. El nivel de cuota y los interruptores del Panel Dev no conceden este acceso.
 
 | Variable | Uso |
 | --- | --- |
-| `DATABASE_URL` | Cadena de conexión de PostgreSQL. Sin ella, modo local. El esquema se crea solo al arrancar. |
+| `DATABASE_URL` | Cadena de conexión de PostgreSQL. El esquema se crea al inicializar la base de datos. |
 | `DATABASE_SSL` | Opcional: `require` o `no-verify`. Sin indicarlo decide la propia cadena de conexión. |
 | `REDIS_URL` | Redis o Valkey para el freno de intentos y el reflejo de la cuota semanal. Sin ella se usa la memoria del proceso. Las sesiones nunca se guardan en caché. |
 | `AUTH_SECRET` | Obligatorio en producción cuando hay base de datos: al menos 16 caracteres y 8 distintos. Cifrará con AES-256-GCM las credenciales de las integraciones de fases posteriores. |
@@ -237,24 +274,28 @@ OPENREP_TEST_DATABASE_URL=postgres://usuario:clave@localhost:5432/openrep_test n
 | `health_pillars_weekly` | Valor actual y meta de cada pilar; cualquiera de los dos puede ser `NULL` |
 | `weekly_exercise_sets` | Registro semanal por ejercicio (1 a 60) |
 | `workout_sessions`, `workout_sets` | Sesiones en vivo terminadas (o anuladas) y sus series; migración `002_live_sessions` |
+| `method_policy`, `method_accounts`, `method_receipts` | Permisos del método, activación por cuenta y recibos de operaciones |
+| `method_documents`, `method_versions`, `method_current`, `method_proposals` | Perfil, entrevista, referencias, medidas, rutina vigente, versiones y propuestas |
+| `method_agenda`, `method_occurrences`, `method_blocks` | Agenda, citas y bloques de entrenamiento |
+| `method_sessions`, `method_closures`, `method_corrections` | Índice de sesiones, cierres originales y correcciones por serie |
 | `quota_usage_weekly` | Consumo de IA y voz por semana (lunes ISO de Madrid) |
 | `feature_flags` | Interruptores de las fases siguientes |
 
-El servidor valida cada semana con el mismo dominio que el navegador y no arregla nada: si una semana trae un valor no válido, rechaza la petición entera. Si dos dispositivos editan la misma semana, gana la última escritura de esa semana.
+El servidor valida las semanas con las mismas reglas que el navegador. Si una contiene un valor no válido, rechaza la petición entera.
 
-**Niveles y cuota semanal.** `demo` (Gratis: 3 adaptaciones de IA a la semana, sin voz), `standard` (Premium), `developer` y `unlimited`. La cuota se consume en una sola sentencia SQL, de modo que dos peticiones simultáneas no pueden gastar la misma unidad, y vuelve a empezar cada lunes. Todavía no hay funciones de IA que la gasten: el Panel Dev tiene «Probar IA» y «Probar voz» para verificar los límites.
+**Niveles y cuota semanal.** `demo` (Gratis, cuota configurada de 3 pruebas de IA a la semana y ninguna de voz), `standard` (Premium), `developer` y `unlimited`. La cuota se consume en una sola sentencia SQL, de modo que dos peticiones simultáneas no pueden gastar la misma unidad, y vuelve a empezar cada lunes. Todavía no hay funciones de IA que la gasten: el Panel Dev tiene «Probar IA» y «Probar voz» para verificar los límites.
 
-**API.** `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`, `GET` y `PUT /api/weeks`, `GET` y `POST /api/sessions`, `GET /api/sessions/marks`, `POST /api/sessions/:id/void`, `GET /api/health` y, solo para la propietaria, `/api/dev/overview`, `/api/dev/users/:id`, `/api/dev/flags/:key` y `/api/dev/quota-check`.
+**API de cuentas, registro anterior y administración.** `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`, `GET` y `PUT /api/weeks`, `GET` y `POST /api/sessions`, `GET /api/sessions/marks`, `POST /api/sessions/:id/void`, `GET /api/health` y, solo para la propietaria, `/api/dev/overview`, `/api/dev/users/:id`, `/api/dev/flags/:key` y `/api/dev/quota-check`.
 
-**Sin conexión.** Si los datos de la cuenta no se pueden cargar, la interfaz no deja editar (para no escribir encima de lo que no ha visto) y ofrece «Reintentar». Si falla un guardado, lo editado sigue en pantalla, se avisa y se reintenta solo al volver la conexión. Cerrar la pestaña antes de eso pierde ese cambio: la cola persistente es de una fase posterior.
+**API del método.** `GET /api/v2/capabilities` indica si la cuenta puede consultar (`methodReadable`) y guardar (`methodEnabled`). Las rutas bajo `/api/v2/` incluyen perfil, entrevista, planes, medidas y referencias. Para el historial se usan `POST /api/v2/closures`, `GET /api/v2/history`, `POST /api/v2/sessions/:sessionId/corrections` y `POST /api/v2/sessions/:sessionId/void`. `GET /api/v2/operations/:opId` permite comprobar el resultado de una operación.
+
+**Anotaciones sin confirmar.** Si falla la lectura de la cuenta, se bloquea la edición. Si falla el guardado de una semana, conserva la pestaña abierta hasta comprobar el resultado. Una edición que solo existe en pantalla se pierde al cerrarla.
 
 ## Accesibilidad y diseño
 
-- **Mapa navegable por teclado.** Cada zona es un `role="button"` con `aria-pressed` y un nombre que incluye sus series («Pectoral: 13 series», «Aductores: 0 series (descanso explícito)», «Abductores: sin dato»). Tab para recorrer, Enter o Espacio para seleccionar. La lista «Los 15 grupos» ofrece lo mismo con botones grandes.
-- **El color no es el único canal.** «Sin registrar» usa trama y borde discontinuo, y la escala es monótona en luminosidad.
-- **Contraste ≥ 4.5:1** en todos los textos y estados de los dos temas. No es una promesa: `contrast.test.ts` lee los tokens de `globals.css`, compone las capas translúcidas y falla si alguna combinación baja del umbral.
-- **Tema sin errores de hidratación.** Un script síncrono fija `data-theme` en `<html>` antes del primer pintado y el conmutador lee ese atributo con `useSyncExternalStore`.
-- **`prefers-reduced-motion`** desactiva las transiciones, y no hay desbordamiento horizontal en móvil (390 × 844).
+- El mapa de Perfil tiene controles para recorrer los músculos y etiquetas de texto que distinguen cero, falta de datos y falta de clasificación. El mapa semanal anterior también permite seleccionar cada zona con teclado.
+- `contrast.test.ts` comprueba las combinaciones de color de la paleta que cubren sus pruebas en ambos temas.
+- Un script aplica el tema antes del primer pintado. Con `prefers-reduced-motion`, la guía de press de banca del método muestra una imagen fija.
 - **Sin runtime 3D.** El maniquí es SVG dibujado a mano: unos pocos kB, nítido a cualquier tamaño.
 
 ## Stack
@@ -264,4 +305,4 @@ Tipografías: Space Grotesk, Plus Jakarta Sans y JetBrains Mono vía `next/font/
 
 ## Privacidad
 
-Sin cuenta, todo lo que registras se guarda únicamente en el `localStorage` de tu navegador y no sale de él. Con cuenta, tus semanas y sesiones en vivo se guardan en la base de datos del despliegue, asociadas a tu correo; la contraseña se guarda como hash y el servidor nunca la devuelve. No hay analítica. La semana demo es genérica e inventada.
+Como invitado, tus registros permanecen en el navegador salvo que decidas copiarlos a una cuenta. Los datos confirmados de la cuenta se guardan en la base de datos del despliegue. La contraseña se guarda como hash. La semana de ejemplo contiene datos ficticios.

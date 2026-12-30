@@ -16,7 +16,7 @@
   "repoUrl": "https://github.com/3r313u5/openrep",
   "summary": "Crea tu rutina o recibe una propuesta según tu objetivo, el tiempo y el material disponibles. Ajusta los ejercicios, registra el peso y las repeticiones de cada serie y consulta tu progreso y el mapa semanal por grupo muscular. Puedes probar las rutinas como invitado. El guardado del nuevo método se activa por cuenta.",
   "liveNow": [
-    "Tras una breve entrevista, puedes ver por qué se propone cada ejercicio y consultar la duración estimada de la sesión.",
+    "Tras la entrevista, puedes ver por qué se propone cada ejercicio y consultar el tiempo mínimo de la sesión. Si indicas tu ritmo, puedes afinar la estimación.",
     "Registra series por repeticiones o por tiempo. Si corriges una serie en el historial, se actualiza el volumen registrado.",
     "Elige el tema claro u oscuro. Durante la sesión puedes ver las series pendientes, ajustar el descanso y retomar el entrenamiento donde lo dejaste.",
     "La guía animada del press de banca te permite alternar entre pectoral y tríceps sin perder de vista la serie ni el temporizador."
