@@ -2,19 +2,20 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { INTEGRATION_CASES } from "../../src/lib/method/reference-cases.fixtures.ts";
 import { launch } from "./runtime.mjs";
+import { roundTrip } from "./return.mjs";
 
 const closures = p => new URL("/api/v2/closures", p.url()).href;
-const close = p => p.evaluate(async () => read(session.close(await work(), {})));
+const close = (p, doc) => p.evaluate(async plan => read(session.close(await work(plan), {})), doc);
 const checkOp = (p, op) => p.evaluate(id => check(id), op.opId);
 const snapshot = p => p.evaluate(() => state());
-async function lost(p) {
+async function lost(p, doc) {
   // Ejecutar la transacción completa y cortar únicamente la entrega al navegador.
   await p.route(closures(p), async route => {
     const response = await route.fetch({ maxRetries: 0, maxRedirects: 0 });
     assert.equal(response.status(), 200);
     await route.abort();
   }, { times: 1 });
-  const op = await close(p);
+  const op = await close(p, doc);
   assert.equal(op.state, "uncertain");
   assert.ok(op.frozen && !op.canRetry);
   return op;
@@ -184,7 +185,8 @@ async function revision({ page, profile, writes }, expected) {
   assert.equal(writes.length, count + 1);
 }
 
-async function readable({ page, enabled, writes }, expected) {
+async function readable(control, expected, t) {
+  const { page, enabled, writes } = control;
   const a = await page(), b = await page();
   await a.route(closures(a), r => r.abort(), { times: 1 });
   const absent = await close(a);
@@ -215,6 +217,9 @@ async function readable({ page, enabled, writes }, expected) {
   assert.deepEqual((await snapshot(a)).pending.map(o => o.frozen), [absent.frozen]);
   assert.equal((await snapshot(a)).writable, expected.writersEnabled);
   assert.deepEqual(writes, [{ path: "/api/v2/closures", status: 200 }]);
+
+  // La primera identidad conserva su pendiente mientras otra realiza la vuelta completa.
+  await roundTrip(await runtime.account(t), control, a, { close, lost });
 }
 
 async function review({ page, profile }, expected) {
@@ -279,5 +284,5 @@ after(async () => {
 });
 for (const { id, title, expected } of INTEGRATION_CASES) {
   if (selected.size && !selected.has(id)) continue;
-  test(id + " · " + title, { timeout: 30000 }, async t => cases[id](await runtime.account(t), expected));
+  test(id + " · " + title, { timeout: 30000 }, async t => cases[id](await runtime.account(t), expected, t));
 }
