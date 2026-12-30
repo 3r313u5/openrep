@@ -4,10 +4,10 @@ import { effectiveSession, projectV1 } from "../../lib/method/history.ts";
 import { actualMap, exerciseHistory, muscleMap, sessionTotals } from "../../lib/method/metrics.ts";
 import { acceptDraft, blankDay, editSlot, manualPlan } from "../../lib/method/plan.ts";
 import { materializeAgenda } from "../../lib/method/agenda.ts";
-import { closeSession, registerSet, startSession } from "../../lib/method/session.ts";
+import { addPosition, closeSession, registerSet, startSession } from "../../lib/method/session.ts";
 import { REFERENCE_CASES as rc } from "../../lib/method/reference-cases.test.ts";
 import type { MethodState, Operation } from "../../lib/method-client/types.ts";
-import { agendaRows, breakdown, completionText, first, leadingMuscle, muscleReading, Observed, pageAt, positionName, seriesText, summaryOperation, totalText } from "./readings.ts";
+import { agendaRows, breakdown, completionText, first, leadingMuscle, muscleReading, Observed, pageAt, positionName, seriesText, sessionWhen, summaryOperation, totalText } from "./readings.ts";
 
 const partial = rc.partialClosure.input;
 const sessionId = partial.start.sessionId;
@@ -44,6 +44,16 @@ test("P8 · T-ISO, T-CERO y RC-19. Cero, tiempo y ausencia de tonelaje se muestr
   }
 });
 
+test("P8 · La fecha y hora pertenecen a la zona de inicio y el legado no aporta hora", () => {
+  const startedAt = "2026-12-30T00:12:34Z";
+  const draft = startSession({sessionId, startedAt, startZone:"America/New_York"});
+  const closure = closeSession(draft, {closedAt:startedAt, confirmEmpty:true});
+  const read = {sessionId, rev:1, state:"completed", data:{provenance:"method", closure}} as const;
+  assert.equal(sessionWhen(read), "29 de diciembre de 2026 a las 19:12:34");
+  assert.equal(sessionWhen({...read, data:{provenance:"legacy", closure}}), "29 de diciembre de 2026");
+  assert.equal(sessionWhen({sessionId, rev:2, state:"voided", data:null}), undefined);
+});
+
 test("P8 · Una aproximación es una ejecución aunque el cierre no tenga trabajo", () => {
   const startedAt = "2026-12-29T12:00:00Z";
   let day = blankDay("dia", "Día 1", null);
@@ -61,7 +71,7 @@ test("P8 · Una aproximación es una ejecución aunque el cierre no tenga trabaj
     const totals = sessionTotals(session);
     return {session, totals, ...breakdown(session, totals)};
   };
-  assert.ok(read(initial).lines.includes("Cierre vacío"));
+  assert.deepEqual(read(initial).lines, ["0 de 8 series de trabajo", "Cierre vacío"]);
   const only = read(warm);
   assert.deepEqual(only.lines, ["0 de 8 series de trabajo", "1 aproximación hecha"]);
   assert.equal(only.onlyWarmups, true);
@@ -76,6 +86,14 @@ test("P8 · Una aproximación es una ejecución aunque el cierre no tenga trabaj
   assert.equal(positionName(mixed.session, first), "Aproximación 1");
   assert.equal(positionName(mixed.session, second), "Serie 1");
   assert.equal(positionName({...mixed.session, provenance:"legacy"}, second), "Serie");
+  const extra = {...day.slots[1], slotId:"added"};
+  const free = read(registerSet(addPosition(startSession({sessionId, startedAt}), extra), "added", startedAt, false));
+  const added = read(registerSet(addPosition(warm, extra), "added", startedAt, false));
+  const [ordinary] = free.session.closure.positions;
+  assert.equal(positionName(free.session, ordinary), "Serie 1");
+  assert.equal(positionName(added.session, added.session.closure.positions.at(-1)!), "Extra 1");
+  assert.equal(positionName({...free.session, provenance:"legacy"}, ordinary), "Serie");
+  assert.equal(positionName(free.session, {...ordinary, positionId:"unknown"}), "Serie");
 });
 
 test("P8 · T-REG. Unidades, valores nulos y escala fija del mapa", () => {

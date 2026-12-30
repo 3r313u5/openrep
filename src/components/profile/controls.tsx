@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { useMethod } from "@/components/navigation/MethodContext";
 import type { MethodRecords, MethodState } from "@/lib/method-client/types";
 import { Observed, type Position } from "./readings";
@@ -170,13 +170,14 @@ export function Sheet({title, onClose, bindBack, children}: Back & {
 
 export const historyError = "No se ha podido cargar tu historial. No significa que esté vacío";
 
-export function Reading({failed, retry, message = historyError, pending = "Cargando tu historial"}: {
+export function Reading({failed, retry, message = historyError, pending = "Cargando tu historial", retryRef}: {
   failed: boolean; retry: () => void; message?: string; pending?: string;
+  retryRef?: Ref<HTMLButtonElement>;
 }) {
   const [requested, mark] = useState(false);
   return <div className={css.stack}>
     <p role="status">{failed ? message : pending}</p>
-    {(failed || requested) && <button type="button" className={css.primary} aria-disabled={!failed}
+    {(failed || requested) && <button type="button" ref={retryRef} className={css.primary} aria-disabled={!failed}
       onClick={() => {if (failed) { mark(true); retry(); }}}>{failed ? "Reintentar" : "Consultando…"}</button>}
   </div>;
 }
