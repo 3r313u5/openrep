@@ -178,6 +178,8 @@
   .status:empty {margin-block:-.35rem}
 }
 .home { gap: .55rem; }
+.training, .training [role="status"] { transition-property: none; }
+.training h3 + [role="status"]:not(:empty) { margin-block-start: .5rem; }
 @media (prefers-reduced-motion: reduce) {
   .home *, .sheet * { transition-property: none; }
 }
