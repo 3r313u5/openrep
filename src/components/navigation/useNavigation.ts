@@ -1,8 +1,10 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import type { Detail } from "./destination";
 
 export type View = "Hoy" | "Plan" | "Perfil" | "Sesión";
-type Position = { top: number; focus: HTMLElement | null; start?: number | null; end?: number | null };
-type Page = { view: View; target?: string; position?: Position; draftId?: string };
+type Position = { top: number; id?: string; label?: string; start?: number | null; end?: number | null };
+type Page = { key: string; view: View; target?: string; position?: Position; draftId?: string; detail?: Detail };
+type BindBack = (close: () => void) => () => void;
 
 const fragments: Record<string, View> = {
   entrenamiento: "Sesión", "live-history-title": "Sesión", "session-title": "Plan",
@@ -11,125 +13,155 @@ const fragments: Record<string, View> = {
   "logged-title": "Plan", "loads-title": "Plan", inicio: "Hoy",
 };
 
-function initialPage(): Page {
-  const target = location.hash.slice(1);
-  return Object.hasOwn(fragments, target) ? { view: fragments[target], target } : { view: "Hoy" };
+function visit(view: View, target?: string, detail?: Detail): Page {
+  return { key: crypto.randomUUID(), view, target, detail };
 }
 
-/** En el historial solo viaja una clave opaca. Las referencias DOM caducan con el Workspace. */
+function initialPage(): Page {
+  const target = location.hash.slice(1);
+  return Object.hasOwn(fragments, target) ? visit(fragments[target], target) : visit("Hoy");
+}
+
+function capture(focus = document.activeElement): Position {
+  const field = focus instanceof HTMLInputElement || focus instanceof HTMLTextAreaElement ? focus : null;
+  return { top: window.scrollY, id: focus?.id, start: field?.selectionStart, end: field?.selectionEnd,
+    label: focus?.matches("main button, main a") ? focus.getAttribute("aria-label") ?? focus.textContent : undefined };
+}
+
+function focusVisit(page: Page) {
+  const old = page.position;
+  const region = document.querySelector("main");
+  if (!region) return;
+  const start = document.activeElement;
+  const place = () => {
+    const target = page.target && document.getElementById(page.target);
+    const origin = (old?.id && document.getElementById(old.id)) || (old?.label &&
+      Array.from(region.querySelectorAll<HTMLElement>("button,a")).find(item =>
+        (item.getAttribute("aria-label") ?? item.textContent) === old.label && item.getClientRects().length));
+    const heading = region.querySelector<HTMLElement>("[data-view-title], #perfil-titulo, h2");
+    if (page.target && !target && region.getAttribute("aria-busy") === "true") return false;
+    const element = origin || target || heading;
+    if (!element || !element.getClientRects().length) return false;
+    if (!element.matches("a,button,input,textarea,select,[tabindex]")) element.tabIndex = -1;
+    if (document.activeElement !== element) element.focus({ preventScroll: true });
+    if (origin && old && (origin instanceof HTMLInputElement || origin instanceof HTMLTextAreaElement) &&
+        old.start != null && old.end != null) origin.setSelectionRange(old.start, old.end);
+    if (target && !origin) target.scrollIntoView({ block: "start", behavior: "instant" });
+    else window.scrollTo({ top: origin && old ? old.top : 0, behavior: "instant" });
+    if (origin) origin.scrollIntoView({ block: "nearest", behavior: "instant" });
+    return true;
+  };
+  if (place()) return;
+  // El resumen y algunos encabezados solo existen tras verificar la lectura.
+  const observer = new MutationObserver(() => {
+    if ((document.activeElement !== start && document.activeElement !== document.body) || place()) observer.disconnect();
+  });
+  observer.observe(region, { subtree: true, childList: true });
+  return () => observer.disconnect();
+}
+
+/** Solo claves opacas en el navegador. La selección y las capas viven en este acceso. */
 export function useNavigation(draftId?: string) {
   const [page, setPage] = useState(initialPage);
-  const active = useRef("");
-  const fieldExit = useRef<Position | null>(null);
   const pages = useRef(new Map<string, Page>());
-  const positions = useRef(new Map<View, Position>());
+  const active = useRef<Page | null>(page);
+  const removingLayer = useRef(false);
+  const fieldExit = useRef<Position | null>(null);
+  const layers = useRef(new Set<() => void>());
+  const current = useCallback(() => active.current === page, [page]);
+
+  // Una entrada auxiliar por visita. Tras cada Atrás, la capa decide si queda otra,
+  // si hay un paso anterior o si debe conservarse una edición que no pudo guardarse.
+  const sync = useCallback(() => {
+    if (!current() || history.state?.visit !== page.key) return;
+    if (layers.current.size && !history.state.layer) history.pushState({ visit: page.key, layer: true }, "");
+    else if (!layers.current.size && history.state.layer && !removingLayer.current) {
+      removingLayer.current = true;
+      history.back();
+    }
+  }, [page.key, current]);
+  const bindBack = useCallback<BindBack>(close => {
+    const stack = layers.current;
+    stack.add(close);
+    queueMicrotask(sync);
+    return () => {
+      stack.delete(close);
+      queueMicrotask(sync);
+    };
+  }, [sync]);
 
   useLayoutEffect(() => {
     const previous = history.scrollRestoration;
     history.scrollRestoration = "manual";
-    const key = crypto.randomUUID();
-    history.replaceState({ visit: key }, "");
-    active.current = key;
-    pages.current.set(key, initialPage());
-    return () => { history.scrollRestoration = previous; };
+    return () => { history.scrollRestoration = previous; active.current = null; };
   }, []);
-
   useLayoutEffect(() => {
-    const origin = page.position;
-    const target = page.target && document.getElementById(page.target);
-    const heading = document.querySelector<HTMLElement>("[data-view-title]");
-    if (origin && origin.focus?.isConnected && origin.focus.getClientRects().length) {
-      origin.focus.focus({ preventScroll: true });
-      if (origin.focus instanceof HTMLInputElement && origin.start != null && origin.end != null) {
-        origin.focus.setSelectionRange(origin.start, origin.end);
-      }
-      window.scrollTo({ top: origin.top, behavior: "instant" });
-      // Tras cambiar orientación, zoom o teclado, la posición anterior puede ocultar el foco.
-      const bounds = origin.focus.getBoundingClientRect();
-      if (bounds.bottom <= 0 || bounds.top >= window.innerHeight) {
-        origin.focus.scrollIntoView({ block: "nearest", behavior: "instant" });
-      }
-    } else {
-      const element = target || heading;
-      if (element && !element.hasAttribute("tabindex")) element.setAttribute("tabindex", "-1");
-      element?.focus({ preventScroll: true });
-      if (target) target.scrollIntoView();
-      else window.scrollTo({ top: 0, behavior: "instant" });
-    }
+    active.current = page;
+    removingLayer.current = false;
+    pages.current.set(page.key, page);
+    if (history.state?.visit !== page.key) history.replaceState({ visit: page.key }, "");
+    fieldExit.current = null;
+    return focusVisit(page);
   }, [page]);
 
   useLayoutEffect(() => {
-    const capture = () => {
-      const focus = document.activeElement;
-      const field = focus instanceof HTMLInputElement ? focus : null;
-      const position = { top: window.scrollY, focus: focus instanceof HTMLElement ? focus : null,
-        start: field?.selectionStart, end: field?.selectionEnd };
-      positions.current.set(page.view, position);
-      return position;
-    };
     const departing = (event: FocusEvent) => {
       const field = event.target;
       fieldExit.current = field instanceof HTMLInputElement && event.relatedTarget instanceof Element &&
-        event.relatedTarget.closest("[data-navigate], .primary-nav, .s2s-header")
-        ? { top: window.scrollY, focus: field, start: field.selectionStart, end: field.selectionEnd }
-        : null;
+        event.relatedTarget.closest("[data-navigate], .primary-nav, .s2s-header") ? capture(field) : null;
     };
     const pop = (event: PopStateEvent) => {
-      if (document.querySelector("dialog[open]")) return;
-      const guide = document.querySelector<HTMLButtonElement>("[data-guide-toggle][aria-expanded=true]");
-      if (page.view === "Sesión" && guide && !event.state?.guide && active.current === event.state?.visit) {
-        guide.click();
+      if (!current()) return;
+      if (page.key === event.state?.visit) {
+        if (removingLayer.current) {
+          removingLayer.current = false;
+          sync();
+          return;
+        }
+        if (!event.state.layer) {
+          const close = Array.from(layers.current).at(-1);
+          if (close) { close(); requestAnimationFrame(sync); }
+        } else if (!layers.current.size) history.replaceState({ visit: page.key }, "");
         return;
       }
-      if (page.view === "Sesión" && event.state?.guide && active.current === event.state?.visit) {
-        document.querySelector<HTMLButtonElement>("[data-guide-toggle][aria-expanded=false]")?.click();
-        return;
-      }
-      if (active.current === event.state?.visit) return;
-      const previous = pages.current.get(active.current);
-      if (previous) {
-        previous.position = capture();
-        if (previous.view === "Sesión" && !previous.target) previous.draftId = draftId;
-      }
-      active.current = event.state?.visit;
       const saved = pages.current.get(event.state?.visit);
-      if ((saved?.draftId && saved.draftId !== draftId) || (!saved && event.state?.visit)) {
-        setPage({ view: "Hoy" });
-      } else setPage(saved ? { ...saved } : initialPage());
+      const next = !event.state?.visit ? initialPage() :
+        !saved || (saved.draftId && saved.draftId !== draftId) ? visit("Hoy") : { ...saved };
+      pages.current.set(page.key, { ...page, position: capture() });
+      active.current = next;
+      setPage(next);
     };
     const guide = page.view === "Sesión" ? document.querySelector("#entrenamiento") : null;
+    let detach: (() => void) | undefined;
     const observer = new MutationObserver(() => {
-      const open = guide?.querySelector("[data-guide-toggle][aria-expanded=true]");
-      if (open && !history.state?.guide) history.pushState({ visit: history.state?.visit, guide: true }, "");
-      else if (!open && history.state?.guide) history.back();
+      const open = guide?.querySelector<HTMLButtonElement>("[data-guide-toggle][aria-expanded=true]");
+      if (open && !detach) detach = bindBack(() => open.click());
+      if (!open && detach) { detach(); detach = undefined; }
     });
     if (guide) observer.observe(guide, { subtree: true, attributes: true, attributeFilter: ["aria-expanded"] });
     document.addEventListener("focusout", departing);
     window.addEventListener("popstate", pop);
     return () => {
       observer.disconnect();
+      detach?.();
       document.removeEventListener("focusout", departing);
       window.removeEventListener("popstate", pop);
     };
-  }, [page, draftId]);
+  }, [page, current, draftId, sync, bindBack]);
 
-  function go(view: View, target?: string) {
-    const focus = document.activeElement;
-    const position = fieldExit.current ?? { top: window.scrollY, focus: focus instanceof HTMLElement ? focus : null };
-    fieldExit.current = null;
-    const previous = pages.current.get(active.current);
-    if (previous) {
-      previous.position = position;
-      if (previous.view === "Sesión" && !previous.target) previous.draftId = draftId;
-    }
-    positions.current.set(page.view, position);
-    const next = { view, target, position: target ? undefined : positions.current.get(view) };
-    const key = crypto.randomUUID();
-    pages.current.set(key, next);
-    active.current = key;
-    if (history.state?.modal) history.replaceState({ visit: key }, "", location.pathname);
-    else history.pushState({ visit: key }, "", location.pathname);
+  function go(view: View, target?: string, detail?: Detail) {
+    if (!current()) return;
+    const next = visit(view, target, detail);
+    const previous: Page = { ...page, position: fieldExit.current ?? capture() };
+    if (page.view === "Sesión" && !page.detail && !page.target) previous.draftId = draftId;
+    // Un cierre reemplaza la pantalla de entrenamiento. Atrás nunca lo vuelve a abrir.
+    pages.current.set(page.key, page.view === "Sesión" && (detail || page.detail)
+      ? { key: page.key, view: "Hoy" } : previous);
+    const replace = history.state?.layer || page.view === "Sesión" && (view === "Sesión" || page.detail);
+    active.current = next;
+    if (replace) history.replaceState({ visit: next.key }, "", location.pathname);
+    else history.pushState({ visit: next.key }, "", location.pathname);
     setPage(next);
   }
-  return { view: page.view, target: page.target, go };
+  return { view: page.view, target: page.target, detail: page.detail, go, current, bindBack, key: page.key };
 }
