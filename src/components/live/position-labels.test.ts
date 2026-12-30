@@ -38,18 +38,45 @@ test("el borrador y el cierre conservan la numeración al apartar, omitir, quita
   const closure = closeSession(draft, { closedAt: time });
   for (const positions of [draft.positions, [...closure.positions].reverse()]) {
     const before = structuredClone(positions);
-    assert.deepEqual(["p1", "p2", "p3", "p4", "x"].map(id => sessionPositionLabel(positions, id)),
+    assert.deepEqual(["p1", "p2", "p3", "p4", "x"].map(id => sessionPositionLabel(positions, id, draft.start)),
       [...expected, "Extra 1"]);
     assert.deepEqual(positions, before);
   }
 });
 
-test("una sesión libre distingue sus extras y una fila heredada carece de número de plan", () => {
+test("la libre numera series y aproximaciones por separado en el borrador y en el cierre", () => {
+  let draft = startSession(start);
+  for (const i of [1, 0, 3, 2]) draft = addPosition(draft, slots[i]);
+  draft = registerSet(draft, "p4", time, false);
+  draft = setPositionState(draft, "p3", "skipped");
+  const closure = closeSession(draft, { closedAt: time });
+  for (const { positions, start } of [draft, closure]) {
+    const reversed = [...positions].reverse();
+    const before = structuredClone(reversed);
+    assert.deepEqual(["p1", "p4", "p2", "p3"].map(id => sessionPositionLabel(reversed, id, start)),
+      ["Aproximación 1", "Serie 1", "Serie 2", "Aproximación 2"]);
+    assert.deepEqual(reversed, before);
+    assert.equal(start.plannedAtStart, null);
+  }
+});
+
+test("dos filas añadidas idénticas se distinguen por el inicio de la sesión", () => {
   const free = addPosition(startSession(start), slots[0]);
-  const more = addPosition(free, slots[3]);
-  assert.equal(sessionPositionLabel(more.positions, "p2"), "Extra 2");
+  const planned = addPosition(session(), { ...slots[0], slotId: "x" });
+  assert.equal(sessionPositionLabel(free.positions, "p4", free.start), "Serie 1");
+  assert.equal(sessionPositionLabel(planned.positions, "x", planned.start), "Extra 1");
+  assert.equal(sessionPositionLabel(planned.positions, "p2"), "Serie 1");
+});
+
+test("sin contexto suficiente o con inicio heredado o contradictorio no se atribuye un número", () => {
+  const free = addPosition(startSession(start), slots[0]);
+  assert.equal(sessionPositionLabel(free.positions, "p4"), null);
+  assert.equal(sessionPositionLabel(free.positions, "p4", { ...free.start, plannedAtStart: [] }), null);
+  assert.equal(sessionPositionLabel(free.positions, "p4", { ...free.start, rulesVersion: null }), null);
+  assert.equal(sessionPositionLabel(session().positions, "p2", free.start), null);
   const legacy: SessionPosition = { ...free.positions[0], positionId: "v1:0", target: null, proposal: null };
   assert.equal(sessionPositionLabel([legacy], "v1:0"), null);
+  assert.equal(sessionPositionLabel([legacy], "v1:0", free.start), null);
 });
 
 test("una referencia ausente, repetida o sin orden inequívoco no recibe un número", () => {

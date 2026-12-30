@@ -55,7 +55,7 @@ export function SlotEditor({ draft, replace, profile, busy, onSave }: {
 
   return (
     <div className="ms-stack" ref={form}>
-      {replace && <p>Solo cambia la {positionLabel(draft.positions, replace, true)} de {exerciseName(replace)}.</p>}
+      {replace && <p>Solo cambia la {positionLabel(draft, replace, true)} de {exerciseName(replace)}.</p>}
       <label>Ejercicio
         <select name="variant" value={variant} onChange={event => {
           const next = exerciseById(event.target.value);
@@ -144,8 +144,8 @@ export function EditFigures({ row, label, busy, advanced, onSave, observed, onKe
   );
 }
 
-export function Progression({ positions, row, previous, onSave }: {
-  positions: MethodDraft["positions"]; row: SessionPosition; previous: SessionPosition; onSave: (values: SetFigures) => void;
+export function Progression({ draft, row, previous, onSave }: {
+  draft: MethodDraft; row: SessionPosition; previous: SessionPosition; onSave: (values: SetFigures) => void;
 }) {
   const [step, setStep] = useState("");
   const [technique, setTechnique] = useState(false);
@@ -156,14 +156,14 @@ export function Progression({ positions, row, previous, onSave }: {
   }) : null;
   return (
     <div className="ms-stack">
-      <p>{exerciseName(previous)} · {positionLabel(positions, previous)} · {figuresText(previous)}</p>
+      <p>{exerciseName(previous)} · {positionLabel(draft, previous)} · {figuresText(previous)}</p>
       <label>Paso disponible en kg · {loadLabels[row.loadMode]}
         <input inputMode="decimal" value={step} onChange={e => setStep(e.target.value)} />
       </label>
       <label><input type="checkbox" checked={technique} onChange={e => setTechnique(e.target.checked)} /> Mantuve la técnica</label>
       {proposal ? <>
         <p>{proposal.message}</p><p>{figuresText(row, proposal.values)}</p>
-        <button type="button" className="ms-primary" onClick={() => onSave(proposal.values)}>Usar en la {positionLabel(positions, row, true)}</button>
+        <button type="button" className="ms-primary" onClick={() => onSave(proposal.values)}>Usar en la {positionLabel(draft, row, true)}</button>
       </> : step && technique && <p>No hay un ajuste compatible con estos datos.</p>}
     </div>
   );
