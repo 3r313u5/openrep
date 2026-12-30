@@ -1,11 +1,34 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { closureDetail, sessionMode } from "./destination.ts";
+import { addPosition, closeSession, registerSet, startSession } from "../../lib/method/session.ts";
 import type { Operation } from "../../lib/method-client/types.ts";
 
 const ready = { status: "ready", active: null, readable: true, pending: [], summaries: [] } as const;
 const op: Operation = { opId: "cierre", resourceId: "sesion", kind: "POST /closures", state: "acknowledged",
   rev: 5, canRetry: false };
+
+test("con C activa se puede consultar B o A sin abrir un resumen ni otro cierre", () => {
+  const start = (sessionId: string) => startSession({ sessionId, startedAt: "2027-01-01T10:00:00Z" });
+  const active = { rev: 3, draft: start("C"), selection: null, openRestAfter: null };
+  const copy = (id: string) => {
+    const draft = addPosition(start(id), { slotId: "s1", ordinal: 1, kind: "work", variant: "press_banca",
+      unit: "reps", loadMode: "total", target: { weightKg: 60, reps: 10, seconds: null, rir: null, restSec: 90 } });
+    const frozen = closeSession(registerSet(draft, "s1", "2027-01-01T10:05:00Z", false),
+      { closedAt: "2027-01-01T10:10:00Z" });
+    return { ...op, opId: "op-" + id, resourceId: id, frozen };
+  };
+  const a = copy("A"), b = copy("B");
+  const summary: Operation = { ...op, state: "confirmed", resourceId: "A", current: {
+    sessionId: "A", state: "completed", rev: 1, data: { provenance: "method", closure: a.frozen },
+  } };
+  const state = { ...ready, active, pending: [a, b], summaries: [summary] };
+  for (const { opId, rev } of [b, a]) assert.deepEqual(closureDetail(state, "pending", opId), { kind: "pending", opId, rev });
+  assert.equal(closureDetail(state, "pending", "ajeno"), undefined);
+  assert.equal(closureDetail({ ...state, pending: [a] }, "pending", b.opId), undefined);
+  assert.equal(closureDetail(state, "summary", summary.opId), undefined);
+  assert.equal(closureDetail({ ...state, active: null }, "summary", summary.opId)?.opId, summary.opId);
+});
 
 test("la copia v1 se ofrece una sola vez, la adopción interrumpida se reanuda y finishing sigue separado", () => {
   assert.equal(sessionMode(ready, "active", false), "adopt");
