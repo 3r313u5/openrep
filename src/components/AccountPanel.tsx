@@ -29,6 +29,7 @@ interface AccountPanelProps {
   onEmail: (text: string) => void;
   guestDraft?: boolean;
   volatile?: boolean;
+  planRevision?: () => number | null;
   onResume?: () => void;
   onImported?: () => void;
   onClose: () => void;
@@ -275,24 +276,35 @@ function ImportPanel({ access, onClose, onImported }: Pick<AccountPanelProps, "a
   );
 }
 
+type ExitRisk = { plan: number | null; session: boolean; legacy: boolean };
+
 export function AccountPanel({
-  access, initialMode = "login", email, onEmail, guestDraft, volatile, onResume, onImported, onClose,
+  access, initialMode = "login", email, onEmail, guestDraft, volatile, planRevision, onResume, onImported, onClose,
 }: AccountPanelProps) {
   const { user } = access;
   const client = useContext(MethodContext)?.client;
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [error, setError] = useState("");
   const [uncertain, setUncertain] = useState(false);
-  const [leaving, setLeaving] = useState(!user && !!volatile);
+  const [leaving, setLeaving] = useState<ExitRisk | "guest" | null>(!user && volatile ? "guest" : null);
   const [busy, setBusy] = useState(false);
   useLayoutEffect(() => {
     if (!user) return () => cancelAuthentication(access);
   }, [user, access]);
   const ids = useId();
   const errorNotice = useRef<HTMLParagraphElement>(null);
+  const leaveButton = useRef<HTMLButtonElement>(null);
+  const stayButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
-    if (error) errorNotice.current?.scrollIntoView({ block: "nearest", behavior: "instant" });
-  }, [error]);
+    if (!error) return;
+    if (user && stayButton.current) {
+      // Al fallar la salida, no dejes la acción destructiva lista para otro Intro.
+      if (document.activeElement === leaveButton.current) stayButton.current.focus();
+      if (document.activeElement === stayButton.current) stayButton.current.scrollIntoView({ block: "nearest", behavior: "instant" });
+      return;
+    }
+    errorNotice.current?.scrollIntoView({ block: "nearest", behavior: "instant" });
+  }, [error, user]);
   const passwordInput = useRef<HTMLInputElement>(null);
   const register = mode === "register";
   const [warnDraft, setWarnDraft] = useState(guestDraft);
@@ -304,13 +316,19 @@ export function AccountPanel({
     if (!user) return onClose();
     setError("");
     setReturning(true);
-    setLeaving(false);
+    setLeaving(null);
   }
 
   async function logout() {
     if (signingOut.current || !isCurrent(access)) return;
-    if (!leaving && (volatile || (client && hasPendingEdit(client)))) {
-      setLeaving(true);
+    const plan = planRevision?.() ?? null;
+    const session = !!client && hasPendingEdit(client);
+    const legacy = !!volatile;
+    if (leaving) {
+      // La decisión solo cubre las ediciones por las que se preguntó.
+      if (leaving === "guest" || leaving.plan !== plan || leaving.session !== session || leaving.legacy !== legacy) return stay();
+    } else if (plan !== null || session || legacy) {
+      setLeaving({ plan, session, legacy });
       return;
     }
     signingOut.current = true;
@@ -359,13 +377,16 @@ export function AccountPanel({
   }
 
   if (leaving) return (
-    <Modal title="Hay cambios que solo están en esta pantalla. Si sales, se pierden" onClose={stay}>
-      <div className="mt-4 grid gap-2">
+    <Modal title="Hay cambios que solo están en esta pantalla. Si sales, se pierden" onClose={stay} accountExit={!!user}>
+      <div className={user ? "access-form mt-4 grid gap-2" : "mt-4 grid gap-2"}>
         {error && <p role="alert" ref={errorNotice} className="notice p-3">{error}</p>}
-        <button type="button" aria-disabled={busy} className="btn" onClick={() => user ? void logout() : setLeaving(false)}>
+        <button ref={leaveButton} type="button" aria-disabled={busy} className="btn" onClick={() => user ? void logout() : setLeaving(null)}>
           {user ? "Salir y perder los cambios" : "Continuar igualmente"}
         </button>
-        <button type="button" aria-disabled={busy} data-autofocus className="btn btn-primary" onClick={stay}>Seguir aquí</button>
+        <button ref={stayButton} type="button" aria-disabled={busy} data-autofocus onClick={stay}
+          className={user ? "btn btn-primary focus:outline-2 focus:outline-[var(--focus-ring)] focus:outline-offset-[3px]" : "btn btn-primary"}>
+          Seguir aquí
+        </button>
       </div>
     </Modal>
   );

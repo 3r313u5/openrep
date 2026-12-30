@@ -14,6 +14,13 @@ export const conflictNames = {
 
 export type PlanConflict = Extract<ConflictComparison, { kind: keyof typeof conflictNames }>;
 export type DraftConflict = Extract<PlanConflict, { kind: "PUT /plans/{planId}/draft" }>;
+export const unverifiedAttempt = "No podemos comprobar si este intento llegó a guardarse. Se conserva en este dispositivo";
+
+export function rejectedProposal(c: PlanConflict) {
+  // Solo el cliente puede acreditar el rechazo de la primera orden y el ámbito de su consulta.
+  return c.kind === "POST /plans/{planId}/proposals" && c.baseRev === 0 && c.current.rev === 0 &&
+    c.current.data === null && c.choices.includes("edit") && c.choices.includes("account");
+}
 export type ConflictItem = Operation & { state: "conflict"; imported?: never; kind: keyof typeof conflictNames };
 
 export function importedConflict(op: Operation) {

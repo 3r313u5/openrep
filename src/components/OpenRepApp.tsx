@@ -39,6 +39,7 @@ import { PORTFOLIO_URL } from "./Header";
 import { LiveSession } from "./LiveSession";
 import { useSessionTaps } from "./live/session-tap";
 import { purgeSessionEdit } from "./live/use-method-draft";
+import { purgePlanEdit } from "./method/plan-edit";
 import { useGestureScope } from "./use-gesture-layout";
 import type { LiveSessionState } from "./live/types";
 import { MuscleInspector } from "./MuscleInspector";
@@ -99,7 +100,8 @@ export function OpenRepApp({ version }: { version: string }) {
 
 function Workspace({ version, session }: { version: string; session: Session }) {
   const { user } = session;
-  const [{ store, scope, controller, actions, method, volatile }] = useState(() => workspace(session));
+  const [{ store, scope, controller, actions, method, planExit, volatile }] = useState(() => workspace(session));
+  useLayoutEffect(() => planExit.observe(window), [planExit]);
   const sessionTaps = useSessionTaps();
   const { leave, revokeWrite, onPointerDownCapture, onKeyDownCapture, onKeyUpCapture } = useGestureScope();
   const subscribeMethod = useCallback((listener: () => void) => {
@@ -108,11 +110,16 @@ function Workspace({ version, session }: { version: string; session: Session }) 
       const snapshot = method.getSnapshot();
       if (!snapshot.writable) revokeWrite();
       purgeSessionEdit(method, snapshot);
+      purgePlanEdit(method, snapshot);
       listener();
     });
     return () => {
       unsubscribe();
-      if (!method.current()) purgeSessionEdit(method, method.getSnapshot());
+      if (!method.current()) {
+        const snapshot = method.getSnapshot();
+        purgeSessionEdit(method, snapshot);
+        purgePlanEdit(method, snapshot);
+      }
     };
   }, [method, revokeWrite]);
   const methodState = useSyncExternalStore(subscribeMethod, method.getSnapshot, method.getServerSnapshot);
@@ -163,12 +170,15 @@ function Workspace({ version, session }: { version: string; session: Session }) 
     // Al retirar la lectura, el diálogo puede devolver el foco a un botón que también desaparece.
     const recoverPlan = (event: FocusEvent) => {
       const lost = event.target;
-      if (event.relatedTarget || !(lost instanceof HTMLElement) || !document.hasFocus() ||
-          sessionSource(method.getSnapshot()) !== "blocked") return;
+      if (!(lost instanceof HTMLElement) || !document.hasFocus()) return;
+      const next = sessionSource(method.getSnapshot());
+      // Al pasar a semanas se desmontan tanto la hoja de Plan como su control de apertura.
+      const sheet = next === "legacy" && lost.closest('dialog[aria-labelledby="plan-sheet-title"]');
+      if (!sheet && (event.relatedTarget || next !== "blocked")) return;
       queueMicrotask(() => {
         if (visitCurrent() && method.current() && region.isConnected && !lost.isConnected &&
             document.hasFocus() && document.activeElement === document.body && !document.querySelector("dialog[open]") &&
-            sessionSource(method.getSnapshot()) === "blocked") {
+            sessionSource(method.getSnapshot()) === next) {
           region.querySelector<HTMLElement>("[data-view-title]")?.focus();
         }
       });
@@ -522,7 +532,7 @@ function Workspace({ version, session }: { version: string; session: Session }) 
           }
         }}>
         {dialog && dialog !== "dev" && <AccountPanel
-          access={session} email={email} onEmail={setEmail} volatile={unsaved}
+          access={session} email={email} onEmail={setEmail} volatile={unsaved} planRevision={planExit.revision}
           initialMode={dialog === "register" ? "register" : "login"}
           guestDraft={!user && !!(previous || methodState.active)} onResume={training} onClose={() => setDialog(null)}
           onImported={() => { void store.refresh(); if (legacy) void controller.load(); void method.refresh(); }}
@@ -544,7 +554,7 @@ function Workspace({ version, session }: { version: string; session: Session }) 
 
         <main className="space-y-4" aria-busy={!initialized} key={visit.key}>
           {!workout && !blockedEditor && !directProfile && (view !== "Perfil" || initialized) && (
-            <h1 className={`workspace-title text-3xl font-bold ${view === "Plan" && source === "blocked" ?
+            <h1 className={`workspace-title text-3xl font-bold ${view === "Plan" && (source === "blocked" || source === "legacy") ?
               "focus:outline-2 focus:outline-offset-3 focus:outline-[color:var(--focus-ring)]" : ""}`} data-view-title tabIndex={-1}>
               {historyOnly ? "Sesiones de esta semana" : tools && !compatible ?
                 view === "Plan" ? "Herramientas de entrenamiento" : "Resumen semanal" : view}

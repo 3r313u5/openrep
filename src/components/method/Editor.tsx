@@ -86,7 +86,7 @@ export function Editor({ draft, advanced, answers, update, save, preview, back, 
     update(editDay(draft, next));
     select(next.dayId);
     setUndo(undefined);
-    setMessage(notice ?? "Cambio en la edición. Aún no se ha guardado.");
+    setMessage(notice ?? "");
     setRemovedDay(undefined);
     focus.current = id ? groups(next).find(block => block.some(slot => slot.slotId === id))?.[0].slotId ?? "add" : undefined;
     close();

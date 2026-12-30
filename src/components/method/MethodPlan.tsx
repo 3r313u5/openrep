@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useMethod } from "@/components/navigation/MethodContext";
 import type { Operation } from "@/lib/method-client/types";
 import type { Interview, InterviewStep, PlanDraft } from "@/lib/method/contracts";
@@ -10,6 +10,8 @@ import { attemptTitle, importedConflict, isPlanConflict, manualCopy, revisitAnsw
   type ConflictItem, type DraftConflict, type PlanConflict } from "./conflicts";
 import { PlanConflictView } from "./PlanConflictView";
 import { DraftUpdate } from "./DraftUpdate";
+import { currentPlanEdit, observePendingPlanEdit, replacePlanEdit, type PlanEdit } from "./plan-edit";
+import { type EditDestination, LossNotice, PlanEditPrompt } from "./PlanEditPrompt";
 import { answered, blankDay, editDay, manualPlan, nextStep, planRestrictions, recommendPlan,
   type PersonalTiming, type Recommendation } from "@/lib/method/plan";
 import { accept, ActivationFailure, availableFor, comparisonFor, decide, DraftUpdateRequired, loadDocuments, persist,
@@ -20,7 +22,8 @@ import { Question } from "./Interview";
 import { Editor } from "./Editor";
 import { Contents, Preview } from "./Preview";
 import { Review, type Comparison } from "./Review";
-import { AccessNotice, Action, AgendaProblem, type BindBack, ImportNotice, PendingConflict, PendingVersion, Problem, Sheet, useBack, useTask } from "./ui";
+import { AccessNotice, Action, AgendaProblem, type BindBack, ImportNotice, PendingConflict, PendingDraft,
+  PendingVersion, Problem, Sheet, useBack, useTask } from "./ui";
 import s from "./Method.module.css";
 
 type Page = "plan" | "question" | "answers" | "preview" | "edit" | "review" | "failed" | "conflict" | "resolve";
@@ -44,6 +47,10 @@ function savedDraft(docs: Documents, id: string) {
 export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
   const { target, state, go, client } = useMethod();
   const { run, enabled, busy, cancel } = useTask("Plan");
+  const memory = useSyncExternalStore(
+    useCallback(notify => observePendingPlanEdit(client, notify), [client]),
+    () => currentPlanEdit(client), () => undefined);
+  const [opening, setOpening] = useState<EditDestination>();
   const [docs, setDocs] = useState<Documents>();
   const [blockOpen, setBlockOpen] = useState(false);
   const [page, setPage] = useState<Page>("plan");
@@ -70,6 +77,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
   const [fromEditor, setFromEditor] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const changedPage = useRef(false);
+  const returning = useRef(false);
   const pendingVersions = state.pending.filter(op => op.kind === "POST /plans/{planId}/versions" &&
     (op.state === "uncertain" || op.state === "acknowledged"));
   const pendingDrafts = state.pending.filter(op => op.kind === "PUT /plans/{planId}/draft" &&
@@ -78,6 +86,22 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
   const current = docs?.current.data;
   const writing = !!busy && busy !== "read";
   const displayed = shorter && rec?.shorter ? rec.shorter : draft;
+  const ownEdit = memory && sameData(memory.draft, displayed) ? memory : undefined;
+
+  function remember(value: PlanDraft) {
+    if (!docs || !draft || !origin || (memory && !ownEdit)) return;
+    const basis = docs.drafts.get(value.planId);
+    const protectedCopy = sameData(value, basis?.data) || (current && sameData(value, asDraft(current))) ||
+      (attempt && sameData(value, attempt.local)) || (!editingSaved && !attempt && sameData(value, origin));
+    const next = protectedCopy ? undefined : { draft: value, origin, attempt, dayId, basis: ownEdit?.basis ?? basis };
+    if (!replacePlanEdit(client, memory, next)) return;
+    setMessage("");
+    setDraft(value);
+  }
+
+  function release(edit?: PlanEdit) {
+    if (edit) replacePlanEdit(client, edit);
+  }
 
   function visit(next: Page, notice = "") {
     changedPage.current = true;
@@ -89,7 +113,11 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
     setMessage(notice);
   }
   useLayoutEffect(() => {
-    if (!changedPage.current || !enabled) return;
+    if (!enabled) return;
+    // El diálogo devuelve el foco al origen salvo que se haya retirado por un cambio de acceso.
+    const lostOrigin = returning.current && document.activeElement === document.body;
+    returning.current = false;
+    if (!changedPage.current && !lostOrigin) return;
     changedPage.current = false;
     const title = page === "plan" ? document.querySelector<HTMLElement>("[data-view-title]") :
       root.current?.querySelector<HTMLElement>("h2");
@@ -130,17 +158,41 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
     return existing ?? editDay(manualPlan(firstPlan.manual, 0, null), blankDay(crypto.randomUUID(), "Día 1", null));
   }
 
-  function edit(value: PlanDraft, start = value, source = docs, retained?: DraftConflict) {
-    const next = normalizePlanSchedule(value, source?.current.data);
+  function openEditor(value: PlanDraft, start: PlanDraft, source: Documents, retained?: DraftConflict) {
+    const next = normalizePlanSchedule(value, source.current.data);
     setAttempt(retained);
     setDraft(next);
     setOrigin(start);
-    setEditingSaved(source && sameData(value, source.drafts.get(value.planId)?.data) ? value : undefined);
+    setEditingSaved(sameData(value, source.drafts.get(value.planId)?.data) ? value : undefined);
     setRec(undefined);
     setShorter(false);
     setFromEditor(true);
     setComparison(undefined);
-    visit("edit");
+    visit("edit", retained ? "Tu intento sigue en este dispositivo. Revisa los ajustes antes de guardarlo." : "");
+  }
+  function edit(value: PlanDraft, start = value, source = docs, retained?: DraftConflict) {
+    if (!source) return;
+    if (memory) {
+      if (sameData(memory.draft, value)) return resume(memory, source);
+      setOpening({ seen: memory, source,
+        valid: retained && (() => client.getSnapshot().pending.some(op => isPlanConflict(op) &&
+          op.opId === retained.opId && op.rev === retained.rev && op.resourceId === retained.resourceId)),
+        open: fresh => {
+          setDocs(fresh);
+          setInterview(fresh.interview.data ?? empty);
+          openEditor(value, start, fresh, retained);
+        } });
+      return;
+    }
+    openEditor(value, start, source, retained);
+  }
+  function resume(edit: PlanEdit, source: Documents) {
+    if (currentPlanEdit(client) !== edit) return;
+    const retained = edit.attempt && client.getSnapshot().pending.some(op => isPlanConflict(op) &&
+      op.opId === edit.attempt?.opId && op.rev === edit.attempt.rev) ? edit.attempt : undefined;
+    openEditor(edit.draft, edit.origin, source, retained);
+    select(edit.dayId);
+    setEditingSaved(edit.basis?.data ?? undefined);
   }
   function showRecommendation(source: Documents) {
     try {
@@ -213,6 +265,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
     if (!enabled) return;
     cancel();
     void run("read", async v => {
+      const seen = currentPlanEdit(client);
       const value = await loadDocuments(v).catch(error => {
         v.check();
         if (error instanceof AgendaProblem && error.failure?.reason === "stale") return loadDocuments(v);
@@ -220,12 +273,15 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
       });
       v.check();
       const session = value.interview.data ?? empty;
+      const pendingEdit = currentPlanEdit(client);
+      if (pendingEdit && pendingEdit === seen && (sameData(value.drafts.get(pendingEdit.draft.planId)?.data, pendingEdit.draft) ||
+        (value.current.data && sameData(asDraft(value.current.data), pendingEdit.draft)))) release(pendingEdit);
       setDocs(value);
       setProblem(undefined);
       setInterview(session);
       const restorePage = returnTo.current;
       returnTo.current = null;
-      if (!writable || restorePage === "plan" || pendingVersions.length || pendingDrafts.length || conflicts.length) {
+      if (!writable || pendingEdit || restorePage === "plan" || pendingVersions.length || pendingDrafts.length || conflicts.length) {
         const notice = resolution.current;
         resolution.current = "";
         return visit("plan", notice);
@@ -237,7 +293,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
       } else if (target === "plan-manual") {
         const previous = draft?.origin === "manual" && draft.baseVersion === (value.current.data?.plan.version ?? 0)
           && !value.current.data && sameData(value.drafts.get(draft.planId), docs?.drafts.get(draft.planId));
-        edit(previous ? draft : manual(value));
+        edit(previous ? draft : manual(value), undefined, value);
       } else if (target === "plan-revision" && value.current.data) {
         showReview(value);
       } else {
@@ -326,8 +382,8 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
       editAttempt={(selected, fresh) => {
         setDispute(undefined);
         setDocs(fresh);
+        visit("plan");
         edit(selected.local, selected.local, fresh, selected);
-        setMessage("Tu intento sigue en este dispositivo. Revisa los ajustes antes de guardarlo.");
       }}
       back={() => {
         setDispute(undefined);
@@ -341,6 +397,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
       }}/>
   </section>;
   if (!docs) return <section id={anchor} tabIndex={-1} className={s.surface}>
+    {problem && memory && <LossNotice/>}
     {pending}
     {problem ? <><p role="status">{problem.message}</p>
       <Action primary={problem instanceof AgendaProblem} waiting={busy === "read" && "Consultando…"}
@@ -360,7 +417,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
   });
   const uncommitted = draft && !sameData(source.drafts.get(draft.planId)?.data, draft) &&
     (!current || !sameData(draft, asDraft(current))) && draft.baseVersion === (current?.plan.version ?? 0);
-  const hasChanges = !!uncommitted || stored.length > 0;
+  const hasChanges = !!memory || !!uncommitted || stored.length > 0;
   const entries = agenda(source.current);
   const next = entries.find(row => !row.status);
   const issues = displayed ? planRestrictions(displayed, availability) : [];
@@ -379,7 +436,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
       setDocs(updated);
       setInterview(value);
       if (action === "manual") {
-        edit(draft?.origin === "manual" ? draft : manual(updated));
+        edit(draft?.origin === "manual" ? draft : manual(updated), undefined, updated);
       } else if (value.step === "done") {
         try {
           updated = await prepareProfile(v, updated, value);
@@ -402,6 +459,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
 
   function saveDraft(use: boolean, replace = false) {
     if (!displayed) return;
+    if (memory && !ownEdit) return edit(displayed);
     if (attempt) {
       setMessage("");
       setUpdate({ docs: source, draft: displayed });
@@ -409,6 +467,10 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
     }
     const existing = savedDraft(source, displayed.planId);
     if (blockedDraft) return setReplacing("blocked");
+    if (ownEdit && displayed.origin === "method" && !sameData(ownEdit.basis, source.drafts.get(displayed.planId))) {
+      setUpdate({ docs: source, draft: displayed });
+      return;
+    }
     if (!replace && existing && ![origin, editingSaved, displayed].some(row => sameData(existing, row)) &&
       (!current || !sameData(existing, asDraft(current)))) {
       setReplacing(use ? "use" : "save");
@@ -421,6 +483,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
     void run(use ? "use" : "save", async v => {
       const saved = await persist(v, source, shown);
       v.check();
+      release(ownEdit);
       setDocs(saved);
       setEditingSaved(shown);
       if (!use) {
@@ -434,7 +497,15 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
       setDraft(undefined);
       setRec(undefined);
       visit("plan", "Rutina aceptada.");
-    }, failure);
+    }, error => {
+      if ((error instanceof PendingConflict || error instanceof PendingDraft) &&
+        error.operation.kind === "PUT /plans/{planId}/draft" && error.operation.resourceId === shown.planId &&
+        client.getSnapshot().pending.some(op => op.opId === error.operation.opId && op.rev === error.operation.rev)) {
+        release(ownEdit);
+        if (error instanceof PendingDraft) return visit("plan");
+      }
+      failure(error);
+    });
   }
   function useWhole() {
     if (!comparison) return;
@@ -497,10 +568,11 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
 
   const activationFailed = state.guest && problem instanceof ActivationFailure;
   const notice = <>
+    {memory && (page === "plan" || ((page === "edit" || page === "preview") && ownEdit)) &&
+      <LossNotice behindSheet={!!update}/>}
     <p className={s.status} role="status">{message}</p>
     {problem && !activationFailed && <div className={s.alert}><p role="alert">{problem.message}
-      {(page === "question" || (displayed && !sameData(source.drafts.get(displayed.planId)?.data, displayed))) &&
-        " Si sales ahora, podrías perder los cambios sin guardar."}</p>
+      {page === "question" && " Si sales ahora, podrías perder los cambios sin guardar."}</p>
       <Action primary={problem instanceof AgendaProblem} onClick={() => setReload(n => n + 1)}>
         {problem instanceof AgendaProblem ? "Reintentar" : "Volver a leer"}</Action></div>}
   </>;
@@ -509,6 +581,14 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
       if (writing && (e.target as Element).closest("button")) { e.preventDefault(); e.stopPropagation(); }
     }}>
       {page !== "preview" && page !== "edit" && notice}
+      {opening && <PlanEditPrompt destination={opening} bindBack={bindBack} close={fresh => {
+        returning.current = true;
+        setOpening(undefined);
+        if (fresh) {
+          setDocs(fresh);
+          setInterview(fresh.interview.data ?? empty);
+        }
+      }}/>}
       {replacing && (blockedDraft || replacing === "blocked") ? <Sheet title="Revisa el guardado anterior" bindBack={bindBack}
         close={() => setReplacing(undefined)}>
         {!blockedDraft ? <p>El intento ha cambiado. Tu edición sigue aquí. Vuelve a revisar el borrador.</p> : <>
@@ -539,7 +619,9 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
         </div>)}
         {hasChanges && writable && <div className={s.panel}>
           <h2 tabIndex={-1}>Tienes cambios sin aplicar</h2>
-          {uncommitted && draft && <Action onClick={() => edit(draft, origin, source, attempt)}>Continuar edición</Action>}
+          {memory ? <Action onClick={() => resume(memory, source)}>Continuar edición</Action> :
+            uncommitted && draft && !blockedDraft && <Action onClick={() => edit(draft, origin, source, attempt)}>
+              Continuar edición</Action>}
           {stored.map(value => <Action key={value.planId} onClick={() => edit(value)}>
             {value.origin === "manual" ? "Abrir borrador manual" : "Abrir borrador recomendado"}</Action>)}
         </div>}
@@ -566,7 +648,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
           {writable && <Action onClick={() => edit(manual(source))}>Crear la mía</Action>}
         </>}
         {current && <BlockActions place="Plan" shown={outdated ? undefined : current} reviewing={setBlockOpen} timing={timing} bindBack={bindBack}
-          unsaved={!!uncommitted} done={(result, message) => {
+          unsaved={!!memory || !!uncommitted} done={(result, message) => {
             setDocs(result);
             setDraft(undefined);
             visit("plan", message);
@@ -591,7 +673,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
         <Action onClick={back}>Atrás</Action>
       </>}
       {page === "edit" && draft && <Editor draft={draft} dayId={dayId} select={select}
-        update={value => { setMessage(""); setDraft(value); }}
+        update={remember}
         answers={availability} advanced={advanced} timing={timing} setTiming={updateTiming}
         notice={notice} save={() => saveDraft(false)} preview={() => visit("preview")} back={back} bindBack={bindBack} saving={busy === "save"}/>}
       {page === "preview" && displayed && <Preview draft={displayed} detailed={detailed} notice={notice} action={choice => {
@@ -619,19 +701,21 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
         <Action onClick={() => edit(manual(source))}>Crear la mía</Action>
         <Action primary onClick={() => proceed(interview, "next")}>Reintentar</Action>
       </>}
-      {update && <DraftUpdate {...update} attempt={attempt} bindBack={bindBack} cancel={() => setUpdate(undefined)}
+      {update && <DraftUpdate {...update} unsaved={!!ownEdit} attempt={attempt} bindBack={bindBack} cancel={() => setUpdate(undefined)}
         reread={(fresh, latest) => {
           setUpdate({ docs: fresh, draft: update.draft });
           setAttempt(latest);
         }}
-        pending={error => {
+        pending={(error, protectedCopy) => {
           setAttempt(undefined);
+          if (protectedCopy) release(ownEdit);
           if (error instanceof PendingConflict) return failure(error);
           const waiting = client.getSnapshot().pending.some(op => op.kind === "PUT /plans/{planId}/draft" &&
             op.resourceId === update.draft.planId);
           visit("plan", waiting ? "" : error.message);
         }}
         saved={(fresh, value) => {
+          release(ownEdit);
           setDocs(fresh);
           setInterview(fresh.interview.data ?? empty);
           if (page === "review" && current) {
@@ -641,7 +725,7 @@ export function MethodPlan({ bindBack }: { bindBack?: BindBack }) {
             setDraft(value);
             visit("review", "Borrador actualizado. Vuelve a comparar los cambios.");
           } else {
-            edit(value, origin, fresh);
+            openEditor(value, origin ?? value, fresh);
             setMessage("Borrador actualizado. La rutina vigente sigue igual.");
           }
         }}/>}

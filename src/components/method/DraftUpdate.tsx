@@ -7,21 +7,23 @@ import { type DraftConflict, isPlanConflict, withCurrentProfile } from "./confli
 import { type Documents, DraftUpdateRequired, persist, readDraftInputs } from "./documents";
 import { budgetText, sameData } from "./model";
 import { Contents } from "./Preview";
-import { Action, type BindBack, changed, PendingConflict, Problem, Sheet, useTask } from "./ui";
+import { LossNotice } from "./PlanEditPrompt";
+import { Action, type BindBack, changed, PendingConflict, PendingDraft, Problem, Sheet, useTask } from "./ui";
 import s from "./Method.module.css";
 
 type Props = {
   draft: PlanDraft;
   docs: Documents;
   attempt?: DraftConflict;
+  unsaved: boolean;
   bindBack?: BindBack;
   cancel: () => void;
   saved: (docs: Documents, draft: PlanDraft) => void;
-  pending: (problem: Problem) => void;
+  pending: (problem: Problem, protectedCopy: boolean) => void;
   reread: (docs: Documents, attempt?: DraftConflict) => void;
 };
 
-export function DraftUpdate({ draft, docs, attempt, bindBack, cancel, saved, pending, reread }: Props) {
+export function DraftUpdate({ draft, docs, attempt, unsaved, bindBack, cancel, saved, pending, reread }: Props) {
   const { state, client } = useMethod();
   const { run, busy, cancel: stop } = useTask("Plan");
   const [notice, setNotice] = useState("");
@@ -68,7 +70,8 @@ export function DraftUpdate({ draft, docs, attempt, bindBack, cancel, saved, pen
             const op = outcome.operation;
             if (op.state === "conflict") throw new PendingConflict(op);
             if (op.state !== "confirmed") {
-              return pending(new Problem("Falta confirmar el nuevo borrador. Comprueba su estado en Plan."));
+              return pending(new Problem("Falta confirmar el nuevo borrador. Comprueba su estado en Plan."),
+                client.getSnapshot().pending.some(row => row.opId === op.opId && row.rev === op.rev));
             }
             const updated = await readDraftInputs(v, docs, next);
             v.check();
@@ -94,9 +97,11 @@ export function DraftUpdate({ draft, docs, attempt, bindBack, cancel, saved, pen
       }
       const live = client.getSnapshot().pending.find(row => row.kind === "PUT /plans/{planId}/draft" &&
         row.resourceId === draft.planId);
-      if (problem instanceof PendingConflict || live?.opId !== attempt?.opId) {
-        return pending(problem instanceof PendingConflict ? problem :
-          new Problem("Comprueba en Plan qué borrador se ha guardado antes de continuar."));
+      if (problem instanceof PendingConflict || problem instanceof PendingDraft) {
+        return pending(problem, problem.operation.opId === live?.opId && problem.operation.rev === live.rev);
+      }
+      if (live?.opId !== attempt?.opId) {
+        return pending(new Problem("Comprueba en Plan qué borrador se ha guardado antes de continuar."), false);
       }
       fail("No se ha podido confirmar el guardado. Conservas tu edición. Vuelve a consultar antes de elegir.");
     });
@@ -110,17 +115,21 @@ export function DraftUpdate({ draft, docs, attempt, bindBack, cancel, saved, pen
   }
 
   return <Sheet title="Actualizar el borrador" bindBack={bindBack} close={close}>
-    <p>Se conservan los ejercicios, el orden y tus valores. Solo se guardará el borrador. Tu rutina seguirá igual.</p>
+    {draft.profileRev !== null && draft.profileRev < docs.profile.rev && <p>Tu borrador usa ajustes anteriores</p>}
+    {unsaved && <LossNotice/>}
+    <p>Se conservarán los ejercicios, el orden y tus valores. Solo se guardará el borrador. Tu rutina seguirá igual.</p>
     {profile && available ? <div className={s.group}>
       <strong>Ajustes actuales · Perfil {docs.profile.rev}</strong>
       <p>{profile.level === "advanced" ? "Avanzado" : "Principiante"} · Vista {profile.detail === "detailed" ? "detallada" : "sencilla"}</p>
       <p>{budgetText(profile.timeBudget)}</p>
       <p>Material · {profile.equipment?.map(id => EQUIPMENT_LABELS[id]).join(", ") || "Sin indicar"}</p>
     </div> : <p>No se pudo verificar tu perfil actual.</p>}
-    {other && <details><summary>Borrador de la cuenta · Revisión {remote.rev}</summary>
-      <Contents plan={other}/></details>}
-    <details><summary>Tu edición · Perfil {draft.profileRev}</summary><Contents plan={draft}/></details>
-    {other && <p>Guardar sustituye el borrador de la cuenta por tu edición completa.</p>}
+    {remote.data && <details><summary>Borrador de tu cuenta · Revisión {remote.rev}
+      {remote.data.profileRev != null && " · Perfil " + remote.data.profileRev}</summary>
+      <Contents plan={remote.data}/></details>}
+    {(other || !remote.data) && <details><summary>{unsaved || attempt ? "Tu edición" : "Borrador en revisión"} · Perfil {draft.profileRev}</summary>
+      <Contents plan={draft}/></details>}
+    {other && <p>Guardar sustituirá el borrador de tu cuenta por los valores que estás revisando.</p>}
     {attempt && <p>Tu intento se sustituirá por un nuevo guardado.</p>}
     {(error || notice) && <p ref={result} tabIndex={-1} role={error ? "alert" : "status"}
       className={error ? s.alert : s.status}>{error || notice}</p>}
