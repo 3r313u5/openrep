@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Dumbbell } from "lucide-react";
 
 import {
@@ -66,6 +66,17 @@ export function QuickSession({ disabled, onApply, scope, access, onPending }: Qu
   const revision = useRef(state.revision);
   const pending = useRef(hasPendingQuick(scope));
   const queue = useRef(Promise.resolve());
+  const title = useRef<HTMLHeadingElement>(null);
+  const recoveryFocus = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return () => {
+      if (document.activeElement !== button) return;
+      queueMicrotask(() => {
+        if (!button.isConnected && isCurrent(access) && document.activeElement === document.body &&
+            !document.querySelector("dialog[open]")) title.current?.focus();
+      });
+    };
+  }, [access]);
   const preset = SESSION_PRESETS.find(item => item.id === state.draft?.presetId) ?? first;
   const plan = state.draft?.plan ?? preset.plan;
 
@@ -135,7 +146,7 @@ export function QuickSession({ disabled, onApply, scope, access, onPending }: Qu
   return (
     <section aria-labelledby="session-title" className="panel p-4 sm:p-6">
       <p className="label">Sesión rápida</p>
-      <h2 id="session-title" className="mt-1 text-xl font-semibold">
+      <h2 ref={title} id="session-title" tabIndex={-1} className="mt-1 text-xl font-semibold">
         Registra un entrenamiento
       </h2>
 
@@ -153,7 +164,9 @@ export function QuickSession({ disabled, onApply, scope, access, onPending }: Qu
       {state.legacy && !state.error && (
         <div className="notice mt-3 space-y-2 p-3">
           <p>Hay un borrador anterior en este navegador</p>
-          <button type="button" className="btn" onClick={() => save(state.legacy, true)}>Recuperar borrador</button>
+          <button ref={recoveryFocus} type="button" className="btn" onClick={() => save(state.legacy, true)}>
+            Recuperar borrador
+          </button>
         </div>
       )}
       {state.draft && !state.error && (
