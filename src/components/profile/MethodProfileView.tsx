@@ -47,7 +47,7 @@ function Settings({settings, bindBack, profile, close}: Props & {
       <section className={css.stack}>
         <Title>Ajustes</Title>
         <button type="button" onClick={close}>Volver al perfil</button>
-        <ProfileSettings {...profile} data={read}/>
+        <ProfileSettings {...profile} data={read} bindBack={bindBack}/>
         {data && (data.timeBudget || !!data.equipment?.length) && <div className={css.panel}>
             {data.timeBudget && <p>{data.timeBudget.declaredMinutes} min disponibles
               {data.timeBudget.changingRoomMinutes !== null && " · " + data.timeBudget.changingRoomMinutes + " min de vestuario"}</p>}

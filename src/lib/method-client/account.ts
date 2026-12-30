@@ -1,38 +1,24 @@
 import type { AnyOperationEnvelope, OperationReceipt, SessionPointer, SessionRead } from "../method/contracts.ts";
 import { validateSessionRead } from "../method/validation.ts";
 import { checkPrevious, freeze, reopenSession, reserve, separate } from "./active.ts";
+import { conflictActions, verifyPending } from "./conflicts.ts";
 import { award } from "./guest.ts";
+import { match, type Held } from "./pending.ts";
 import { floor, observeSession } from "./observed.ts";
 import { createReader } from "./reader.ts";
 import { requireCalendar } from "./schedule.ts";
-import { attempt, ClientError, ensure, transaction, type RowsForOwner, type SavedOperation } from "./storage.ts";
+import { attempt, ClientError, ensure, transaction, type RowsForOwner } from "./storage.ts";
 import {
   HttpFailure, lookup, makeEnvelope, receipt, resourceKey, ROOT, segment, transport, verifyEnvelope,
   type Intent,
 } from "./transport.ts";
 import type {
-  Access, ActiveSession, Close, Failure, MethodRecords, Operation, OperationKey, PendingActions, Task,
+  Access, ActiveSession, Close, Failure, MethodRecords, Operation, PendingActions, Task,
 } from "./types.ts";
-
-type Held = SavedOperation & { envelope: AnyOperationEnvelope };
 
 function waiting(e: AnyOperationEnvelope): Held {
   return { envelope: e, view: { opId: e.command.opId, rev: 1, kind: e.kind, resourceId: e.resourceId,
     state: "queued", canRetry: false, ...(e.kind === "POST /closures" ? { frozen: e.command.data } : {}) } };
-}
-
-async function match(rows: RowsForOwner, key: OperationKey, expected?: AnyOperationEnvelope): Promise<Held> {
-  const item = await rows.get("operation", key.opId);
-  ensure(item?.envelope && item.view.rev === key.rev && item.envelope.command.opId === key.opId &&
-    item.view.opId === key.opId && item.view.kind === item.envelope.kind &&
-    item.view.resourceId === item.envelope.resourceId, "stale");
-  const saved = item.envelope;
-  if (expected) ensure(saved.owner === expected.owner && saved.accessGeneration === expected.accessGeneration &&
-    saved.contractVersion === expected.contractVersion && saved.fingerprint === expected.fingerprint &&
-    saved.kind === expected.kind && saved.resourceId === expected.resourceId && saved.verb === expected.verb &&
-    saved.path === expected.path && saved.body === expected.body && JSON.stringify(saved.command) === saved.body &&
-    (saved.kind !== "POST /closures" || JSON.stringify(item.view.frozen) === JSON.stringify(saved.command.data)), "stale");
-  return { ...item, envelope: saved };
 }
 
 async function checkBase(rows: RowsForOwner, e: AnyOperationEnvelope) {
@@ -103,8 +89,8 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
   const tickets = new Map<string, { rev: number; scope: string }>();
   const sending = new Set<string>();
   const write = <T>(work: (r: RowsForOwner) => Promise<T>) => transaction(access, "readwrite", work);
-  const fence = (item: Held) => async (phase: "write" | "verify" = "verify") => {
-    return transaction(access, "readonly", async rows => {
+  const fence = (item: Held, visit = access) => async (phase: "write" | "verify" = "verify") => {
+    return transaction(visit, "readonly", async rows => {
       const current = await match(rows, item.view, item.envelope);
       ensure(current.envelope.owner === access.owner, "stale");
       // Otra pestaña puede haber observado ya el efecto. La base solo condiciona el envío.
@@ -125,19 +111,32 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
     if (!access.current() || failure.reason === "stale") throw new ClientError("stale");
     const { reason, code } = failure;
     const rejected = initial && !item.repeated && (reason === "invalid" || reason === "limit");
-    const conflict = reason === "conflict" && code !== "cursor_stale";
+    // Un fallo al consultar el recibo no acredita el rechazo de la escritura.
+    const conflict = reason === "conflict" && (initial || code === "operation_conflict") && code !== "cursor_stale";
     return write(async rows => {
       const current = await match(rows, item.view, item.envelope);
       const state = current.receipt ? "acknowledged" : conflict ? "conflict" : rejected ? "rejected" : "uncertain";
       if (state === "conflict" && current.view.frozen?.start.occurrenceId) await rows.invalidateAgenda();
       if (rejected) await rows.remove("inflight", resourceKey(current.envelope));
+      if (state === "conflict" && error instanceof HttpFailure && error.conflict) {
+        current.conflict = error.conflict;
+        const { envelope } = current;
+        if (initial && error.status === 409 && code === "operation_conflict" && !item.repeated &&
+            !current.repeated && current.view.state === "queued" && envelope.owner === access.owner &&
+            envelope.accessGeneration === access.generation && envelope.command.dedupScope === port.scope() &&
+            await rows.get("inflight", resourceKey(envelope)) === envelope.command.opId) {
+          current.conflict = { firstCollision: envelope.fingerprint };
+        }
+      }
       return (await store(rows, current, { state, failure })).view;
     });
   }
 
-  async function acknowledge(item: Held, ack: OperationReceipt, current?: SessionPointer | null) {
-    const saved = await write(async rows => {
+  async function acknowledge(item: Held, ack: OperationReceipt, current?: SessionPointer | null, guard = access) {
+    const saved = await transaction(guard, "readwrite", async rows => {
+      if (item.view.state === "conflict") await verifyPending(rows, item.view, item);
       const pending = await match(rows, item.view, item.envelope);
+      ensure(!pending.receipt && await rows.get("inflight", resourceKey(item.envelope)) === item.view.opId, "stale");
       const key = resourceKey(pending.envelope);
       if (pending.envelope.kind === "POST /plans/{planId}/versions" ||
           pending.envelope.kind === "POST /plans/{planId}/decisions" ||
@@ -158,11 +157,11 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
     return saved;
   }
 
-  async function reconcile(item: Held): Promise<Operation> {
+  async function reconcile(item: Held, visit = access): Promise<Operation> {
     const { envelope: e, view } = item;
     ensure(item.receipt, "blocked");
     const { appliedRev } = receipt(item.receipt, e);
-    const guard = fence(item);
+    const guard = Object.assign(fence(item, visit), { current: visit.current });
     async function acknowledged(rows: RowsForOwner) {
       const saved = await match(rows, view, e);
       ensure(saved.view.state === "acknowledged" && receipt(saved.receipt, e).appliedRev === appliedRev &&
@@ -193,7 +192,7 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
         invited = habit.rirInvitationOpId === view.opId;
         if (invited) await reader.profile(guard);
       }
-      const result = await write(async rows => {
+      const result = await transaction(visit, "readwrite", async rows => {
         const pending = await acknowledged(rows);
         const key = resourceKey(e);
         const minimum = await rows.get("floor", key);
@@ -223,6 +222,7 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
       if (result.inviteRir) grant(result.opId);
       return result;
     } catch (error) {
+      ensure(visit.current(), "stale");
       // Una lectura inferior al mínimo es recuperable únicamente volviendo a leer.
       if (error instanceof ClientError && error.failure.reason === "stale" && access.current()) {
         await fence(item)();
@@ -275,6 +275,7 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
       if (reviewed) {
         await checkPrevious(rows, access);
         item.original = await separate(rows, reviewed, e.command.opId);
+        rows.copy = true;
       }
       else ensure(!await rows.get("operation", e.command.opId), "conflict", "operation_conflict");
       if (onReserve) await onReserve(rows, item);
@@ -294,6 +295,10 @@ export function account(access: Access, changed: () => Promise<void>, grant: (op
   }
 
   const operations: PendingActions = {
+    ...conflictActions(access, port, reader, changed, async (item, proof, guard) => {
+      await reconcile(await acknowledge(item, proof.receipt, proof.current, guard), guard);
+      await changed();
+    }),
     check: key => run(async () => {
       ensure(port.readable(), "blocked");
       const item = await write(async rows => {

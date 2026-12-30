@@ -1,7 +1,7 @@
 import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMethod } from "@/components/navigation/MethodContext";
 import { Silhouette } from "@/components/BodyMap";
-import { MIRROR, VIEW_BOX, ZONES } from "@/components/body-map-paths";
+import { MIRROR, VIEW_BOX, ZONES, type ZoneShape } from "@/components/body-map-paths";
 import { INTENSITY_LEVELS, MUSCLES, weekFromInput, type MuscleId } from "@/lib/training-model";
 import { exerciseById } from "@/lib/training-exercises";
 import { plannedMap, trainingWindows, volumeDisplay, type MuscleMap } from "@/lib/method/metrics";
@@ -14,6 +14,13 @@ import css from "./profile.module.css";
 const muscles = MUSCLES.map(m => m.id === "pectoral" ? {...m, label:"Pecho"} : m);
 const reservationLabels = {active:"En curso", pending:"Por confirmar", conflict:"Conflicto"};
 const statusLabels = {available:"Disponible", completed:"Cita cerrada", voided:"Anulada", incomplete:"Registro incompleto"};
+
+function Outline({zone}: {zone: ZoneShape}) {
+  return <>
+    <path d={zone.d}/>
+    {zone.mirror && <path d={zone.d} transform={MIRROR}/>}
+  </>;
+}
 
 function shift(date: string, days: number) {
   const d = new Date(date + "T12:00:00Z");
@@ -190,14 +197,23 @@ export function Volume({data, bindBack, empty, detailed, recover}: Back & {
               </pattern>
             </defs>}
             <Silhouette className={css.shape}/>
+            {/* El borde exterior va detrás de todos los rellenos para respetar las zonas pequeñas. */}
+            {ZONES[view].map(zone => <g key={zone.id} className={css.halo} data-level={tone(zone.id)}
+              data-active={!!map && zone.id === selected}>
+              <Outline zone={zone}/>
+            </g>)}
             {ZONES[view].map(zone => {
               return <g key={zone.id} className={css.zone} data-selected={!!map && zone.id === selected}
                 {...paint(tone(zone.id))} onClick={() => {if (map) pick(zone.id);}}>
                 {map && <title>{label(zone.id)}</title>}
-                <path d={zone.d}/>
-                {zone.mirror && <path d={zone.d} transform={MIRROR}/>}
+                <Outline zone={zone}/>
               </g>;
             })}
+            {map && ZONES[view].map(zone => zone.id === selected &&
+              <g key={zone.id} className={css.selection} data-level={currentTone}>
+                <Outline zone={zone}/>
+                <g><Outline zone={zone}/></g>
+              </g>)}
           </svg>
           <figcaption>{view === "front" ? "Frente" : "Espalda"}</figcaption>
         </figure>)}

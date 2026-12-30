@@ -1,31 +1,11 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useMethod } from "@/components/navigation/MethodContext";
-import { dateLabel } from "@/components/profile/readings";
 import type { Operation } from "@/lib/method-client/types";
-import type { SessionClosure } from "@/lib/method/contracts";
 import { workPositions } from "@/lib/method/history";
-import { approximations, closureDestination, exerciseName, mayRetry, pendingClosure, positionLabel,
-  recordedText, series, type Back } from "./method-session";
+import { closureDestination, mayRetry, pendingClosure, series, type Back } from "./method-session";
 import { useVisit } from "./use-method-draft";
 import { useBack } from "./MethodFields";
-
-function Version({ title, data }: { title: string; data?: SessionClosure }) {
-  const done = data?.positions.filter(p => p.done) ?? [];
-  const work = data ? workPositions(data).length : 0;
-  const warmups = done.length - work;
-  return (
-    <section className="ms-stack">
-      <h3>{title}</h3>
-      {data ? <>
-        <time dateTime={data.start.habitDate}>{dateLabel(data.start.habitDate)}</time>
-        {warmups > 0 && <p>{series(work)} de trabajo · {approximations(warmups)}</p>}
-        {done.map(p =>
-          <p key={p.positionId}>{exerciseName(p)} · {positionLabel(data, p)} · {recordedText(p)}</p>)}
-        {!done.length && <p>Sin series de trabajo</p>}
-      </> : <p>No se puede consultar esta versión ahora.</p>}
-    </section>
-  );
-}
+import { closureTime, ClosureFacts, ImportedClosure, MethodConflict } from "./MethodConflict";
 
 function rejection(op: Operation) {
   switch (op.failure?.code) {
@@ -41,30 +21,35 @@ function rejection(op: Operation) {
 export function MethodPending({ opId, onSummary, bindBack }: {
   opId: string; onSummary: (id: string) => void; bindBack?: Back;
 }) {
-  const { client, state, go } = useMethod();
+  const { client, state, go, target } = useMethod();
   const pending = pendingClosure(state, opId);
   const [opened] = useState(() => ({ client, sessionId: pending?.resourceId }));
   const op = opened.client === client && pending?.resourceId === opened.sessionId ? pending : undefined;
+  const imported = op?.state === "conflict" && op.imported;
   const title = useRef<HTMLHeadingElement>(null);
-  const [comparing, setComparing] = useState(false);
+  const [comparing, setComparing] = useState(target === "comparar-cierre" && op?.state === "conflict");
   const [failure, setFailure] = useState<{ rev: number; text: string } | null>(null);
   const [busy, setBusy] = useState("");
   const lock = useRef(false);
   const leaving = useRef(false);
   const visit = useVisit(client);
-  const compare = comparing && op?.state === "conflict";
   const home = useCallback(() => {
     if (leaving.current || !client.current()) return;
     leaving.current = true;
     go("Hoy");
   }, [client, go]);
-  useBack(bindBack, () => setComparing(false), compare);
-  useLayoutEffect(() => { title.current?.focus(); }, [compare]);
+  useBack(bindBack, () => setComparing(false), comparing && target !== "comparar-cierre");
+  useLayoutEffect(() => { title.current?.focus(); }, [comparing, imported]);
   // La consulta propia puede publicar el resumen antes de resolver. Con otro activo solo se vuelve a Hoy.
   useLayoutEffect(() => {
-    if (!op && (!busy || (state.active && state.active.draft.start.sessionId !== opened.sessionId))) home();
-  }, [op, busy, home, state.active, opened.sessionId]);
+    if (!comparing && !op && (!busy || (state.active && state.active.draft.start.sessionId !== opened.sessionId))) home();
+  }, [comparing, op, busy, home, state.active, opened.sessionId]);
 
+  if (imported) return <ImportedClosure />;
+  // La transacción puede retirar la operación antes de devolver el resultado a la vista.
+  if (comparing && opened.sessionId && opened.client === client) {
+    return <MethodConflict opId={opId} sessionId={opened.sessionId} bindBack={bindBack} />;
+  }
   if (!op?.frozen) return null;
 
   const retry = mayRetry(state, op);
@@ -80,17 +65,14 @@ export function MethodPending({ opId, onSummary, bindBack }: {
   const action = rejected ? "Volver a editar" : conflict ? "Comparar versiones" :
     retry ? "Reintentar envío" : "Comprobar ahora";
   const origin = op.frozen.start.origin.kind === "free" ? "Sesión libre" : "Sesión con rutina";
-  const account = op.current?.state === "completed" && op.current.sessionId === op.resourceId &&
-    op.current.data.closure.start.sessionId === op.resourceId ? op.current.data.closure : undefined;
-
-  async function act(displayed: Operation, reopen = false) {
+  async function act(displayed: Operation) {
     const snapshot = client.getSnapshot();
     const current = pendingClosure(snapshot, opId);
     if (!client.current() || leaving.current || lock.current || !current ||
       current.rev !== displayed.rev || current.state !== displayed.state || current.resourceId !== displayed.resourceId) return;
-    if (conflict && !reopen) return setComparing(true);
+    if (conflict) return setComparing(true);
     const api = client.operations;
-    const editing = reopen || rejected;
+    const editing = rejected;
     if (!api || (editing && (snapshot.active || !snapshot.writable)) || (retry && !mayRetry(snapshot, current))) {
       setFailure({ rev: current.rev, text: "Esta acción no está disponible ahora. Tus series siguen aquí" });
       return;
@@ -142,23 +124,19 @@ export function MethodPending({ opId, onSummary, bindBack }: {
   return (
     <section className="ms-stack">
       <h2 ref={title} tabIndex={-1} aria-describedby="ms-pending-text">
-        {compare ? "Comparar versiones" : rejected ? "Cierre rechazado" :
+        {rejected ? "Cierre rechazado" :
           conflict ? "Conflicto de sesión" : "Cierre por confirmar"}
       </h2>
       <p role="status" id="ms-pending-text">{message}
         {failure?.rev === op.rev && (rejected || conflict) && <span> {failure.text}</span>}
       </p>
-      <Version title="En este dispositivo" data={op.frozen} />
-      {compare && <Version title="En tu cuenta" data={account} />}
+      <section className="ms-stack">
+        <h3>En este dispositivo</h3>
+        <ClosureFacts data={op.frozen} />
+      </section>
       <button type="button" data-navigate onClick={home}>Volver a Hoy</button>
-      {compare ? <>
-        <button type="button" onClick={() => setComparing(false)}>Volver</button>
-        {canEdit &&
-          <button type="button" data-intent="reopen" aria-disabled={!!busy} onClick={() => act(op, true)}>
-            {busy || "Volver a editar la copia local"}
-          </button>}
-      </> : (!rejected || canEdit) && <button type="button" className="ms-primary" data-intent={action} aria-disabled={!!busy}
-        aria-label={`${busy || action} · ${origin} del ${dateLabel(op.frozen.start.habitDate)}`}
+      {(!rejected || canEdit) && <button type="button" className="ms-primary" data-intent={action} aria-disabled={!!busy}
+        aria-label={`${busy || action} · ${origin} del ${closureTime(op.frozen.start)}`}
         onClick={() => act(op)}>{busy || action}</button>}
     </section>
   );

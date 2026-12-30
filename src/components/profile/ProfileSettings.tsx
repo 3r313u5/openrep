@@ -1,28 +1,44 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { useMethod } from "@/components/navigation/MethodContext";
 import type { DetailLevel, MethodLevel, MethodProfile, ResourceRead } from "@/lib/method/contracts";
-import { Reading, useAction } from "./controls";
+import { Reading, useAction, type Back } from "./controls";
+import { ConflictReview } from "./ConflictReview";
 import { confirmed } from "./readings";
 import css from "./profile.module.css";
 
 type Choice = {rev: number; level?: MethodLevel; detail?: DetailLevel; submitted?: boolean};
-type Props = {data?: ResourceRead<MethodProfile>; failed: boolean; retry: () => void};
+type Props = Back & {data?: ResourceRead<MethodProfile>; failed: boolean; retry: () => void};
+type Fields = Partial<Pick<MethodProfile, "level" | "detail">>;
+
+function description(profile: MethodProfile) {
+  return (profile.level === "advanced" ? "Avanzado" : "Principiante") +
+    " · " + (profile.detail === "detailed" ? "Detallada" : "Sencilla");
+}
 
 const notSaved = "No se han podido guardar los ajustes. Puedes intentarlo otra vez";
 const uncertain = "Falta comprobar el guardado de los ajustes.";
+
+function visibleBottom() {
+  const bar = document.querySelector(".primary-nav");
+  return bar && getComputedStyle(bar).position === "fixed" ? bar.getBoundingClientRect().top : window.innerHeight;
+}
 
 // Solo la barra fija resta espacio a la ventana. Incluir el contorno de teclado.
 function bottomOverflow(node: Element) {
   const box = node.getBoundingClientRect();
   const style = getComputedStyle(node);
   const ring = Math.max(0, parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth));
-  const bar = document.querySelector(".primary-nav");
-  const limit = bar && getComputedStyle(bar).position === "fixed" ? bar.getBoundingClientRect().top : window.innerHeight;
   if (!box.height || box.top < ring || box.left < ring || box.right + ring > window.innerWidth) return null;
-  return Math.max(0, Math.ceil(box.bottom + ring - limit));
+  // Al recuperar Entrenamiento tras tocar Practicar el RIR, la casilla,
+  // la etiqueta y el resultado de ese gesto deben quedar juntos sobre la barra.
+  const label = node.matches('input[type="checkbox"]') ? node.closest("label") : null;
+  const status = label?.nextElementSibling;
+  const bottom = label && status?.matches('[role="status"]') && status.textContent
+    ? Math.max(box.bottom + ring, status.getBoundingClientRect().bottom) : box.bottom + ring;
+  return Math.max(0, Math.ceil(bottom - visibleBottom()));
 }
 
-export function ProfileSettings({data: read, failed, retry}: Props) {
+export function ProfileSettings({data: read, failed, retry, bindBack}: Props) {
   const {client, state} = useMethod();
   const action = useAction();
   const help = useId();
@@ -63,7 +79,15 @@ export function ProfileSettings({data: read, failed, retry}: Props) {
     };
   }, []);
   const submitButton = useRef<HTMLButtonElement>(null);
+  const transfer = useRef(false);
+  const capture = useCallback((button: HTMLButtonElement | null) => {
+    submitButton.current = button;
+    if (button) return () => {transfer.current = document.activeElement === button;};
+  }, []);
+  const focus = useRef<"level" | "detail" | "title" | null>(null);
   const [draft, setDraft] = useState<Choice>();
+  const [attempt, remember] = useState<{id: string; fields: Fields}>();
+  const [notice, setNotice] = useState("");
   const [unverified, setUnverified] = useState(false);
   const saved = read?.data;
   const level = draft?.level ?? saved?.level;
@@ -72,6 +96,7 @@ export function ProfileSettings({data: read, failed, retry}: Props) {
     saved?.level === draft.level && saved?.detail === draft.detail;
   const changed = draft && read && draft.rev !== read.rev && !verified;
   const pending = state.pending.find(op => op.kind === "PUT /profile" && op.state !== "rejected");
+  const dispute = pending?.state === "conflict" ? pending : undefined;
   const checkable = pending ? pending.state === "uncertain" || pending.state === "acknowledged" : unverified;
   const blocked = !read || action.busy || !state.writable || !!pending || !!changed || unverified;
   const dirty = level !== saved?.level || detail !== saved?.detail;
@@ -84,8 +109,7 @@ export function ProfileSettings({data: read, failed, retry}: Props) {
   const message = pending?.state === "queued" ? "Guardando ajustes…" : checkable ? uncertain :
     failed ? "No se han podido consultar tus ajustes." : !read ? "Consultando tus ajustes" :
     changed ? conflict :
-    pending?.state === "conflict" ? "Hay un cambio en conflicto. Se muestran los ajustes vigentes." :
-    action.error || (verified ? "Ajustes guardados" :
+    action.error || notice || (verified ? "Ajustes guardados" :
       !state.writable ? "Perfil de solo lectura" : "");
 
   useLayoutEffect(() => {
@@ -102,13 +126,24 @@ export function ProfileSettings({data: read, failed, retry}: Props) {
       }
     }
     const button = submitButton.current;
-    if (message && button && document.activeElement === button && client.current())
+    if (focus.current && (read || failed) && client.current()) {
+      const field = title.current?.closest("section")?.querySelector<HTMLSelectElement>(`select[name="${focus.current}"]`);
+      (field && !field.disabled ? field : title.current)?.focus();
+      focus.current = null;
+    } else if (transfer.current && document.activeElement === document.body && client.current()) button?.focus();
+    transfer.current = false;
+    if ((message || dispute) && button && document.activeElement === button && client.current()) {
       button.scrollIntoView({block:"nearest", behavior:"instant"});
-  }, [message, client, read]);
+      const top = button.previousElementSibling?.getBoundingClientRect().top;
+      if (top !== undefined && top < 0 && button.getBoundingClientRect().bottom - top + 12 < visibleBottom())
+        window.scrollBy({top:Math.floor(top) - 6, behavior:"instant"});
+    }
+  }, [message, client, read, failed, dispute]);
 
   function choose(choice: Partial<Pick<Choice, "level" | "detail">>) {
     if (!read || blocked) return;
     action.setError("");
+    setNotice("");
     setDraft({rev:read.rev, level, detail, ...choice});
   }
 
@@ -154,6 +189,7 @@ export function ProfileSettings({data: read, failed, retry}: Props) {
     }
     if (blocked || !dirty || !level || !detail) return;
     const {rev} = read;
+    setNotice("");
     void action.run(async valid => {
       // La selección pertenece a la revisión mostrada, incluso tras volver de otra pestaña.
       const current = await records.profile();
@@ -172,6 +208,10 @@ export function ProfileSettings({data: read, failed, retry}: Props) {
       // Un fallo de almacenamiento también puede ocurrir después del envío.
       const result = await records.saveProfile(next, rev);
       if (!valid() || (!result.ok && result.reason === "stale")) return;
+      // Solo conocemos el cambio de esta orden si vimos su base y la emitimos aquí.
+      if (result.ok) remember({id:result.value.opId, fields:{
+        ...(level !== saved?.level && {level}), ...(detail !== saved?.detail && {detail}),
+      }});
       if (result.ok ? result.value.state === "conflict" : result.reason === "conflict") {
         action.setError(conflict);
         retry();
@@ -197,7 +237,7 @@ export function ProfileSettings({data: read, failed, retry}: Props) {
   return <section className={css.panel + " " + css.training}>
     {heading}
     <label>Nivel
-      <select value={level ?? ""} disabled={blocked} required={first} aria-describedby={describe(levelInfo)}
+      <select name="level" value={level ?? ""} disabled={blocked} required={first} aria-describedby={describe(levelInfo)}
         onChange={event => choose({level:event.target.value as MethodLevel})}>
         {!level && <option value="" disabled>Elige tu nivel</option>}
         <option value="beginner">Principiante</option>
@@ -208,7 +248,7 @@ export function ProfileSettings({data: read, failed, retry}: Props) {
     <p id={levelInfo} className={css.muted}>En avanzado puedes indicar las repeticiones en reserva (RIR) al registrar una serie.
       Cambiar de nivel conserva tu rutina y la sesión iniciada.</p>
     <label>Detalle
-      <select value={detail ?? ""} disabled={blocked} required={first} aria-describedby={describe(detailInfo)}
+      <select name="detail" value={detail ?? ""} disabled={blocked} required={first} aria-describedby={describe(detailInfo)}
         onChange={event => choose({detail:event.target.value as DetailLevel})}>
         {!detail && <option value="" disabled>Elige la vista</option>}
         <option value="simple">Sencilla</option>
@@ -221,15 +261,39 @@ export function ProfileSettings({data: read, failed, retry}: Props) {
       {needLevel ? "Falta elegir el nivel." : needDetail ? "Falta elegir el detalle." :
         "La primera vez, elige nivel y detalle. Después podrás cambiarlos por separado."}
     </p>}
-    <p role="status" className={failed || changed || action.error || pending?.state === "conflict" ? css.error :
+    <ConflictReview operation={dispute} bindBack={bindBack} trigger={capture}
+      message={dispute?.failure?.code === "revision_conflict" ? "Tus ajustes tienen otra versión en la cuenta." :
+        "Hay un conflicto con el guardado de tus ajustes."} versions={c => {
+        if (c.kind !== "PUT /profile") return;
+        const saved = c.current.data;
+        return {
+          account:<p>{saved ? description(saved) : "Sin ajustes guardados"}</p>,
+          local:<p>{description(c.local)}</p>,
+          review:attempt?.id === c.opId ? "Se abrirán los ajustes actuales con los campos que cambiaste." :
+            "Elige de nuevo qué cambiar sobre los ajustes actuales.",
+        };
+      }} resolved={(c, edit) => {
+        if (c.kind !== "PUT /profile") return;
+        const fields = edit && attempt && c.opId === attempt.id ? attempt.fields : undefined;
+        setDraft({rev:c.current.rev, level:c.current.data?.level, detail:c.current.data?.detail, ...fields});
+        setUnverified(false);
+        action.setError("");
+        remember(undefined);
+        setNotice(edit ? "Revisa los ajustes antes de guardar." : "Se han conservado los ajustes de tu cuenta.");
+        focus.current = edit ? fields?.detail && !fields.level ? "detail" : "level" : "title";
+        retry();
+      }}/>
+    {!dispute && <>
+    <p role="status" className={failed || changed || action.error ? css.error :
       pending || unverified ? css.muted : css.status}>
       {message}
     </p>
-    <button type="button" ref={submitButton} onClick={failed ? retry : submit}
+    <button type="button" ref={capture} onClick={failed ? retry : submit}
       aria-describedby={first ? help : undefined}
       aria-disabled={action.busy || (!failed && !checkable && !changed && (blocked || !level || !detail || !dirty))}>
       {action.busy ? "Comprobando…" : failed ? "Volver a leer" : checkable ? "Comprobar ahora" :
         changed ? "Ver ajustes actuales" : "Guardar ajustes"}
     </button>
+    </>}
   </section>;
 }

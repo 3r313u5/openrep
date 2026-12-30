@@ -69,6 +69,12 @@ export class Problem extends Error {
 
 export class PendingVersion extends Problem {}
 
+export class PendingConflict extends Problem {
+  constructor(readonly operation: Operation) {
+    super("La cuenta ha cambiado. El intento sigue en este dispositivo.", operation.failure);
+  }
+}
+
 export class AgendaProblem extends Problem {
   constructor(failure?: Failure) { super("No se ha podido cargar tu agenda", failure); }
 }
@@ -84,6 +90,7 @@ export type Visit = {
   read: <T>(task: Task<T>) => Promise<T>;
   save: (task: () => Task<Operation>) => Promise<void>;
   check: (write?: boolean) => void;
+  current: () => boolean;
 };
 
 // La visita caduca aun si se vuelve a la misma vista con el mismo titular.
@@ -108,10 +115,13 @@ export function useTask(view: "Plan" | "Hoy") {
     const seq = ++turn.current;
     lock.current = seq;
     setBusy(label);
-    function check(write = false) {
+    function current() {
       const now = client.getSnapshot();
-      if (seq !== turn.current || !client.current() || !now.readable || now.status !== "ready") throw stale;
-      if (write && !now.writable) throw new Problem("Ahora solo puedes consultar. Tus cambios siguen aquí.");
+      return seq === turn.current && client.current() && now.readable && now.status === "ready";
+    }
+    function check(write = false) {
+      if (!current()) throw stale;
+      if (write && !client.getSnapshot().writable) throw new Problem("Ahora solo puedes consultar. Tus cambios siguen aquí.");
     }
     async function read<T>(task: Task<T>) {
       const result = await task;
@@ -137,6 +147,7 @@ export function useTask(view: "Plan" | "Hoy") {
     async function save(task: () => Task<Operation>) {
       check(true);
       const op = await read(task());
+      if (op.state === "conflict") throw new PendingConflict(op);
       if (op.kind === "POST /plans/{planId}/versions" &&
         (op.state === "acknowledged" || op.state === "uncertain" || op.state === "queued")) {
         throw new PendingVersion("Comprueba el estado de la versión en Plan.");
@@ -147,7 +158,7 @@ export function useTask(view: "Plan" | "Hoy") {
     }
     try {
       check();
-      await work({ check, records, read, save, revision, readPlan });
+      await work({ check, current, records, read, save, revision, readPlan });
     } catch (error) {
       if (seq === turn.current && client.current() && client.getSnapshot().readable && error !== stale) {
         fail(error instanceof Problem ? error : new Problem(error instanceof RangeError ? error.message :
@@ -161,6 +172,14 @@ export function useTask(view: "Plan" | "Hoy") {
     }
   }
   return { enabled, busy, run, cancel };
+}
+
+export function ImportNotice() {
+  const { go } = useMethod();
+  return <div className={s.panel}>
+    <p>Hay una importación en conflicto. Para revisarla, abre Ajustes y luego Tu cuenta en Perfil.</p>
+    <Action onClick={() => go("Perfil")}>Ir a Perfil</Action>
+  </div>;
 }
 
 export function AccessNotice() {

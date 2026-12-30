@@ -1,6 +1,6 @@
 import type {
   BaseRev, CurrentPlanRead, Interview, LocalDate, Measure, MethodApiErrorCode, MethodFailureReason,
-  MethodProfile, Occurrence, OperationKind, Owner, PendingOperationState, PlanAcceptance, PlanDraft, PlanProposal,
+  MethodProfile, Occurrence, OperationData, OperationKind, Owner, PendingOperationState, PlanAcceptance, PlanDraft, PlanProposal,
   PlanRef, PlanSlot, PlanVersion, PositionAdjustment, ProposalDecisions, ResourceRead, Rev, RirPerception,
   SessionClosure, SessionRead, SetCorrection, SetFigures, StrengthReference, VariantId,
 } from "../method/contracts.ts";
@@ -53,6 +53,7 @@ export interface Operation extends OperationKey {
   state: PendingOperationState;
   failure?: Failure;
   canRetry: boolean;
+  imported?: true;
   /** Solo para la copia pendiente, nunca se usa para los totales. */
   frozen?: SessionClosure;
   current?: SessionRead;
@@ -65,7 +66,32 @@ export interface SessionActions {
   discard(active: ActiveSession): Task<void>;
   close(reviewed: ActiveSession, options: Close): Task<Operation>;
 }
+export type ConflictChoice = "account" | "edit" | "free";
+export type ConflictSource<K extends OperationKind> =
+  K extends "POST /closures" | "POST /sessions/{sessionId}/corrections" | "POST /sessions/{sessionId}/void" ? SessionRead :
+  K extends "POST /plans/{planId}/versions" ? CurrentPlanRead :
+  K extends "POST /plans/{planId}/proposals" | "POST /plans/{planId}/decisions" ? ResourceRead<PlanProposal> :
+  K extends "DELETE /measures/{id}" ? ResourceRead<Measure> :
+  K extends "DELETE /references/{id}" ? ResourceRead<StrengthReference> :
+  ResourceRead<OperationData[K]>;
+export type ConflictComparison = {
+  [K in OperationKind]: OperationKey & {
+    kind: K;
+    resourceId: string;
+    baseRev: BaseRev;
+    imported: boolean;
+    local: OperationData[K];
+    current: ConflictSource<K>;
+    choices: readonly ConflictChoice[];
+  }
+}[OperationKind];
+export type ConflictResolution =
+  | { status: "changed"; comparison: ConflictComparison }
+  | { status: "resolved"; active: ActiveSession | null };
+
 export interface PendingActions {
+  compare(key: OperationKey, current: () => boolean): Task<ConflictComparison>;
+  resolve(comparison: ConflictComparison, choice: ConflictChoice, current: () => boolean): Task<ConflictResolution>;
   check(operation: OperationKey): Task<Operation>;
   retry(operation: OperationKey): Task<Operation>;
   reopen(operation: OperationKey): Task<ActiveSession>;
@@ -169,5 +195,7 @@ export interface Access {
   zone?: string;
   legacyBlocked(): boolean;
   previous?(): Pick<Storage, "getItem" | "setItem"> | null;
-  invalidate?(reason: "expired" | "outdated"): void;
+  invalidate?(reason: "expired" | "outdated", sameOwner?: boolean): void;
+  /** Solo después del commit local de datos propios de este acceso. */
+  localCopy?(saved: boolean): void;
 }

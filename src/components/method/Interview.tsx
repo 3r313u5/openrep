@@ -25,8 +25,8 @@ const questions: Record<InterviewStep, string> = {
   schedule: "¿Cuándo puedes entrenar?",
   time: "¿Cuánto tiempo tienes por sesión?",
 };
-const goals = { habit: "Recuperar el hábito", strength: "Ganar fuerza", hypertrophy: "Ganar músculo" };
-const schedules = { fixed_days: "Días fijos", variable_shifts: "Turnos variables", when_possible: "Cuando pueda" };
+export const goals = { habit: "Recuperar el hábito", strength: "Ganar fuerza", hypertrophy: "Ganar músculo" };
+export const schedules = { fixed_days: "Días fijos", variable_shifts: "Turnos variables", when_possible: "Cuando pueda" };
 
 export function toggle<T>(items: readonly T[], item: T) {
   return items.includes(item) ? items.filter(v => v !== item) : [...items, item];

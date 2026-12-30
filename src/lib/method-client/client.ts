@@ -58,7 +58,7 @@ export function createMethodClient(access: Access): MethodClient {
       const preferences = await rows.get("preferences") ?? DEFAULT_PREFERENCES;
       const pending: Operation[] = [];
       const summaries: Operation[] = [];
-      for (const { view: stored, dismissed } of await rows.all("operation")) {
+      for (const { view: stored, dismissed, envelope } of await rows.all("operation")) {
         if (dismissed) continue;
         const view = remote ? remote.present(stored) : stored;
         if (view.state === "local") {
@@ -69,7 +69,7 @@ export function createMethodClient(access: Access): MethodClient {
           }
         } else if (view.state === "confirmed") {
           if (view.current?.state === "completed") summaries.push(view);
-        } else pending.push(view);
+        } else pending.push(envelope?.command.source ? { ...view, imported: true } : view);
       }
       return { active, previous, agendaRevision, activityRevision, pending, summaries: summaries.map(summary => ({ ...summary,
         inviteRir: awarded.has(summary.opId) && preferences.challenges && preferences.achievements && !preferences.practice,

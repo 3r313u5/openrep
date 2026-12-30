@@ -125,9 +125,9 @@ export function useBack(bind: Back | undefined, close: () => void, enabled = tru
   }, [bind, enabled]);
 }
 
-export function Sheet({ title, children, bindBack, onClose, focusCancel, busy, error, notice }: {
+export function Sheet({ title, children, bindBack, onClose, focusCancel, cancelLabel, busy, error, notice }: {
   title: string; children: ReactNode; bindBack?: Back; onClose: () => void;
-  focusCancel?: boolean; busy?: boolean; error?: string; notice?: string;
+  focusCancel?: boolean; cancelLabel?: string; busy?: boolean; error?: string; notice?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -136,8 +136,10 @@ export function Sheet({ title, children, bindBack, onClose, focusCancel, busy, e
   useLayoutEffect(() => {
     const sheet = ref.current!;
     const original = document.activeElement;
+    const initial = sheet.querySelector<HTMLElement>(focusCancel ? "[data-conserve]" : "h2");
+    if (initial) initial.autofocus = true;
     sheet.showModal();
-    sheet.querySelector<HTMLElement>(focusCancel ? "[data-conserve]" : "h2")?.focus();
+    if (document.activeElement !== initial) initial?.focus();
     return () => {
       sheet.close();
       if (original instanceof HTMLElement && original.isConnected) original.focus();
@@ -148,7 +150,7 @@ export function Sheet({ title, children, bindBack, onClose, focusCancel, busy, e
     <dialog ref={ref} className="ms-sheet" aria-labelledby={titleId}
       onCancel={event => { event.preventDefault(); close(); }}>
       <h2 id={titleId} tabIndex={-1}>{title}</h2>
-      <button type="button" data-conserve onClick={close}>{focusCancel ? "Conservar sesión" : "Volver"}</button>
+      <button type="button" data-conserve onClick={close}>{cancelLabel ?? (focusCancel ? "Conservar sesión" : "Volver")}</button>
       {children}
       <p className={error ? "ms-error" : "ms-note"} role="status">{error || notice}</p>
     </dialog>

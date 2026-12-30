@@ -8,7 +8,7 @@ import css from "./profile.module.css";
 
 const correction = "POST /sessions/{sessionId}/corrections";
 const annulment = "POST /sessions/{sessionId}/void";
-const isChange = (op: Operation) => op.kind === correction || op.kind === annulment;
+export const isChange = (op: Operation) => op.kind === correction || op.kind === annulment;
 const checkable = (op: Operation) => op.state === "uncertain" || op.state === "acknowledged";
 
 export function blocksEdit(op: Operation, sessionId: string) {

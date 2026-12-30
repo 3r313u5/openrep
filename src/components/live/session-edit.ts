@@ -52,6 +52,21 @@ export function pendingEdit(client: EditClient, active: ActiveSession) {
   return edit;
 }
 
+/** Cuenta consulta al salir, también después de desmontar el editor. No expone el texto. */
+export function hasPendingEdit(client: MethodClient): boolean {
+  const edit = edits.get(client);
+  if (!edit || !client.current()) return false;
+  const state = client.getSnapshot();
+  if (denied(state)) return false;
+  // Un bloqueo de lectura no acredita ni la copia ni el fin del entrenamiento.
+  if (state.status !== "ready" || state.failure) return true;
+  if (state.active?.draft.start.sessionId !== edit.sessionId) return false;
+  const row = state.active.draft.positions.find(p => p.positionId === edit.input.selection.positionId);
+  // El cursor puede cambiar sin poner en riesgo valores ya guardados.
+  return row?.state !== "pending" || row.variant !== edit.origin.variant || row.unit !== edit.origin.unit ||
+    row.loadMode !== edit.origin.loadMode || row.kind !== edit.origin.kind || !same(row.adjustment, edit.input.adjustment);
+}
+
 export function rememberEdit(client: EditClient, active: ActiveSession, input: Input) {
   const row = active.draft.positions.find(p => p.positionId === input.selection.positionId);
   if (!row || row.state !== "pending" || !client.current()) return;

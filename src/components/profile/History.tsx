@@ -9,7 +9,7 @@ import { breakdown, collect, dateLabel, figuresText, first, modes, number, pageA
 import { Pager, Reading, Status, useRead, useReadingFocus, type Back, type Scope } from "./controls";
 import { VariantField, invalid } from "./Fields";
 import { Series, SessionDetails } from "./SessionDetails";
-import { SessionChanges, useSessionCheck } from "./SessionChanges";
+import { isChange, SessionChanges, useSessionCheck } from "./SessionChanges";
 import css from "./profile.module.css";
 
 type Location = { sessionId: string; positionId?: string };
@@ -112,7 +112,7 @@ function returnPoint(ids: string[], index: number, top?: number): ReturnPoint {
 }
 
 export function History({bindBack, timeline = false, advanced}: Back & {timeline?: boolean; advanced?: boolean}) {
-  const {client, go} = useMethod();
+  const {client, go, state} = useMethod();
   const [filter, setFilter] = useState<Filter>({});
   const [expanded, expand] = useState(false);
   const [filterFocus, keepFilter] = useState(false);
@@ -129,7 +129,7 @@ export function History({bindBack, timeline = false, advanced}: Back & {timeline
   const announceRemoval = useCallback((id: string, when?: string) => {
     // La consulta de un recibo puede devolver una baja que ya anunció la lista.
     setNotice(prior => prior?.id === id ? prior : {id, text:removalNotice(when)});
-  }, []);
+  }, [setNotice]);
   const list = useRef<HTMLDivElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const preserve = useReadingFocus();
@@ -235,8 +235,9 @@ export function History({bindBack, timeline = false, advanced}: Back & {timeline
   function open(row: Location, button: HTMLButtonElement, recover?: true) {
     if (!client.current() || !client.records || !client.getSnapshot().readable || recovery.current) return;
     if (recover) recovery.current = client.records.session(row.sessionId, {recover:true});
-    const index = Array.from(list.current!.querySelectorAll("li button")).indexOf(button);
-    restore.current = returnPoint(timeline ? [] : [...(previous.current?.times.keys() ?? [])], index, button.getBoundingClientRect().top);
+    const index = timeline ? Array.from(list.current?.querySelectorAll("li button") ?? []).indexOf(button) :
+      rowIds.indexOf(row.sessionId);
+    restore.current = returnPoint(timeline ? [] : [...(previous.current?.times.keys() ?? [])], Math.max(index, 0), button.getBoundingClientRect().top);
     previous.current = null;
     setNotice(undefined);
     select({sessionId:row.sessionId, positionId:row.positionId});
@@ -264,10 +265,19 @@ export function History({bindBack, timeline = false, advanced}: Back & {timeline
     update({from,to,variantId:variant || undefined});
   }
 
+  const conflicts = state.pending.filter(op => op.state === "conflict" && isChange(op));
   return <>
     <div className={css.stack} hidden={!!selected}>
       <h3 ref={title} tabIndex={-1}>{timeline ? "Cronología" : "Sesiones guardadas"}</h3>
       <Status>{notice?.text || (data?.page.restarted ? "Se ha actualizado la lista" : "")}</Status>
+      {!timeline && !selected && conflicts.map((op, index) => {
+        const row = data?.rows.find(r => r.sessionId === op.resourceId);
+        const when = row && sessionWhen(row);
+        return <button type="button" key={op.opId} onClick={e => open({sessionId:op.resourceId}, e.currentTarget)}>
+          Revisar conflicto de {op.kind === "POST /sessions/{sessionId}/void" ? "anulación" : "corrección"}
+          {conflicts.length > 1 && " " + (index + 1)}{when && " · " + when}
+        </button>;
+      })}
       {!timeline && (filtered || expanded || filterFocus || updating || !!data?.rows.length || (data && data.page.cursors.length > 1)) &&
         <div className={css.row}>
           <button type="button" aria-controls={filterId} aria-expanded={expanded}

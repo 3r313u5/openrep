@@ -90,7 +90,8 @@ export function createReader(access: Access, port: Transport, changed: () => Pro
     const data = await port.request("read:" + key, ROOT + url, undefined, valid);
     if (corroborate) await corroborate(data, valid);
     ensure(await valid("verify", data), "stale");
-    const observed = await transaction(access, "readwrite", async rows => {
+    const scoped = fence?.current ? { ...access, current: fence.current } : access;
+    const observed = await transaction(scoped, "readwrite", async rows => {
       ensure(latest.get(key) === n && await matches(rows, data), "stale");
       const result = await parse(data, rows);
       ensure(latest.get(key) === n, "stale");
@@ -289,7 +290,7 @@ export function createReader(access: Access, port: Transport, changed: () => Pro
       case "DELETE /measures/{id}": return measure(id, fence);
     }
   }
-  return { reads, effective, habit, profile: (fence: Fence) => document("/profile", validProfile, fence) };
+  return { reads, effective, current, draft, proposed, habit, profile: (fence: Fence) => document("/profile", validProfile, fence) };
 }
 type OperationDataDraft = import("../method/contracts.ts").PlanDraft;
 export type Reader = ReturnType<typeof createReader>;

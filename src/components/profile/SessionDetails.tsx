@@ -8,7 +8,8 @@ import { exerciseById } from "@/lib/training-exercises";
 import { breakdown, completionText, confirmed, dateLabel, figuresText, modes, number, positionName, removalNotice, seriesText, sessionWhen, totalText, value, type Completed } from "./readings";
 import { historyError, Reading, Sheet, Status, Title, useAction, useBack, useObserved, useRead, useReadingFocus, type Back, type Scope } from "./controls";
 import { FigureError, FiguresFields, readFigures } from "./Fields";
-import { blocksEdit, SessionChanges, type SessionCheck } from "./SessionChanges";
+import { blocksEdit, isChange, SessionChanges, type SessionCheck } from "./SessionChanges";
+import { ConflictReview } from "./ConflictReview";
 import css from "./profile.module.css";
 
 export function Series({lines}: {lines: readonly string[]}) {
@@ -63,11 +64,21 @@ export function PositionText({session, position, advanced}: {
   </>;
 }
 
-type Editing = {read: Completed; row?: SessionPosition; advanced?: boolean};
+type Editing = {read: Completed; row?: SessionPosition; advanced?: boolean; proposal?: Partial<SetFigures>};
 type Update = {id?: string; text: string};
 
-function ChangeSession({bindBack, editing: {read, row, advanced = false}, close, changed, latest, failed, writing, setWriting}: Back & {
+function correctionText(fields: Partial<SetFigures>) {
+  const parts: string[] = [];
+  if (fields.weightKg !== undefined) parts.push(fields.weightKg === null ? "Sin peso" : number(fields.weightKg) + " kg");
+  if (fields.reps != null) parts.push(number(fields.reps) + " repeticiones");
+  if (fields.seconds != null) parts.push(number(fields.seconds) + " s");
+  if (fields.rir !== undefined) parts.push(fields.rir === null ? "Sin RIR" : "RIR " + number(fields.rir));
+  return parts.join(" · ");
+}
+
+function ChangeSession({bindBack, editing: {read, row, advanced = false, proposal}, close, changed, latest, failed, writing, setWriting, disputed}: Back & {
   editing: Editing; close: (reload: boolean) => void; changed: (update: Update) => void;
+  disputed: (opId: string, correction?: SetCorrection) => void;
   latest?: SessionRead; failed: boolean; writing: boolean; setWriting: (active: boolean) => void;
 }) {
   const {client, state} = useMethod();
@@ -157,6 +168,10 @@ function ChangeSession({bindBack, editing: {read, row, advanced = false}, close,
         action.setError("Revisa los valores. Se conserva tu edición.");
         return;
       }
+      if (result.ok && result.value.state === "conflict" && result.value.resourceId === sessionId) {
+        disputed(result.value.opId, correction);
+        return;
+      }
       if (!result.ok || result.value.resourceId !== sessionId || !confirmed(result.value)) {
         action.setError(result.ok && result.value.state === "rejected" ? "Se ha rechazado el cambio. Revisa la sesión." :
           result.ok && result.value.state === "conflict" ? "El cambio está en conflicto. Revisa la sesión." :
@@ -224,7 +239,7 @@ function ChangeSession({bindBack, editing: {read, row, advanced = false}, close,
       onSubmit={event => {event.preventDefault(); save(event.currentTarget);}}>
       <fieldset className={css.stack} disabled={writing} hidden={writing}>
         {!conflict && !failed && <PositionText session={read.data} position={row} advanced={advanced}/>}
-        <FiguresFields unit={row.unit} initial={row.done ? {...row.done, rir:perceived} : undefined}
+        <FiguresFields unit={row.unit} initial={row.done ? {...row.done, rir:perceived, ...proposal} : undefined}
           validation={validation} editRir={editRir} onClear={() => {setValidation(undefined); action.setError("");}}/>
       </fieldset>
       {(writing || action.error) && <p className={action.error ? css.error : undefined} role={action.error ? "alert" : "status"}>
@@ -263,6 +278,9 @@ export function SessionDetails({sessionId, positionId, bindBack, back, lookup, r
   const seen = useObserved();
   const [edit, setEdit] = useState<Editing>();
   const [writing, setWriting] = useState(false);
+  const [attempt, remember] = useState<{id: string; correction?: SetCorrection}>();
+  const compare = useRef<HTMLButtonElement>(null);
+  const after = useRef<"compare" | "detail" | null>(null);
   const [notice, setNotice] = useState<{text: string; revision: number}>();
   const preserve = useReadingFocus();
   const detail = useRef<HTMLDivElement>(null);
@@ -297,6 +315,12 @@ export function SessionDetails({sessionId, positionId, bindBack, back, lookup, r
   const voided = seen.voided(sessionId);
   const pending = state.pending.find(op => blocksEdit(op, sessionId));
   useLayoutEffect(() => {
+    if (after.current && client.current()) {
+      const target = after.current === "compare" ? compare.current : detail.current?.querySelector("h2");
+      target?.focus();
+      after.current = null;
+      return;
+    }
     const fromRecovery = transfer.current;
     transfer.current = false;
     const closed = fromEditor.current;
@@ -310,7 +334,7 @@ export function SessionDetails({sessionId, positionId, bindBack, back, lookup, r
       buttons.current.get(focus.current)?.focus();
       focus.current = undefined;
     }
-  }, [client, edit, read, sessionId]);
+  }, [client, edit, read, sessionId, pending]);
   function close(result?: Update, reload = false) {
     if (result && !result.id) return back(result.text);
     fromEditor.current = reload;
@@ -325,7 +349,56 @@ export function SessionDetails({sessionId, positionId, bindBack, back, lookup, r
     <button type="button" onClick={() => back()}>Volver a la lista</button>
     <Status>{!edit && voided ? "Sesión anulada" :
       read?.state === "completed" && notice?.revision === state.activityRevision && notice.text}</Status>
-    {pending?.state === "conflict" && <p>Hay un conflicto con el cambio.{!voided && " Puedes consultar la sesión guardada."}</p>}
+    <ConflictReview operation={!edit && pending && isChange(pending) ? pending : undefined}
+      bindBack={bindBack} trigger={compare} message={<>
+        Hay un conflicto con el cambio.
+        {!voided && read?.state === "completed" && attempt?.id === pending?.opId && attempt?.correction &&
+          " Tu corrección · " + correctionText(attempt.correction.changes)}
+      </>}
+      observed={c => {
+        if (c.kind !== "POST /sessions/{sessionId}/corrections" && c.kind !== "POST /sessions/{sessionId}/void") return;
+        if (c.current.sessionId !== sessionId) return;
+        seen.observe(c.current);
+        if (c.kind === "POST /sessions/{sessionId}/corrections" && c.current.state === "completed")
+          remember({id:c.opId, correction:c.local});
+        if (!read || read.rev < c.current.rev) query.retry();
+      }}
+      versions={c => {
+        if (c.kind !== "POST /sessions/{sessionId}/corrections" && c.kind !== "POST /sessions/{sessionId}/void") return;
+        const fresh = c.current;
+        if (fresh.sessionId !== sessionId || (read && fresh.rev < read.rev) || fresh.state === "incomplete") return;
+        if (fresh.state === "voided" || voided) return {account:"Sesión anulada", local:"Este cambio ya no se puede aplicar."};
+        if (fresh.state !== "completed") return;
+        if (c.kind === "POST /sessions/{sessionId}/void") return {
+          account:<><p>{sessionWhen(fresh)}</p><Totals session={fresh.data}/></>,
+          local:"Solicitaste anular la sesión.",
+          review:"Se mostrará la sesión actual antes de volver a pedir confirmación.",
+        };
+        const row = fresh.data.closure.positions.find(r => r.positionId === c.local.positionId);
+        return {
+          account:row?.done ? <PositionText session={fresh.data} position={row} advanced={showRir}/> :
+            "La serie ya no está disponible.",
+          local:<p>Tu corrección · {correctionText(c.local.changes)}</p>,
+          review:row?.done ? "Revisa las cifras que cambiaste sobre la serie actual. Después podrás guardar." : undefined,
+        };
+      }}
+      resolved={(c, revise) => {
+        if (c.kind !== "POST /sessions/{sessionId}/corrections" && c.kind !== "POST /sessions/{sessionId}/void") return;
+        const fresh = c.current;
+        if (fresh.sessionId !== sessionId) return;
+        remember(undefined);
+        if (revise && fresh.state === "completed" && !seen.voided(sessionId)) {
+          if (c.kind === "POST /sessions/{sessionId}/void") setEdit({read:fresh});
+          else {
+            const row = fresh.data.closure.positions.find(r => r.positionId === c.local.positionId);
+            if (row?.done) setEdit({read:fresh, row, advanced:showRir, proposal:c.local.changes});
+          }
+        } else {
+          after.current = "detail";
+          setNotice({text:"Se ha conservado la versión de tu cuenta.", revision:client.getSnapshot().activityRevision});
+        }
+        query.retry();
+      }}/>
     {!edit && pending?.state === "queued" && <p>Esperando el recibo del cambio…</p>}
     {voided ? null : read?.state !== "completed" ?
       (read || (!edit && (query.failed || !notice))) &&
@@ -352,6 +425,13 @@ export function SessionDetails({sessionId, positionId, bindBack, back, lookup, r
     {!edit && <SessionChanges lookup={lookup} rows={read && [read]} restore={() => detail.current?.querySelector("h2")?.focus()}
       retry={query.failed ? query.retry : undefined}/>}
     {edit && <ChangeSession editing={edit} bindBack={bindBack} close={reload => close(undefined, reload)}
+      disputed={(id, correction) => {
+        remember({id, correction});
+        after.current = "compare";
+        setWriting(false);
+        setEdit(undefined);
+        query.retry();
+      }}
       latest={read} failed={query.failed} writing={writing} setWriting={setWriting} changed={close}/>}
   </div>;
 }

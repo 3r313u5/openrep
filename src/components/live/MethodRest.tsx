@@ -5,9 +5,9 @@ import { formatClock } from "./rest-clock";
 import { exerciseName, positionLabel } from "./method-session";
 import { useClock } from "./use-clock";
 
-export function MethodRest({ draft, last, other, open, onUndo, onExtend, onFinish }: {
+export function MethodRest({ draft, last, other, open, onUndo, undoDisabled, onExtend, onFinish }: {
   draft: MethodDraft; last?: SessionPosition; other: boolean; open: boolean;
-  onUndo: () => void; onExtend: () => void; onFinish: () => void;
+  onUndo: () => void; undoDisabled: boolean; onExtend: () => void; onFinish: () => void;
 }) {
   const hasNext = draft.positions.some(p => p.state === "pending");
   const timed = hasNext && !!draft.rest;
@@ -32,7 +32,7 @@ export function MethodRest({ draft, last, other, open, onUndo, onExtend, onFinis
         {remaining === 0 && <span className="ms-ended">Descanso terminado</span>}
       </span>}
       {timed && <button type="button" data-extend onClick={onExtend}>+15 s</button>}
-      {last && <button type="button" className="ms-undo" onClick={onUndo}
+      {last && <button type="button" className="ms-undo" onClick={onUndo} data-requires-write aria-disabled={undoDisabled}
         aria-label={`Deshacer ${positionLabel(draft, last, true)} · ${exerciseName(last)}`}>
         Deshacer {positionLabel(draft, last, true)}
         {other && <span>{exerciseName(last)}</span>}

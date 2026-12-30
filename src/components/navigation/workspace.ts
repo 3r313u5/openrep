@@ -7,7 +7,8 @@ import { createApiSessionRepository } from "@/lib/session-api-repository";
 import { createLocalSessionRepository, failure, SESSIONS_KEY } from "@/lib/session-repository";
 import { browserStorage, createLocalStorageRepository } from "@/lib/storage";
 import { createTrainingStore, exclusive } from "@/lib/training-store";
-import { accountRequest, invalidateAccess, isCurrent, requireCurrent, type Session } from "../use-session";
+import { accountRequest, invalidateAccess, isCurrent, localCopy, requireCurrent, type Session } from "../use-session";
+import { hasPendingEdit } from "../live/session-edit";
 import { sessionSource } from "./destination";
 
 /** Se crea solo tras elegir invitado o verificar la cuenta. Las vistas comparten este único par. */
@@ -44,6 +45,9 @@ export function workspace(access: Session) {
       requireCurrent(access);
       if (unreadable) throw new Error("No se pudo leer la sesión.");
       storage.setItem(key, value);
+      if (access.user && key === draftKey(scope)) localCopy(access, () => {
+        try { return storage.getItem(key) === value; } catch { return false; }
+      });
     },
     removeItem(key: string) {
       requireCurrent(access);
@@ -109,7 +113,8 @@ export function workspace(access: Session) {
   };
   const method = createMethodClient({
     owner: scope, generation: access.generation, current, zone: access.user?.defaultZone,
-    invalidate: reason => invalidateAccess(access, reason),
+    invalidate: (reason, sameOwner) => invalidateAccess(access, reason, sameOwner),
+    localCopy: saved => localCopy(access, saved ? () => !hasPendingEdit(method) : undefined),
     previous: () => current() ? browserStorage() : null,
     legacyBlocked: () => !scopedStorage || scopedStorage.getItem(draftKey(scope)) !== null,
   });
