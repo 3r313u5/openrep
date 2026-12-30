@@ -2,7 +2,7 @@ import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "
 import { useMethod } from "@/components/navigation/MethodContext";
 import type { Operation } from "@/lib/method-client/types";
 import type { SessionRead } from "@/lib/method/contracts";
-import { useAction } from "./controls";
+import { useAction, useObserved } from "./controls";
 import { dateLabel } from "./readings";
 import css from "./profile.module.css";
 
@@ -20,13 +20,14 @@ export function blocksEdit(op: Operation, sessionId: string) {
 export function useSessionCheck(destination?: {sessionId: string}) {
   const {client, state, view, target} = useMethod();
   const action = useAction();
+  const seen = useObserved();
   const scope = useMemo(() => ({client, view, target, destination}), [client, view, target, destination]);
   const [request, setRequest] = useState<{opId: string; scope: typeof scope; rev: number}>();
   const changes = state.pending.filter(op => isChange(op) && checkable(op) &&
     (!destination || op.resourceId === destination.sessionId));
   const failure = "Seguimos sin poder confirmarlo. Tu copia sigue aquí.";
 
-  function check(op: Operation, refreshFailed: () => void) {
+  function check(op: Operation, resolved: (voided: boolean, refresh: boolean) => void) {
     const operations = client.operations;
     const snapshot = client.getSnapshot();
     if (!operations || action.busy || !snapshot.readable || snapshot.status !== "ready" ||
@@ -41,10 +42,10 @@ export function useSessionCheck(destination?: {sessionId: string}) {
       if (result.ok) {
         const answer = result.value;
         if (answer.opId !== opId || answer.kind !== op.kind || answer.resourceId !== op.resourceId) return;
-        // Si esta revisión ya era conocida, P4 no invalida la actividad.
-        // Solo queda actualizar la lectura de la vista si había fallado.
-        if (!pending && answer.state === "confirmed" && current.activityRevision === snapshot.activityRevision)
-          refreshFailed();
+        if (!pending && answer.state === "confirmed" && answer.current?.sessionId === op.resourceId) {
+          const [read] = seen.effective([answer.current], current);
+          resolved(read.state === "voided", current.activityRevision === snapshot.activityRevision);
+        }
       }
       if (!pending || pending.kind !== op.kind || pending.resourceId !== op.resourceId || !checkable(pending)) return;
       if ((result.ok ? result.value.rev : rev) !== pending.rev) return;
@@ -58,21 +59,23 @@ export function useSessionCheck(destination?: {sessionId: string}) {
 
 export type SessionCheck = ReturnType<typeof useSessionCheck>;
 
-export function SessionChanges({lookup, rows, restore, retry}: {
+export function SessionChanges({lookup, rows, restore, retry, onVoided}: {
   lookup: SessionCheck; rows?: readonly SessionRead[]; restore: () => void; retry?: () => void;
+  onVoided?: () => void;
 }) {
   const {client} = useMethod();
+  const seen = useObserved();
   const {changes, check, busy, error} = lookup;
   const [chosen, choose] = useState<string>();
   const change = changes.find(item => item.opId === chosen) ?? changes[0];
   const description = useId();
   const message = useRef<HTMLParagraphElement>(null);
   const transfer = useRef(false);
-  const failedReading = useRef(retry);
+  const result = useRef<{retry?: () => void; onVoided?: () => void}>(null);
   useLayoutEffect(() => {
-    failedReading.current = retry;
-    return () => { failedReading.current = undefined; };
-  }, [retry]);
+    result.current = {retry, onVoided};
+    return () => { result.current = null; };
+  }, [retry, onVoided]);
   const capture = useCallback((button: HTMLButtonElement | HTMLSelectElement | null) => {
     if (button) return () => { if (document.activeElement === button) transfer.current = true; };
   }, []);
@@ -88,6 +91,7 @@ export function SessionChanges({lookup, rows, restore, retry}: {
   if (!change || !client.operations) return null;
   const label = (op: Operation) => {
     const row = rows?.find(item => item.sessionId === op.resourceId);
+    if (seen.voided(op.resourceId)) return op.kind === correction ? "Recibo de la corrección" : "Recibo de la anulación";
     const date = row?.state === "completed" ? " · " + dateLabel(row.data.closure.start.habitDate) : "";
     return (op.kind === correction ? "Corrección" : "Anulación") + " por confirmar" + date;
   };
@@ -98,12 +102,18 @@ export function SessionChanges({lookup, rows, restore, retry}: {
         {changes.map((op,index) => <option key={op.opId} value={index}>{index+1} · {label(op)}</option>)}
       </select>
     </label> : <h3 id={description}>{label(change)}</h3>}
-    <p ref={message} role="status" className={failed ? css.error : undefined}>{failed ? error.text :
-      change.state === "acknowledged" ? "Falta comprobar el estado de la sesión." :
-      "Puedes consultar el resultado sin volver a enviar el cambio."}</p>
+    <p ref={message} role={failed ? "alert" : undefined} className={failed ? css.error : undefined}>
+      {seen.voided(change.resourceId) ?
+        (failed || change.failure ? "No se ha podido completar la comprobación del recibo." : "Puedes consultar el recibo sin repetir el envío.") :
+        failed ? error.text : change.state === "acknowledged" ? "Falta comprobar el estado de la sesión." :
+          "Puedes consultar el resultado sin volver a enviar el cambio."}
+    </p>
     <button key={change.opId} type="button" className={css.primary} ref={capture}
       aria-describedby={description} aria-disabled={!!busy} onFocus={() => choose(change.opId)}
-      onClick={() => check(change, () => failedReading.current?.())}>
+      onClick={() => check(change, (voided, refresh) => {
+        if (voided) result.current?.onVoided?.();
+        if (refresh) result.current?.retry?.();
+      })}>
       {waiting ? "Comprobando…" : "Comprobar ahora"}
     </button>
   </section>;

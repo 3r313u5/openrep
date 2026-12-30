@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMethod } from "@/components/navigation/MethodContext";
 import type { SessionRead, StrengthReference, VariantId } from "@/lib/method/contracts";
 import { estimateReference, exerciseHistory, sessionTotals, type ExerciseHistory } from "@/lib/method/metrics";
@@ -89,6 +89,9 @@ type Filter = {from?: string; to?: string; variantId?: VariantId};
 export function History({bindBack, timeline = false}: Back & {timeline?: boolean}) {
   const {go} = useMethod();
   const [filter, setFilter] = useState<Filter>({});
+  const [expanded, expand] = useState(false);
+  const filterId = useId();
+  const filtered = !!(filter.from || filter.to || filter.variantId);
   const [variant, setVariant] = useState<VariantId | "">("");
   const [error, setError] = useState("");
   const [at, move] = useState<Position>(first);
@@ -137,6 +140,16 @@ export function History({bindBack, timeline = false}: Back & {timeline?: boolean
     select({sessionId:row.sessionId, positionId:row.positionId});
   }
 
+  function update(next: Filter) {
+    setError("");
+    setNotice("");
+    setOffsets({});
+    setFilter(next);
+    move(first);
+    expand(false);
+    title.current?.focus();
+  }
+
   function apply(form: HTMLFormElement) {
     const fields = new FormData(form);
     const from = String(fields.get("from") || "") || undefined;
@@ -146,30 +159,39 @@ export function History({bindBack, timeline = false}: Back & {timeline?: boolean
       if (from && !weekFromInput(from)) invalid(form, "from", "Revisa la fecha de inicio. Usa AAAA-MM-DD.");
       if (to && (!weekFromInput(to) || (from && from > to))) invalid(form,"to","Revisa la fecha final. Usa AAAA-MM-DD.");
     } catch (reason) {setError((reason as Error).message); return;}
-    setError("");
-    setNotice("");
-    setOffsets({});
-    setFilter({from,to,variantId:variant || undefined});
-    move(first);
+    update({from,to,variantId:variant || undefined});
   }
 
   return <>
     <div className={css.stack} hidden={!!selected}>
+      <h3 ref={title} tabIndex={-1}>{timeline ? "Cronología" : "Sesiones guardadas"}</h3>
+      <Status>{notice || (data?.page.restarted ? "Se ha actualizado la lista" : "")}</Status>
       {!timeline && !selected && <SessionChanges lookup={lookup} rows={data?.rows} restore={() => title.current?.focus()}
-        retry={history.failed ? history.retry : undefined}/>}
-      <form className={css.panel} onSubmit={event => {event.preventDefault(); apply(event.currentTarget);}}>
+        onVoided={() => setNotice("Sesión anulada")} retry={history.failed ? history.retry : undefined}/>}
+      {!timeline && (filtered || expanded || !!data?.rows.length || (data && data.page.cursors.length > 1)) &&
+        <div className={css.row}>
+          <button type="button" aria-controls={filterId} aria-expanded={expanded}
+            onClick={() => {setError(""); setVariant(filter.variantId ?? ""); expand(!expanded);}}>Filtrar</button>
+          {filtered && <button type="button" onClick={() => {setVariant(""); update({});}}>Quitar filtros</button>}
+        </div>}
+      {!timeline && filtered && !expanded && <p className={css.muted}>
+        {[filter.variantId && exerciseById(filter.variantId)?.name, filter.from && "Desde " + dateLabel(filter.from),
+          filter.to && "Hasta " + dateLabel(filter.to)].filter(Boolean).join(" · ")}
+      </p>}
+      <form id={filterId} className={css.panel} hidden={!timeline && !expanded}
+        onSubmit={event => {event.preventDefault(); apply(event.currentTarget);}}>
+        {(timeline || expanded) && <>
         <VariantField all={!timeline} variant={variant} change={setVariant}/>
         <div className={css.row}>
-          <label>Desde<input name="from" placeholder="AAAA-MM-DD" /></label>
-          <label>Hasta<input name="to" placeholder="AAAA-MM-DD" /></label>
+          <label>Desde<input name="from" type="date" defaultValue={filter.from}/></label>
+          <label>Hasta<input name="to" type="date" defaultValue={filter.to}/></label>
         </div>
         {error && <p role="alert" className={css.error}>{error}</p>}
         <button type="submit">{timeline ? "Ver evolución" : "Filtrar historial"}</button>
+        </>}
       </form>
-      <h3 ref={title} tabIndex={-1}>{timeline ? "Cronología" : "Sesiones guardadas"}</h3>
-      <Status>{notice || (data?.page.restarted ? "Se ha actualizado la lista" : "")}</Status>
       {enabled && !selected && (!data ? <Reading {...query}/> : <div className={css.stack} ref={preserve}>
-        {filter.variantId && <p>{exerciseById(filter.variantId)?.name}</p>}
+        {timeline && filter.variantId && <p>{exerciseById(filter.variantId)?.name}</p>}
         <div ref={list} className={css.stack}>
           {timeline && data.groups.length > 0 && <>
             <p className={css.muted}>Marcas de las sesiones de esta página y referencias del periodo, por unidad y modo de carga.</p>

@@ -144,7 +144,7 @@ function ChangeSession({bindBack, editing: {read, row}, close, changed, latest, 
           "No se ha podido confirmar el cambio. Vuelve a leer la sesión antes de editar.");
         return;
       }
-      seen.observe({sessionId, rev:rev+1, state:correction ? "incomplete" : "voided"});
+      seen.observe({sessionId, rev:rev+1, state:"incomplete"});
       if (result.value.current) seen.observe(result.value.current);
       const snapshot = client.getSnapshot();
       const fresh = await value(records.session(sessionId));
@@ -184,7 +184,7 @@ function ChangeSession({bindBack, editing: {read, row}, close, changed, latest, 
       <p role="status">{asking ? <>Se quitará del historial.{other.data &&
         " Es la única del " + dateLabel(date, false) + ", así que ese día dejará de contar"}</> : message}</p>
       <button ref={reread} type="button" data-initial onClick={cancel}>
-        {asking ? "Conservar sesión" : action.busy ? "Cerrar" : "Volver a leer"}
+        {asking ? "Conservar sesión" : action.busy ? "Cerrar" : "Ver estado de la sesión"}
       </button>
       {!outdated && (state.writable || action.busy) && <button ref={captureSubmit} className={css.danger} type="button"
         aria-disabled={action.busy || !latest} onClick={() => save()}>
@@ -226,6 +226,7 @@ export function SessionDetails({sessionId, positionId, bindBack, back, lookup}: 
   sessionId: string; positionId?: string; back: (notice?: string) => void; lookup: SessionCheck;
 }) {
   const {state, client} = useMethod();
+  const seen = useObserved();
   const [edit, setEdit] = useState<Editing>();
   const [writing, setWriting] = useState(false);
   const [notice, setNotice] = useState<{text: string; revision: number}>();
@@ -248,6 +249,7 @@ export function SessionDetails({sessionId, positionId, bindBack, back, lookup}: 
     return seen.effective([detail], state)[0];
   }, [sessionId]), !writing, "activity", checking);
   const read = query.data;
+  const voided = seen.voided(sessionId);
   const pending = state.pending.find(op => blocksEdit(op, sessionId));
   useLayoutEffect(() => {
     const fromRecovery = transfer.current;
@@ -276,12 +278,14 @@ export function SessionDetails({sessionId, positionId, bindBack, back, lookup}: 
   return <div ref={detail} className={css.stack}>
     <Title>Detalle de la sesión</Title>
     <button type="button" onClick={() => back()}>Volver a la lista</button>
+    <Status>{!edit && voided ? "Sesión anulada" :
+      read?.state === "completed" && notice?.revision === state.activityRevision && notice.text}</Status>
     {!edit && <SessionChanges lookup={lookup} rows={read && [read]} restore={() => detail.current?.querySelector("h2")?.focus()}
       retry={query.failed ? query.retry : undefined}/>}
-    {pending?.state === "conflict" && <p>Hay un conflicto con el cambio. Puedes consultar la sesión guardada.</p>}
-    {pending?.state === "queued" && <p>Enviando el cambio…</p>}
-    <Status>{read?.state === "completed" && notice?.revision === state.activityRevision && notice.text}</Status>
-    {read?.state === "voided" ? <p>Sesión anulada</p> : read?.state !== "completed" ?
+    {pending?.state === "conflict" && <p>Hay un conflicto con el cambio.{!voided && " Puedes consultar la sesión guardada."}</p>}
+    {pending?.state === "queued" && (!voided ? <p>Enviando el cambio…</p> :
+      pending.kind === "POST /sessions/{sessionId}/corrections" && <p>Corrección enviada sin recibo.</p>)}
+    {voided ? null : read?.state !== "completed" ?
       (read || (!edit && (query.failed || !notice))) &&
         <Recovery incomplete={read?.state === "incomplete"} failed={query.failed} retry={query.retry} capture={capture}
           secondary={lookup.changes.length > 0}/> :

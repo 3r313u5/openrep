@@ -103,6 +103,10 @@ export class Observed {
   private entries = new Map<string, number>();
   private deleted = new Set<string>();
 
+  voided(sessionId: string) {
+    return this.sessions.get(sessionId)?.state === "voided";
+  }
+
   observe({sessionId, rev, state}: SessionPointer) {
     const old = this.sessions.get(sessionId);
     if (!old || rev >= old.rev) this.sessions.set(sessionId, {
